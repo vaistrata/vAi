@@ -259,7 +259,7 @@ struct Net : public vai::NeuralNet
             const uint32_t firstImage = image;
             for (; image < imageCount && imageStarts[image] < end; ++image)
                 chunkStarts.push_back(imageStarts[image] - off);
-            const uint32_t chunkImageCount = image - firstImage;
+            const uint32_t chunkImageCount = chunkStarts.size();
 
             vai::Tensor chunkImages;
             if (chunkImageCount == imageCount)
@@ -309,9 +309,6 @@ private:
         tokensSoFar_ += inTokenIds.shape()[0];
 
         decoder.setGateOpen(nextTokenId != nullptr);
-
-        if (nextTokenId)
-            topkSampling.setUniform((float)std::rand() / ((float)RAND_MAX + 1.0f));
 
         vai::TensorRefDict outputs;
         if (nextTokenId)

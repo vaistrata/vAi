@@ -13,7 +13,6 @@
 #include "vai/nodes/token-embedding.h"
 #include "vai/nodes/topk-sampling.h"
 #include <algorithm>
-#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -246,8 +245,6 @@ private:
 
         *(uint32_t*)kvCacheCounter.map() = tokensSoFar_;
         tokensSoFar_ += inTokenIds.shape()[0];
-
-        topkSampling.setUniform((float)std::rand() / ((float)RAND_MAX + 1.0f));
 
         vai::TensorRefDict outputs = { { "nextTokenId", nextTokenId } };
 

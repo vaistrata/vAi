@@ -1253,6 +1253,7 @@ Source: [`vai/nodes/topk-sampling.h`](../../vai/nodes/topk-sampling.h)
 |---|---|---|---|
 | `k` | `uint32_t` | `40` |  |
 | `temperature` | `float` | `1.0f` |  |
+| `seed` | `uint32_t` | `0` | picks the sequence of uniforms the draws hash to |
 
 **Behavior and constraints**
 
@@ -1260,8 +1261,9 @@ Every axis ahead of N is a row, the way a Linear takes its leading axes, and the
 come back on the output where they went in.
 
 Keeps the k largest logits of each row, applies a temperature softmax over
-them, and samples by inverse CDF with a host-provided uniform refreshed
-every forward (setUniform()).
+them, and samples by inverse CDF with a uniform the kernel hashes from the
+seed and a draw counter it advances, so a forward needs no host write. The
+same seed from rewind() gives the same draws.
 
 Two dispatches of one kernel: G workgroups each select the top-k of one
 ceil(N/G)-logit slice — exact while the slice stays register-resident — then

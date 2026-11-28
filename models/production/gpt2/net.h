@@ -12,7 +12,6 @@
 #include "vai/nodes/token-embedding.h"
 #include "vai/groups/transformer.h"
 #include <algorithm>
-#include <cstdlib>
 
 
 namespace model::production::gpt2 {
@@ -139,7 +138,6 @@ private:
         *(uint32_t*)kvCacheCounter.map() = tokensSoFar_;
         tokensSoFar_ += inTokenIds.shape()[0];
 
-        topkSampling.setUniform((float)std::rand() / ((float)RAND_MAX + 1.0f));
         (*this)({ { "inTokenIds", inTokenIds } }, { { "nextTokenId", nextTokenId } }, false);
     }
 };

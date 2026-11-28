@@ -12,7 +12,6 @@
 #include "vai/nodes/token-embedding.h"
 #include "vai/groups/transformer.h"
 #include <algorithm>
-#include <cstdlib>
 
 
 namespace model::production::llama3 {
@@ -167,9 +166,6 @@ private:
         tokensSoFar_ += inTokenIds.shape()[0];
 
         decoder.setGateOpen(nextTokenId != nullptr);
-
-        if (nextTokenId)
-            topkSampling.setUniform((float)std::rand() / ((float)RAND_MAX + 1.0f));
 
         vai::TensorRefDict outputs;
         if (nextTokenId)

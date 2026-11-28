@@ -1,7 +1,6 @@
 #include "python/bindings/module.h"
 #include "vai/engine/neural-net.h"
 #include "vai/nodes/common.h"   // gVaiDestSetPool
-#include <cstdlib>
 #include <optional>
 #include <string>
 
@@ -49,15 +48,6 @@ void bindDevice(nb::module_& m)
         "Initialize the vAi engine now instead of on the first NeuralNet: eva "
         "prints its GPU list here and asks on stdin when there are several. "
         "Idempotent.");
-
-    // The built-in models draw their top-k sampling uniform from std::rand()
-    // (models/*/model.h), which nothing seeds; this is the only knob.
-    m.def("seed",
-        [](unsigned int value) { std::srand(value); },
-        nb::arg("value"),
-        "Seed the C RNG the built-in LLMs sample from, so a generation repeats "
-        "for the same prompt and device. Process-wide; a hand-built graph feeds "
-        "TopKSamplingNode.set_uniform() and is unaffected.");
 
     m.def("get_vai_device",
         []() { return vai::getVaiDevice(); },
