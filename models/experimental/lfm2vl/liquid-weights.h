@@ -18,6 +18,7 @@
 
 #include "net.h"
 #include "vai/engine/weights.h"
+#include <stdexcept>
 #include <string>
 
 
@@ -111,6 +112,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadLin(block.mhAttn.projK, prefix + "self_attn.k_proj");
             loadLin(block.mhAttn.projV, prefix + "self_attn.v_proj");
             loadLin(block.mhAttn.projOut, prefix + "self_attn.out_proj");
+            if (!block.mhAttn.normQ || !block.mhAttn.normK)
+                throw std::runtime_error("LFM2 attention block " + std::to_string(i) + " has no Q / K norm");
             loadRmsNorm(*block.mhAttn.normQ, prefix + "self_attn.q_layernorm.weight");
             loadRmsNorm(*block.mhAttn.normK, prefix + "self_attn.k_layernorm.weight");
             loadFfn(block.ffn, prefix);
