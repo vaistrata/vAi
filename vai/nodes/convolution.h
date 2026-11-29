@@ -4068,8 +4068,10 @@ inline eva::ComputePipeline k3ImplicitGemmCMPipeline(
     withDTypes(specialization, oDtype, iDtype, paramType, Dtype::Fp32, 0u, {});
     withFusion(specialization, actType, hasScale, hasBias);
 
-    const char* shader = plan.stride == 2u ? "conv-k3s2-implicit-gemm-cm" : "conv-k3s1-implicit-gemm-cm";
-    return pool.request(shader, std::move(specialization), { .requiredSubgroupSize = requiredSubgroupSize });
+    return pool.request(
+        plan.stride == 1u ? "conv-k3s1-implicit-gemm-cm" : "conv-k3s2-implicit-gemm-cm",
+        std::move(specialization),
+        { .requiredSubgroupSize = requiredSubgroupSize });
 }
 
 inline eva::ComputePipeline convPipeline(
