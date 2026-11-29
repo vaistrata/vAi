@@ -147,14 +147,15 @@ inline void Pool2d<mode>::prepare()
         pipeParams = p;
         // clang-format off
         pipe = pipelinePool().request("pool2d", {
-            eva::constant_id<7>(p.wgSize), eva::constant_id<8>(p.interior),
-            eva::constant_id<0>(config_.channelsLast ? 1u : 0u),      // channelsLast
-            eva::constant_id<1>(K),                                   // K
-            eva::constant_id<2>(S),                                   // S
-            eva::constant_id<3>(P),                                   // P
-            eva::constant_id<4>(static_cast<uint32_t>(mode)),         // poolMode
-            eva::constant_id<5>(config_.ceilMode ? 1u : 0u),          // ceilMode
-            eva::constant_id<6>(config_.countIncludePad ? 1u : 0u),   // countIncludePad
+            eva::constant_id<0>(p.wgSize),                            // X workgroup size
+            eva::constant_id<1>(config_.channelsLast ? 1u : 0u),       // channelsLast
+            eva::constant_id<2>(K),                                   // K
+            eva::constant_id<3>(S),                                   // S
+            eva::constant_id<4>(P),                                   // P
+            eva::constant_id<5>(static_cast<uint32_t>(mode)),          // poolMode
+            eva::constant_id<6>(config_.ceilMode ? 1u : 0u),           // ceilMode
+            eva::constant_id<7>(config_.countIncludePad ? 1u : 0u),    // countIncludePad
+            eva::constant_id<8>(p.interior),                          // interior
             eva::constant_id<SPEC_ID_ALIGNED>(p.aligned ? 1u : 0u),   // aligned (vec4 over C)
             eva::constant_id<SPEC_ID_TYPE_O>(oDtype),         // typeO
             eva::constant_id<SPEC_ID_TYPE_I>(iDtype)                  // typeI

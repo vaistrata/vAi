@@ -447,7 +447,7 @@ struct K3S1Plan {
     uint32_t tN = 0u;
     uint32_t panelK = 0u;
     bool prefetchPanel = false;   // Implicit CM: K3S1CMImplicitGeometry::prefetchPanel
-    uint32_t stride = 1u;         // Implicit CM: 2 runs a 3x3/2 workload (an exact K3S1CM row)
+    uint32_t stride = 1u;         // Selects the stride-specific Implicit CM shader.
     bool directOutput = false;    // Implicit CM: K3S1CMImplicitGeometry::directOutput
     uint32_t accType = 1u;
     uint32_t splitK = 1u;
@@ -4048,11 +4048,12 @@ inline eva::ComputePipeline k3s2CMPipeline(
         {.requiredSubgroupSize = requiredSubgroupSize});
 }
 
-inline eva::ComputePipeline k3s1ImplicitGemmPipeline(
+inline eva::ComputePipeline k3ImplicitGemmCMPipeline(
     PipelinePool& pool, const K3S1Plan& plan, uint32_t actType, Dtype paramType, uint32_t hasScale, uint32_t hasBias,
     Dtype iDtype, Dtype oDtype, ResidualFusion residual, bool directOutput, uint32_t requiredSubgroupSize)
 {
     VAI_ASSERT(plan.algorithm == ConvAlgorithm::Implicit && requiredSubgroupSize == 32u);
+    VAI_ASSERT(plan.stride == 1u || plan.stride == 2u);
     const bool rowAlignedFlatSpatial = plan.flatSpatial &&
         plan.shape.wo != 0u && (plan.shape.wo % plan.wgN) == 0u;
     eva::SpecializationConstant specialization{
@@ -4062,15 +4063,13 @@ inline eva::ComputePipeline k3s1ImplicitGemmPipeline(
         eva::constant_id<6>(residual.enabled), eva::constant_id<7>(plan.flatSpatial),
         eva::constant_id<8>(plan.panelK),      eva::constant_id<9>(directOutput),
         eva::constant_id<10>(residual.order),  eva::constant_id<11>(plan.prefetchPanel),
-        eva::constant_id<12>(plan.stride),
     };
     withShape(specialization, plan.shape, true);
     withDTypes(specialization, oDtype, iDtype, paramType, Dtype::Fp32, 0u, {});
     withFusion(specialization, actType, hasScale, hasBias);
 
-    return pool.request(
-        "conv-k3s1-implicit-gemm-cm", std::move(specialization),
-        {.requiredSubgroupSize = requiredSubgroupSize});
+    const char* shader = plan.stride == 2u ? "conv-k3s2-implicit-gemm-cm" : "conv-k3s1-implicit-gemm-cm";
+    return pool.request(shader, std::move(specialization), { .requiredSubgroupSize = requiredSubgroupSize });
 }
 
 inline eva::ComputePipeline convPipeline(
@@ -5381,9 +5380,7 @@ inline std::optional<ConvPlan> selectK1S1Candidate(
     return candidate;
 }
 
-inline std::optional<K3S1Plan> selectK3S1ImplicitCMPlan(
-    const eva::Device& device,
-    const Workload& workload)
+inline std::optional<K3S1Plan> selectK3ImplicitCMPlan(const eva::Device& device, const Workload& workload)
 {
     const K3S1CMImplicitGeometry* rule = findK3S1CMExactImplicitRule(device, workload);
     // A 3x3/2 workload takes only an exact row: its shape key names its stride.
@@ -5724,8 +5721,7 @@ inline std::optional<ConvPlan> selectK3S1Candidate(
         if (preferredAlgorithm != ConvAlgorithm::Winograd &&
             subgroupSizeInRange(device, 32u))
         {
-            if (const auto implicitPlan =
-                    selectK3S1ImplicitCMPlan(device, workload))
+            if (const auto implicitPlan = selectK3ImplicitCMPlan(device, workload))
             {
                 if (k3s1SharedMemoryBytes(
                         *implicitPlan, implicitPlan->wgN,
@@ -5775,16 +5771,16 @@ inline std::optional<ConvPlan> selectK3S1Candidate(
     return candidate;
 }
 
-// A 3x3/2 workload with an exact K3S1CM row runs conv-k3s1-implicit-gemm-cm at
-// stride 2, which gathers each row of 8 outputs with vector loads; otherwise the
-// K3S2 path.
+// An exact 3x3/2 match uses the stride-2 implicit CM shader. It shares the
+// implicit runner and weight transform with stride 1. Other shapes use the
+// regular K3S2 path.
 inline std::optional<ConvPlan> selectK3S2ImplicitCMCandidate(
     const eva::Device& device, const ConvolutionCaps& caps, const Workload& workload, const ConvPlan& basePlan)
 {
     if (workload.kernel != 3u || workload.stride != 2u || workload.wDtype != Dtype::Fp16 || !enableCM(device, caps) ||
         !subgroupSizeInRange(device, 32u) || (workload.co % 16u) != 0u || ((workload.ci * 9u) % 16u) != 0u)
         return std::nullopt;
-    const auto plan = selectK3S1ImplicitCMPlan(device, workload);
+    const auto plan = selectK3ImplicitCMPlan(device, workload);
     if (!plan || k3s1SharedMemoryBytes(*plan, plan->wgN, workload.wDtype) > device.maxComputeSharedMemorySize() ||
         !validK3S1Plan(*plan, device, true, workload))
         return std::nullopt;
@@ -6466,7 +6462,7 @@ inline void Convolution::prepareK3S1(const Workload& workload)
         if (plan_.useCM)
         {
             constexpr uint32_t implicitSubgroupSize = 32u;
-            implicit.gemm = makePipelineBinding(k3s1ImplicitGemmPipeline(
+            implicit.gemm = makePipelineBinding(k3ImplicitGemmCMPipeline(
                 pipelinePool(),
                 plan_.k3s1,
                 actType,
