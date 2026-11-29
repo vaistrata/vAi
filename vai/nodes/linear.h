@@ -202,6 +202,7 @@ public:
         uint32_t rowMajor = 0;            // 0: N-first tile order; else M tile count for M-first order
         bool kTailMasked = false;   // coopmat: linear-cm-nv (K tail masked per k-block)
         vai::Dtype iDtype = vai::Dtype::None;
+        vai::Dtype wDtype = vai::Dtype::None;
         bool store = false;   // linear-tile / linear-cm: the epilogue in the store (storeInKernel_)
 
         PipeParamsTile() = default;
@@ -244,6 +245,7 @@ public:
         uint32_t biasRepeat = 0;
         uint32_t residualRepeat = 0;
         vai::Dtype iDtype = vai::Dtype::None;
+        vai::Dtype wDtype = vai::Dtype::None;
         WeightLayout layout = WeightLayout::Rows;   // the slot's (AMD)
 
         bool operator==(const PipeParamsSlab&) const = default;
@@ -418,7 +420,7 @@ private:
     // store does the GLU with the epilogue; with a split the reduce pass
     // does, from the same layout.
     uint32_t gluBlockFor() const { return ((xe3_ || intel_) && (config_.outDim / 2u) % 16u == 0u) ? 16u : 1u; }
-    void permuteGluRows();
+    void permuteGluRows(uint32_t G);
     // linear-cm-xe3 can do the GLU in its store (rows interleaved by 16): with
     // one split and an even uN.
     bool xe3Glu() const { return config_.glu && xe3_ && gluBlock_ == 16u; }
@@ -432,7 +434,7 @@ private:
     // PermuteN), the tiles conformed to it. Only an fp16 weight is packed: an
     // fp32 one stays Rows in fp32, as on NVIDIA, where the tile kernels round
     // it to fp16 as they load it and the slab kernel reads it in fp32.
-    // weightLayoutAmd() reads the slot's layout off its shape.
+    // To replace W, assign the new tensor to the slot and record again.
     WeightLayout weightLayoutAmd() const;
     bool packableAmd() const;   // the slot is Rows that settleWeightAmd may still pack
     WeightLayout settleWeightAmd(WeightLayout wanted);
@@ -1865,8 +1867,6 @@ inline Linear::PipeParamsTile amdHaloLinearTile(
     return t;
 }
 
-// Strix Halo, the KN schedule's tile: 64x64 k16 at wave32 on Kn weights, in
-// N-first order without schedule options.
 inline void amdHaloKnTile(uint32_t M, Linear::PipeParamsTile& t, Linear::StrixTile& plan)
 {
     t.wgM = 64;
@@ -1881,13 +1881,6 @@ inline void amdHaloKnTile(uint32_t M, Linear::PipeParamsTile& t, Linear::StrixTi
     plan.schedule = 0;
 }
 
-// Strix Halo, a plain fp16 layer (no bias / activation / residual / scale, fp32
-// accumulation, K not split): two layers leave the cooperative schedule's
-// Fragments tiles. The prefix gate+up runs the lane schedule on PermuteN
-// weights (the returned pick); the action expert's gate+up runs the KN
-// schedule on a 64x64 k16 wave32 tile, taken only while `weight` starts at
-// offset 0 of its buffer and the slot can hold Kn (`knOk`). Every other shape
-// keeps `t` and its `plan` (t.strix).
 inline std::optional<Linear::RadvPick> amdHaloPlainTile(
     uint32_t M, uint32_t N, uint32_t K, const Tensor& weight, bool knOk, Linear::PipeParamsTile& t,
     Linear::StrixTile& plan, eva::Device device)
@@ -2603,7 +2596,7 @@ inline Linear::WeightLayout Linear::weightLayoutAmd() const
 {
     const auto& weight = (*this)["weight"];
     const uint32_t N = config_.outDim, K = config_.inDim;
-    if (weight.isShapeOf(N, K))
+    if (weight.isShapeOf(N, K) || (config_.glu && weight.isShapeOf(N / 2u, 2u, K)))
         return WeightLayout::Rows;
     if (weight.isShapeOf(CEIL_DIV(N, 16u), CEIL_DIV(K, 16u), 256u))
         return WeightLayout::Fragments;
@@ -2744,12 +2737,13 @@ inline void Linear::addStoreConstants(
 // linear-glu-rows: the GLU's [gate; up] rows into blocks of gluBlockFor() gate
 // rows then as many up rows (see gluBlock_), in a buffer from the net's pool
 // that the slot then holds. Run once, before any packing, and waited for.
-inline void Linear::permuteGluRows()
+inline void Linear::permuteGluRows(uint32_t G)
 {
     Tensor& weight = (*this)["weight"];
-    const uint32_t N = config_.outDim, K = config_.inDim, G = gluBlockFor();
+    const uint32_t N = config_.outDim, K = config_.inDim;
     VAI_ASSERT(weight.isShapeOf(N, K) && (N / 2u) % G == 0u);
-    Tensor permuted({ N, K }, weight.dtype());
+    // AMD stores a gate row and its up row together. The shape distinguishes them from new checkpoint rows.
+    Tensor permuted(amd_ ? std::vector{ N / 2u, 2u, K } : weight.shape(), weight.dtype());
     permuted.bindBuffer(bufferPool().requestBuffer(
         eva::BUFFER_USAGE::STORAGE_BUFFER | eva::BUFFER_USAGE::TRANSFER_DST,
         eva::MEMORY_PROPERTY::DEVICE_LOCAL,
@@ -2770,8 +2764,7 @@ inline void Linear::permuteGluRows()
         .dispatch(gx, gy, 1u)
         .end();
     device().queue() << cmd << eva::waiting;
-    weight = permuted;
-    gluBlock_ = G;
+    weight = std::move(permuted);
 }
 
 // Puts the "weight" slot into `layout`, the one linear-cm-xe3 reads. The Rows
@@ -2807,8 +2800,13 @@ inline void Linear::prepare()
     uint32_t M = outerSize(inShape);
     xe3_ = useXe3Cm(device(), iDtype, wDtype, K);
     intel_ = !xe3_ && useIntelTile(device());
-    if (config_.glu && gluBlock_ == 0u)
-        permuteGluRows();   // before any packing: every layout below starts from these rows
+    if (config_.glu && (amd || gluBlock_ == 0u))
+    {
+        const uint32_t block = gluBlockFor();
+        if (!amd || wTen.isShapeOf(N, K))
+            permuteGluRows(block);
+        gluBlock_ = block;
+    }
     gluSlabOk_ = wDtype == Dtype::Fp16 && plainOutput();
     storeInKernel_ = false;
     if (xe3_)
@@ -2854,7 +2852,12 @@ inline void Linear::prepare()
 
         storeInKernel_ = true;   // the slab kernel does the whole epilogue (and only a GLU it can take reaches it)
         const PipeParamsSlab p = {
-            .M = M, .biasRepeat = biasElems, .residualRepeat = residualElems, .iDtype = iDtype, .layout = layout
+            .M = M,
+            .biasRepeat = biasElems,
+            .residualRepeat = residualElems,
+            .iDtype = iDtype,
+            .wDtype = wDtype,
+            .layout = layout
         };
         if (!pipeSlab || p != pipeParamsSlab)
         {
@@ -3007,6 +3010,15 @@ inline void Linear::prepare()
             const Dtype cmAccDtype =
                 accDtype == Dtype::Fp16 && !ggmlCoopmatShape(device()).accF16 ? Dtype::Fp32 : accDtype;
             PipeParamsTile t = selectLinearTile(M, N, K, iDtype, wDtype, oDtype, cmAccDtype, device(), pickedSplits);
+            // With Rows, linear-cm-amd also allocates one uvec4 in inputLds4 and one f16vec4 in laneInput.
+            constexpr uint32_t amdRowsExtraBytes = 16u + 8u;
+            if (chip == AmdLinearDevice::StrixPoint && t.strix &&
+                coopmatTileShmem(t) + amdRowsExtraBytes > device().maxComputeSharedMemorySize() &&
+                weightLayoutAmd() == WeightLayout::Rows && (t.strix->weights == WeightLayout::Rows || !packableAmd()))
+            {
+                t = amdRefinedTileParams(M, N, K, iDtype, wDtype, device());
+                pickedSplits = amdLinearSplitCount(M, N, K, t, device());
+            }
 
             // Resolve split-K for this shape: explicit splitSize, or the
             // vendor's count when 0.
@@ -3133,6 +3145,7 @@ inline void Linear::prepare()
                 storeAllowed_ && splitCount == 1u && !t.lane && !t.strix && !t.kTailMasked &&
                 (config_.glu || !plainOutput());
             storeInKernel_ = t.store;
+            t.wDtype = wDtype;
 
             if (!pipeTile || t != pipeParamsTile)
             {
