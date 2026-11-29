@@ -51,6 +51,7 @@ loadWeights<"openai">(net);
 | [Llama 3](llama3.md) | 3.2-1B, 3.2-3B |
 | [Gemma 3](gemma3.md) | 270M, 1B, 4B, 12B (4B, 12B는 이미지 입력 가능) |
 | [PaliGemma](paligemma.md) | 3B-224, 3B-448 (이미지 입력) |
+| [LFM2.5-VL](lfm2vl.md) (experimental) | 450M, 1.6B, 3B (이미지 입력) |
 
 ### VLA
 

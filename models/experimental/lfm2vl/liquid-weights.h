@@ -1,0 +1,155 @@
+/*=============================================================================
+  Written by   zzennllee@gmail.com
+  Checkpoint   Each size reads every *.safetensors file in
+               data/ckpts/lfm2vl/liquid/<ModelConfig::variant>/ (the vision
+               tower, the projector and the text backbone alike), taken from the
+               matching repository on HuggingFace:
+                 450M   LiquidAI/LFM2.5-VL-450M
+                 1.6B   LiquidAI/LFM2.5-VL-1.6B
+                 3B     LiquidAI/LFM2.5-VL-3B
+               The repository's tokenizer.json goes to
+               data/tokenizers/lfm2vl/<variant>/: it differs between sizes (the
+               3B has its own 128k vocabulary).
+               bf16 in the file; no conversion.
+=============================================================================*/
+
+#ifndef EXPERIMENTAL_LFM2VL_LIQUID_WEIGHTS_H
+#define EXPERIMENTAL_LFM2VL_LIQUID_WEIGHTS_H
+
+#include "net.h"
+#include "vai/engine/weights.h"
+#include <string>
+
+
+namespace model::experimental::lfm2vl::liquid {
+
+/////////////////////////////////////////////////////////////////////////////////////////
+// Weight loading - maps HuggingFace safetensors keys to the net's slots
+/////////////////////////////////////////////////////////////////////////////////////////
+inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
+{
+    // Weights load at the net's wDefaultDtype, norm coefficients at Fp32.
+    const vai::Dtype wDt = net.config().wDefaultDtype;
+    const vai::Dtype normDt = vai::Dtype::Fp32;
+
+    auto loadLin = [&](vai::node::Linear& lin, const std::string& prefix) {
+        lin["weight"] = vai::Tensor(ckpt[prefix + ".weight"], wDt);
+    };
+    auto loadBiasedLin = [&](vai::node::Linear& lin, const std::string& prefix) {
+        lin["weight"] = vai::Tensor(ckpt[prefix + ".weight"], wDt);
+        lin["bias"] = vai::Tensor(ckpt[prefix + ".bias"], wDt);
+    };
+    auto loadLayerNorm = [&](auto& ln, const std::string& prefix) {
+        ln["scale"] = vai::Tensor(ckpt[prefix + ".weight"], normDt);
+        ln["shift"] = vai::Tensor(ckpt[prefix + ".bias"], normDt);
+    };
+    auto loadRmsNorm = [&](auto& rn, const std::string& key) { rn["scale"] = vai::Tensor(ckpt[key], normDt); };
+
+    // SwiGLU: gate (w1, the half GatedMul activates) stacked over up (w3); down is w2.
+    auto loadFfn = [&](vai::group::GatedFeedForward& ffn, const std::string& prefix) {
+        ffn.gateValue["weight"] =
+            vai::concat({ ckpt[prefix + "feed_forward.w1.weight"], ckpt[prefix + "feed_forward.w3.weight"] }, wDt);
+        loadLin(ffn.out, prefix + "feed_forward.w2");
+    };
+
+    // Vision tower (SigLIP2)
+    {
+        const VisionConfig& cfg = net.modelCfg.vision;
+        const uint32_t embedDim = cfg.tower.embedDim;
+        const std::string root = "model.vision_tower.vision_model.";
+
+        // [D, P*P*C], its columns in the (ph, pw, c) order the patch rows carry.
+        loadBiasedLin(net.patchEmbed, root + "embeddings.patch_embedding");
+
+        // Kept on the host, where the net resizes it to each grid.
+        vai::Tensor pos(ckpt[root + "embeddings.position_embedding.weight"], vai::Dtype::Fp32);   // [side^2, D]
+        const float* table = static_cast<const float*>(pos.hostData());
+        net.posTable.assign(table, table + size_t(cfg.posTableSide) * cfg.posTableSide * embedDim);
+
+        for (uint32_t i = 0; i < cfg.tower.nBlocks; ++i)
+        {
+            const std::string prefix = root + "encoder.layers." + std::to_string(i) + ".";
+            auto& block = net.encoder.blocks[i];
+
+            loadLayerNorm(block.norm1, prefix + "layer_norm1");
+            loadLayerNorm(block.norm2, prefix + "layer_norm2");
+
+            loadBiasedLin(block.mhAttn.projQ, prefix + "self_attn.q_proj");
+            loadBiasedLin(block.mhAttn.projK, prefix + "self_attn.k_proj");
+            loadBiasedLin(block.mhAttn.projV, prefix + "self_attn.v_proj");
+            loadBiasedLin(block.mhAttn.projOut, prefix + "self_attn.out_proj");
+
+            loadBiasedLin(block.ffn.fc1, prefix + "mlp.fc1");
+            loadBiasedLin(block.ffn.fc2, prefix + "mlp.fc2");
+        }
+
+        loadLayerNorm(net.encoder.finalNorm, root + "post_layernorm");
+    }
+
+    // Multimodal projector
+    loadBiasedLin(net.projector.linear1, "model.multi_modal_projector.linear_1");
+    loadBiasedLin(net.projector.linear2, "model.multi_modal_projector.linear_2");
+
+    // Text backbone (LFM2)
+    const ModelConfig& modelCfg = net.modelCfg;
+    const uint32_t embedDim = modelCfg.trf.embedDim;
+    const std::string root = "model.language_model.";
+
+    net.embedding["weight"] = vai::Tensor(ckpt[root + "embed_tokens.weight"], wDt);
+
+    uint32_t ai = 0, ci = 0;   // per-kind block cursors, in block order
+    for (uint32_t i = 0; i < modelCfg.trf.nBlocks; ++i)
+    {
+        const std::string prefix = root + "layers." + std::to_string(i) + ".";
+
+        if (modelCfg.isAttentionBlock(i))
+        {
+            group::AttentionBlock& block = net.decoder.attnBlocks[ai++];
+            loadRmsNorm(block.norm1, prefix + "operator_norm.weight");
+            loadRmsNorm(block.norm2, prefix + "ffn_norm.weight");
+            loadLin(block.mhAttn.projQ, prefix + "self_attn.q_proj");
+            loadLin(block.mhAttn.projK, prefix + "self_attn.k_proj");
+            loadLin(block.mhAttn.projV, prefix + "self_attn.v_proj");
+            loadLin(block.mhAttn.projOut, prefix + "self_attn.out_proj");
+            loadRmsNorm(*block.mhAttn.normQ, prefix + "self_attn.q_layernorm.weight");
+            loadRmsNorm(*block.mhAttn.normK, prefix + "self_attn.k_layernorm.weight");
+            loadFfn(block.ffn, prefix);
+        }
+        else
+        {
+            group::ShortConvBlock& block = net.decoder.convBlocks[ci++];
+            loadRmsNorm(block.norm1, prefix + "operator_norm.weight");
+            loadRmsNorm(block.norm2, prefix + "ffn_norm.weight");
+
+            // in_proj [3D, D] stacks the B, C and x projections, in the column
+            // order the conv kernel reads them.
+            loadLin(block.mixer.inProj, prefix + "conv.in_proj");
+
+            // conv weight [D, 1, L] -> [D, L]
+            block.mixer.shortConv["weight"] =
+                vai::Tensor(ckpt[prefix + "conv.conv.weight"], wDt).reshape({ embedDim, modelCfg.convLen });
+
+            loadLin(block.mixer.outProj, prefix + "conv.out_proj");
+            loadFfn(block.ffn, prefix);
+        }
+    }
+
+    loadRmsNorm(net.decoder.finalNorm, root + "embedding_norm.weight");
+
+    // LM head. LFM2 ties it to the token embedding, so the checkpoint carries no
+    // lm_head tensor of its own.
+    net.lmHead["weight"] = net.embedding["weight"];
+}
+
+}   // namespace model::experimental::lfm2vl::liquid
+
+
+// loadWeights<"liquid">(net): data/ckpts/lfm2vl/liquid/<variant>/*.safetensors
+template <>
+inline void loadWeights<"liquid", model::experimental::lfm2vl::Net>(model::experimental::lfm2vl::Net& net)
+{
+    const std::string dir = std::string(VAI_DATA_DIR "/ckpts/lfm2vl/liquid/") + net.modelCfg.variant;
+    model::experimental::lfm2vl::liquid::loadWeights(net, vai::Checkpoint(dir));
+}
+
+#endif   // EXPERIMENTAL_LFM2VL_LIQUID_WEIGHTS_H

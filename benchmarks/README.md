@@ -5,7 +5,7 @@ Every comparison framework is optional (CMake leaves out a bench whose framework
 
 | Benches | Models | Compared against |
 |---|---|---|
-| [LLM](#llm-benchmarks) | [GPT-2](gpt2/README.md) (124M) · [Llama 3](llama3/README.md) (3.2-1B, 3.2-3B) · [Gemma 3](gemma3/README.md) (270M, 1B, 4B as text) | [llama.cpp](SETUP.md#llamacpp) |
+| [LLM](#llm-benchmarks) | [GPT-2](gpt2/README.md) (124M) · [Llama 3](llama3/README.md) (3.2-1B, 3.2-3B) · [Gemma 3](gemma3/README.md) (270M, 1B, 4B as text) · [LFM2.5-VL](lfm2vl/README.md) (450M, 1.6B, 3B, image + text) | [llama.cpp](SETUP.md#llamacpp) |
 | [VLA](#vla-benchmarks) | [pi0.5](pi05/README.md) (LIBERO) | [vla.cpp](SETUP.md#vlacpp) and [TensorRT Edge-LLM](SETUP.md#tensorrt-edge-llm) on NVIDIA, [MIGraphX](SETUP.md#migraphx) on AMD |
 
 Sizes listed are the ones measured; each bench's `--size` takes more, listed in the model's README.
@@ -30,7 +30,7 @@ With more than one GPU, run every framework on the same one; each bench prints t
 
 ## LLM benchmarks
 
-- Benches, with their results and how to run them: [GPT-2](gpt2/README.md) · [Llama 3](llama3/README.md) · [Gemma 3](gemma3/README.md)
+- Benches, with their results and how to run them: [GPT-2](gpt2/README.md) · [Llama 3](llama3/README.md) · [Gemma 3](gemma3/README.md) · [LFM2.5-VL](lfm2vl/README.md)
 - Comparison framework: [llama.cpp](https://github.com/ggml-org/llama.cpp)
 
 ### Requirements
