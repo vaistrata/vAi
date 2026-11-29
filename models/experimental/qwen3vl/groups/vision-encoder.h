@@ -170,15 +170,15 @@ struct VisionEncoder : public vai::NodeGroup
             defineSlot("deep" + std::to_string(j), deepConnectors[j].slot("out0"));
     }
 
-    // gridW [1]: patches per row, from which posEmbed and the 2D RoPE read each patch's
+    // width: patches per row, from which posEmbed and the 2D RoPE read each patch's
     // row and column.
-    void setGridWidth(eva::Buffer buffer)
+    void setGridWidth(uint32_t width)
     {
-        posEmbed.setGridWidth(buffer);
+        posEmbed.setGridWidth(width);
         for (auto& block : encoder.blocks)
         {
-            block.mhAttn.ropeQ->setPosParam(buffer);
-            block.mhAttn.ropeK->setPosParam(buffer);
+            block.mhAttn.ropeQ->setGridWidth(width);
+            block.mhAttn.ropeK->setGridWidth(width);
         }
     }
 };

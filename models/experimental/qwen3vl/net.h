@@ -79,7 +79,6 @@ struct Net : public vai::NeuralNet
     eva::Buffer causalMask;
     eva::Buffer imageIndex;       // the image tokens' rows in this forward
     eva::Buffer tokenPositions;   // [T, 3], each token's MRoPE (t, h, w)
-    eva::Buffer gridWidth;        // [1], patches per row of an image
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
     : NeuralNet(netCfg)
@@ -130,9 +129,7 @@ struct Net : public vai::NeuralNet
         tokenPositions = hostBuffer(maxRuntimeContext * 3);
         decoder.setPositions(tokenPositions);
 
-        gridWidth = vai::createKvCacheCounter(device());   // a host-visible uniform uint
-        *(uint32_t*)gridWidth.map() = visionEncoder.patchesPerSide;
-        visionEncoder.setGridWidth(gridWidth);
+        visionEncoder.setGridWidth(visionEncoder.patchesPerSide);
     }
 
     uint32_t tokensSoFar_ = 0;

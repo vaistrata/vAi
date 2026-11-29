@@ -15,16 +15,16 @@ namespace model::experimental::qwen3vl::node {
 // Gh x Gw grid samples it bilinearly with corners aligned, so the image size may
 // change from one forward to the next (HF's fast_pos_embed_interpolate).
 //
-// gridWidth is a host-visible uniform uint (Gw) the model owns and hands over with
-// setGridWidth, the one Rope's Grid2D reads; Gh = N / Gw. out0 aliases in0, so no
-// other node may read in0 after this one.
+// setGridWidth gives Gw, as it gives Rope's Grid2D; Gh = N / Gw. It is a push
+// constant, so a new width re-records, as a new image size does anyway. out0
+// aliases in0, so no other node may read in0 after this one.
 /////////////////////////////////////////////////////////////////////////////////////////
 class InterpPosEmbed : public vai::Node
 {
     eva::ComputePipeline pipe;
     eva::DescriptorSet descSet;
-    eva::Buffer gridWidth;
-    uint32_t side = 0;   // S
+    uint32_t gridWidth = 0;   // Gw
+    uint32_t side = 0;        // S
 
 public:
     struct PipeParams
@@ -42,7 +42,7 @@ public:
 
     InterpPosEmbed();
     InterpPosEmbed(Config config);
-    void setGridWidth(eva::Buffer buffer) { gridWidth = buffer; }
+    void setGridWidth(uint32_t width);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
@@ -65,12 +65,20 @@ inline InterpPosEmbed::InterpPosEmbed(Config config)
     addSlot("table", vai::NodeSlot::persistent);
 }
 
+inline void InterpPosEmbed::setGridWidth(uint32_t width)
+{
+    if (width == gridWidth)
+        return;
+    gridWidth = width;
+    ownedNet_->invalidateCommandBuffer();
+}
+
 inline void InterpPosEmbed::prepare()
 {
     const vai::Tensor& inTen = (*this)["in0"];
     const vai::Tensor& table = (*this)["table"];
     VAI_ASSERT(inTen.validShape() && inTen.shape().size() >= 2);
-    VAI_ASSERT(gridWidth && "InterpPosEmbed: setGridWidth() was never called");
+    VAI_ASSERT(gridWidth > 0 && "InterpPosEmbed: setGridWidth() was never called");
 
     const auto& shape = inTen.shape();
     const uint32_t D = shape.back();
@@ -80,8 +88,7 @@ inline void InterpPosEmbed::prepare()
     VAI_ASSERT(side * side == table.shape()[0]);
 
     const uint32_t T = config_.tileSize;
-    const uint32_t gridW = *(uint32_t*)gridWidth.map();
-    VAI_ASSERT(gridW > 0 && N % gridW == 0 && gridW % T == 0 && (N / gridW) % T == 0);
+    VAI_ASSERT(N % gridWidth == 0 && gridWidth % T == 0 && (N / gridWidth) % T == 0);
 
     (*this)["out0"] = inTen;
 
@@ -109,10 +116,10 @@ inline void InterpPosEmbed::run(eva::CommandBuffer cmdBuff)
 
     struct
     {
-        uint32_t D, N, rows, S;
-    } constants = { shape.back(), shape[shape.size() - 2], uint32_t(vai::outerSize(shape)), side };
+        uint32_t D, N, rows, S, gridW;
+    } constants = { shape.back(), shape[shape.size() - 2], uint32_t(vai::outerSize(shape)), side, gridWidth };
 
-    descSet.write({ outBuf, tableBuf, gridWidth });
+    descSet.write({ outBuf, tableBuf });
     cmdBuff.bindPipeline(pipe)
         .bindDescSets({ descSet })
         .setPushConstants(0, sizeof(constants), &constants)

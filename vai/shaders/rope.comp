@@ -11,17 +11,17 @@
  - Half-split rotation (same as HuggingFace LLaMA):
      x1 = x[..., :Dh/2]   x2 = x[..., Dh/2:]
      result = x * cos + rotate_half(x) * sin
- - posType picks how pair d of token tq gets its position. posParam is one
-   uint the host writes, read at dispatch time; what it means depends on posType:
-     POS_SEQUENTIAL: posParam + tq, posParam the first input token's position
-     POS_GRID2D:     tokens are a grid posParam wide, in tileSize x tileSize
-                     tiles (raster within a tile and across tiles; 1 = plain
-                     raster); the first half of the pairs turns by the token's
-                     row, the second by its column
+ - posType picks how pair d of token tq gets its position:
+     POS_SEQUENTIAL: posParam + tq, posParam the first input token's position,
+                     one uint the host writes, read at dispatch time
+     POS_GRID2D:     tokens are a grid gridW wide (push constant), in
+                     tileSize x tileSize tiles (raster within a tile and across
+                     tiles; 1 = plain raster); the first half of the pairs turns
+                     by the token's row, the second by its column
      POS_MROPE:      positions[tq * 3 + axisOf(d)], (t, h, w) rows the model
                      writes
-   Only POS_MROPE reads positions, and it alone leaves posParam unread; the
-   binding a type does not read stays null.
+   Only POS_SEQUENTIAL reads posParam and only POS_MROPE positions; the binding
+   a type does not read stays null.
  - MRoPE interleaves the axes: pair d takes axis d % 3 (t, h, w) while h has
    pairs left (d < 3 * sectionH) and w likewise (d < 3 * sectionW); every other
    pair takes t.
@@ -60,16 +60,17 @@ layout(push_constant) uniform PushConstants {
     uint H;         // number of heads
     uint Tq;        // query tokens this forward
     uint Dh;        // head dimension (even)
+    uint gridW;     // POS_GRID2D: tokens per grid row
 };
 
 float readI(uint i)          { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
 void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
-// The grid row (axis 0) or column (axis 1) of token tq, posParam wide, in tiles.
+// The grid row (axis 0) or column (axis 1) of token tq, gridW wide, in tiles.
 uint gridOf(uint tq, uint axis)
 {
     uint tile = tq / (tileSize * tileSize), inTile = tq % (tileSize * tileSize);
-    uint tilesW = posParam / tileSize;
+    uint tilesW = gridW / tileSize;
     return (axis == 0u) ? (tile / tilesW) * tileSize + inTile / tileSize
                         : (tile % tilesW) * tileSize + inTile % tileSize;
 }

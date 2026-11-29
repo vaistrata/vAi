@@ -122,7 +122,6 @@ struct Net : public vai::NeuralNet
     eva::Buffer causalMask;
     eva::Buffer imageIndex;       // the image tokens' rows
     eva::Buffer tokenPositions;   // [T, 3], each token's MRoPE (t, h, w)
-    eva::Buffer gridWidth;        // [1], patches per row of an image
 
     // What the prefill leaves for the denoise steps.
     vai::Tensor stateFeatures;   // [1, actionTrf.embedDim]
@@ -226,9 +225,6 @@ struct Net : public vai::NeuralNet
         tokenPositions = hostBuffer(modelCfg.maxTokens * 3);
         languageEncoder.setPositions(tokenPositions);
 
-        gridWidth = vai::createKvCacheCounter(device());   // a host-visible uniform uint
-        visionEncoder.setGridWidth(gridWidth);
-
         velocityHead.setODtype(vai::Dtype::Fp32, dtypeKey());
     }
 
@@ -249,7 +245,7 @@ struct Net : public vai::NeuralNet
         const uint32_t total = promptTokenIds.shape()[0];
         VAI_ASSERT(total <= modelCfg.maxTokens);
 
-        sync();   // The GPU may still be reading the positions, imageIndex and gridWidth.
+        sync();   // The GPU may still be reading the positions and imageIndex.
 
         // A text token takes the next position on all three axes. An image's tokens
         // share t, spread over h and w by their row and column of its th x tw token
@@ -299,7 +295,7 @@ struct Net : public vai::NeuralNet
         if (image != imageCount || textRows.empty())
             throw std::runtime_error("GR00T N1.7 image placeholders do not match the image batch");
 
-        *(uint32_t*)gridWidth.map() = tw * VisionConfig::mergeSize;
+        visionEncoder.setGridWidth(tw * VisionConfig::mergeSize);
 
         vai::TensorRefDict outputs = { { "outStateFeatures", &stateFeatures } };
         for (size_t j = 0; j < crossK.size(); ++j)

@@ -19,10 +19,12 @@ namespace vai::node {
   Llama3's, dividing only the long wavelengths and interpolating the band between
   the two frequency bounds.
 
-  cfg.posType fixes where positions come from. setPosParam() binds one uint, read
-  at dispatch time, whose meaning the type gives:
-    Sequential  token tq at posParam + tq, posParam the first token's position
-    Grid2D      tokens are a raster grid posParam wide, row and column from tq
+  cfg.posType fixes where positions come from:
+    Sequential  token tq at posParam + tq, posParam the first token's position, one
+                uint setPosParam() binds, read at dispatch time
+    Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
+                a push constant, so a new width re-records, as a new image size
+                does anyway
     MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
                 rope.comp picks the pair's axis from the sections
 =============================================================================*/
@@ -33,6 +35,7 @@ class Rope : public vai::Node
 
     eva::Buffer posParam;
     eva::Buffer positions;
+    uint32_t gridWidth = 0;
 
 public:
     struct PipeParams {
@@ -52,6 +55,7 @@ public:
 
     void setPosParam(eva::Buffer buffer) { posParam = buffer; }
     void setPositions(eva::Buffer buffer) { positions = buffer; }
+    void setGridWidth(uint32_t width);
 
 private:
     PipeParams pipeParams;
@@ -110,6 +114,14 @@ inline Rope::Rope(Config config)
     (*this)["freqs"] = Tensor({ halfDh }, Dtype::Fp32).setFloats(std::move(freqData));
 }
 
+inline void Rope::setGridWidth(uint32_t width)
+{
+    if (width == gridWidth)
+        return;
+    gridWidth = width;
+    ownedNet_->invalidateCommandBuffer();
+}
+
 inline void Rope::prepare()
 {
     const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
@@ -144,10 +156,9 @@ inline void Rope::prepare()
         VAI_ASSERT(positions && positions.size() >= uint64_t(Tq) * 3 * sizeof(uint32_t));
     if (config_.cfg.posType == RopePosType::Grid2D)
     {
-        VAI_ASSERT(posParam && "Rope: setPosParam() was never called");
-        const uint32_t gridW = *(uint32_t*)posParam.map();
         const uint32_t T = config_.cfg.tileSize;
-        VAI_ASSERT(gridW > 0 && Tq % gridW == 0 && gridW % T == 0 && (Tq / gridW) % T == 0);
+        VAI_ASSERT(gridWidth > 0 && "Rope: setGridWidth() was never called");
+        VAI_ASSERT(Tq % gridWidth == 0 && gridWidth % T == 0 && (Tq / gridWidth) % T == 0);
     }
 
     (*this)["out0"] = Tensor(inTen.shape(), oDtype);
@@ -161,21 +172,21 @@ inline void Rope::run(eva::CommandBuffer cmdBuff)
 
     // Single set: 0 = O(out), 1 = I(in), 2 = freqs, 3 = posParam (uniform), 4 = positions.
     // What the position type does not read stays null.
-    const bool mrope = config_.cfg.posType == RopePosType::MRoPE;
+    const RopePosType posType = config_.cfg.posType;
     descSet.write({
         outBuf,
         inBuf,
         freqsBuf,
-        mrope ? eva::Buffer() : posParam,
-        mrope ? positions : eva::Buffer(),
+        posType == RopePosType::Sequential ? posParam : eva::Buffer(),
+        posType == RopePosType::MRoPE ? positions : eva::Buffer(),
     });
 
     const auto& shape = (*this)["in0"].shape();
     uint32_t H = outerSize(shape, 2);
 
     struct {
-        uint32_t H, Tq, Dh;
-    } constants = { H, shape[shape.size() - 2], shape.back() };
+        uint32_t H, Tq, Dh, gridW;
+    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth };
 
     cmdBuff
         .bindPipeline(pipe)

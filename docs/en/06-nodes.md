@@ -1091,10 +1091,12 @@ alone, any other divides every one, and a nonzero originalMaxPos makes it
 Llama3's, dividing only the long wavelengths and interpolating the band between
 the two frequency bounds.
 
-cfg.posType fixes where positions come from. setPosParam() binds one uint, read
-at dispatch time, whose meaning the type gives:
-Sequential  token tq at posParam + tq, posParam the first token's position
-Grid2D      tokens are a raster grid posParam wide, row and column from tq
+cfg.posType fixes where positions come from:
+Sequential  token tq at posParam + tq, posParam the first token's position, one
+uint setPosParam() binds, read at dispatch time
+Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
+a push constant, so a new width re-records, as a new image size
+does anyway
 MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
 rope.comp picks the pair's axis from the sections
 

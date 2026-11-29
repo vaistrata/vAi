@@ -136,8 +136,18 @@ static void bindRope(nb::module_& m)
             nb::arg("pos_param"),
             // The position source owns its buffer — pin it to the node.
             nb::keep_alive<1, 2>(),
-            "Bind the uint the position type reads: the first input token's position, "
-            "or the grid width under AXIAL2D. Required before the first forward.");
+            "Bind the uint SEQUENTIAL reads, the first input token's position. Required "
+            "before its first forward.")
+        .def(
+            "set_grid_width",
+            [](vai::node::Rope& self, uint32_t width) {
+                if (width == 0)
+                    throw nb::value_error("RopeNode: width must be positive");
+                self.setGridWidth(width);
+            },
+            nb::arg("width"),
+            "Set GRID2D's tokens per grid row. Required before its first forward; a new "
+            "width re-records.");
 }
 PYVAI_NODE_BINDING(bindRope);
 
