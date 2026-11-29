@@ -112,10 +112,6 @@ vec4 readI4Masked(uint rowBase, uint k0, bool lastIter)
         (lastIter && k0 + 3 >= K) ? 0.0 : readI(rowBase + k0 + 3));
 }
 
-// W[n, k]'s element index in weightLayout (see linear-preshuffle.comp):
-// Fragments keeps a 16x16 block's rows of 16 k, PermuteN a block's lanes of
-// 8 k; the blocks of one 16 (Fragments) or 128 (PermuteN) channel band run
-// over K, ceil(K / 16) of them.
 uint wIndex(uint n, uint k)
 {
     if (weightLayout == LAYOUT_ROWS)
@@ -130,10 +126,6 @@ uint wIndex(uint n, uint k)
     return (nb * numKb + k / 16u) * 256u + lane * 8u + k % 8u;
 }
 
-// A thread's chunk moves K_PER_ITER * wgSize along k per iteration, whole
-// 16-k blocks (wgSize is a multiple of 4), so in every layout its element
-// index moves by a constant: wIndex(n, 4 * tid) + it * W_STEP. The four k of a
-// chunk sit at that index + 0..3.
 const uint W_STEP = (weightLayout == LAYOUT_ROWS) ? K_PER_ITER * wgSize : K_PER_ITER * wgSize / 16u * 256u;
 
 vec4 readW4Masked(uint w, uint k0, bool lastIter)
