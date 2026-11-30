@@ -71,7 +71,6 @@ struct Net : public vai::NeuralNet
     vai::node::Linear lmHead;
     vai::node::TopKSampling topkSampling;
 
-    eva::Buffer kvCacheCounter;
     eva::Buffer causalMask;
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
@@ -98,15 +97,13 @@ struct Net : public vai::NeuralNet
         input("inTokenIds") - embedding - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
 
-        kvCacheCounter = vai::createKvCacheCounter(device());
-        embedding.setKvCacheCounter(kvCacheCounter);
-        decoder.setKvCacheCounter(kvCacheCounter);
+        // The position table reads the keys before this forward: the first block's count, which its
+        // cacheMgr advances only after the table has run.
+        embedding.setKvCacheCounter(decoder.kvCacheCounter());
 
         causalMask = vai::createCausalMask(device(), 1);
         decoder.setCausalMask(causalMask);
     }
-
-    uint32_t tokensSoFar_ = 0;
 
     // Input: promptTokenIds [T].
     // Output: nextTokenId [1], the first generated token.
@@ -125,19 +122,14 @@ struct Net : public vai::NeuralNet
 
     void resetCache()
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
-        tokensSoFar_ = 0;
-        *(uint32_t*)kvCacheCounter.map() = 0;
+        sync();   // The GPU may still be reading the caches' counts.
+        decoder.resetCache();
     }
 
 private:
+    // The caches advance their counts on the GPU, one forward after another.
     void step(const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
-
-        *(uint32_t*)kvCacheCounter.map() = tokensSoFar_;
-        tokensSoFar_ += inTokenIds.shape()[0];
-
         (*this)({ { "inTokenIds", inTokenIds } }, { { "nextTokenId", nextTokenId } }, false);
     }
 };

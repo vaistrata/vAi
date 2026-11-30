@@ -43,7 +43,7 @@ void setProfileTags(llama3::Net& net)
         b.mhAttn.projK.setProfileTag(lin(D, Dkv));
         b.mhAttn.projV.setProfileTag(lin(D, Dkv));
         b.mhAttn.ropeQ->setProfileTag("Rope");
-        b.mhAttn.ropeK->setProfileTag("Rope");
+        b.mhAttn.cacheMgr->setProfileTag("CacheManager");
         b.mhAttn.attn.setProfileTag("Attn");
         b.mhAttn.projOut.setProfileTag(lin(D, D));
         b.norm2.setProfileTag("RmsNorm");

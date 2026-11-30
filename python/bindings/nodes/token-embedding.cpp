@@ -1,5 +1,5 @@
 #include "python/bindings/nodes/bind-node.h"
-#include "python/bindings/nodes/kvcache-counter.h"
+#include "vai/nodes/cache-manager.h"
 #include "vai/nodes/token-embedding.h"
 
 namespace pyvai {
@@ -20,13 +20,14 @@ static void bindTokenEmbedding(nb::module_& m)
                                         field("scale", &C::scale))
         .def(
             "set_kv_cache_counter",
-            [](vai::node::TokenEmbedding& self, KVCacheCounter& counter) { self.setKvCacheCounter(counter.buf); },
-            nb::arg("counter"),
-            // The counter's dtor destroys its buffer — pin it to the node.
+            [](vai::node::TokenEmbedding& self, vai::node::CacheManager& cache) {
+                self.setKvCacheCounter(cache.baseCounter());
+            },
+            nb::arg("cache"),
+            // The cache owns the count's buffer — pin it to the node.
             nb::keep_alive<1, 2>(),
-            "Bind the KV-cache token counter whose cached_count offsets the "
-            "`posWeight` rows. Required before the first forward when "
-            "pos_table_size > 0.");
+            "The count `cache` writes at offsets the `posWeight` rows. Required "
+            "before the first forward when pos_table_size > 0.");
 }
 PYVAI_NODE_BINDING(bindTokenEmbedding);
 

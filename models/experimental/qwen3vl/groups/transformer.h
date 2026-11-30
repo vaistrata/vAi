@@ -106,10 +106,11 @@ struct Transformer : public vai::NodeGroup
             block.mhAttn.attn.setCausalMask(buffer);
     }
 
-    void setKvCacheCounter(eva::Buffer buffer)
+    // Empties every block's cache. Call after sync(): the GPU may still be reading the counts.
+    void resetCache()
     {
         for (auto& block : blocks)
-            block.mhAttn.setKvCacheCounter(buffer);
+            *(uint32_t*)block.mhAttn.cacheMgr->counter().map() = 0;
     }
 
     // positions [T, 3]: each token's (t, h, w).

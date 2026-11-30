@@ -75,7 +75,6 @@ struct Net : public vai::NeuralNet
     vai::node::Linear lmHead;
     vai::node::TopKSampling topkSampling;
 
-    eva::Buffer kvCacheCounter;
     eva::Buffer causalMask;
     eva::Buffer imageIndex;       // the image tokens' rows in this forward
     eva::Buffer tokenPositions;   // [T, 3], each token's MRoPE (t, h, w)
@@ -115,9 +114,6 @@ struct Net : public vai::NeuralNet
             visionEncoder/tap - tap/decoder;
         }
         // clang-format on
-
-        kvCacheCounter = vai::createKvCacheCounter(device());
-        decoder.setKvCacheCounter(kvCacheCounter);
 
         causalMask = vai::createCausalMask(device(), 1);
         decoder.setCausalMask(causalMask);
@@ -220,10 +216,10 @@ struct Net : public vai::NeuralNet
 
     void resetCache()
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
+        sync();   // The GPU may still be reading the caches' counts.
         tokensSoFar_ = 0;
         nextPosition_ = 0;
-        *(uint32_t*)kvCacheCounter.map() = 0;
+        decoder.resetCache();
     }
 
 private:
@@ -236,11 +232,9 @@ private:
         });
     }
 
+    // The caches advance their counts on the GPU, one forward after another.
     void step(const vai::Tensor& inImages, const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
-
-        *(uint32_t*)kvCacheCounter.map() = tokensSoFar_;
         tokensSoFar_ += inTokenIds.shape()[0];
 
         vai::TensorRefDict outputs = { { "nextTokenId", nextTokenId } };

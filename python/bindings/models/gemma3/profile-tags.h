@@ -82,7 +82,7 @@ void setProfileTags(gemma3::Net& net)
         b.mhAttn.normQ->setProfileTag(textTag("RmsNorm.QK"));
         b.mhAttn.normK->setProfileTag(textTag("RmsNorm.QK"));
         b.mhAttn.ropeQ->setProfileTag(textTag("Rope"));
-        b.mhAttn.ropeK->setProfileTag(textTag("Rope"));
+        b.mhAttn.cacheMgr->setProfileTag(textTag("CacheManager"));
 
         b.mhAttn.attn.setProfileTag(textTag(gemma3::group::isGlobalBlock(i) ? "Attn.global" : "Attn.local"));
 

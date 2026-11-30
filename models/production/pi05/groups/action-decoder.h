@@ -155,12 +155,6 @@ struct ActionDecoder : public vai::NodeGroup
         defineSlot("cond", cond.slot("in0"));
         defineSlot("out0", finalNorm.slot("out0"));
     }
-
-    void setKvCacheCounter(eva::Buffer buffer)
-    {
-        for (auto& block : blocks)
-            block.mhAttn.setKvCacheCounter(buffer);
-    }
 };
 
 

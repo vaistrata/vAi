@@ -5,12 +5,13 @@
      S [M, ld] fp32: row m = (head, token t = m % Tq) of Q K^T against every
                      key row
      P [M, ld] fp16: exp(scale * (S - row max)) over the keys the query may
-                     read, [keyStart, kvCacheCount + keyEnd), 0 elsewhere
+                     read, [keyStart, keyEnd), 0 elsewhere
      L [M] fp32:     1 / the row's sum of P as stored, which the P V product
                      applies to its output row (linear-cm-xe3's oScale)
 
- The key range is attention.comp's: the cache whole, the new keys up to the
- mask's end, a span from below. An empty range leaves the row 0.
+ The keys are K's kvRows rows, or with hasKeyCount the first keyCount; the
+ key range is attention.comp's: the keys up to the mask's end, a span from
+ below. An empty range leaves the row 0.
  ld is whole 16s; a lane takes 4 columns a step, every 16th quad.
 =============================================================================*/
 #version 450
@@ -25,19 +26,19 @@
 
 layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
 
-layout(constant_id = 0) const uint kvCaching = 1;   // 0: the counter binding is null
+layout(constant_id = 0) const uint hasKeyCount = 0; // 1: the keys are the first keyCount rows
 layout(constant_id = 1) const uint held = 0;        // > 0: ceil(ld / 64), a lane keeps its row's quads in registers
                                                     // between the two sweeps instead of reading S twice
 
 layout(set = 0, binding = 0) writeonly buffer P_BUF { f16vec4 bP[]; };
 layout(set = 0, binding = 1) readonly buffer S_BUF { vec4 bS[]; };
-layout(set = 0, binding = 2) uniform UB { uint kvCacheCount; };
+layout(set = 0, binding = 2) uniform UB { uint keyCountValue; };   // hasKeyCount only
 layout(set = 0, binding = 4) writeonly buffer L_BUF { float bL[]; };
 
 layout(push_constant) uniform PushConstants {
     uint M;       // rows of this chunk
     uint Tq;
-    uint Tkv;
+    uint kvRows;  // K / V rows
     uint ld;      // pitch of S and P in elements
     float scale;
     uint gridX;   // workgroups along x, so the y fold can be undone
@@ -57,12 +58,12 @@ void main()
     if (row >= M) return;
     const uint lane = gl_LocalInvocationID.x;
     const uint t = row % Tq;
-    const uint cached = (kvCaching != 0u) ? kvCacheCount : 0u;
+    const uint keys = (hasKeyCount != 0u) ? keyCountValue : kvRows;
 
-    // attention.comp's keyPos / keyStart / keyEnd.
-    const uint pos = cached + uint(max(int(t + Tkv) - int(Tq), 0));
+    // attention.comp's keyPos / keyStart / keyEnd: queries and keys align at their ends.
+    const uint pos = uint(max(int(keys) - int(Tq) + int(t), 0));
     const uint first = keyStart(pos);
-    const uint last = min(cached + uint(max(int(newTokenEnd(t) + Tkv) - int(Tq), 0)), ld);
+    const uint last = min(uint(max(int(keys) - int(Tq) + int(newTokenEnd(t)), 0)), ld);
     const uint q0 = row * (ld / 4u), quads = ld / 4u;
     const uvec4 off = uvec4(0u, 1u, 2u, 3u);
 

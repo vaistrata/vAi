@@ -32,9 +32,6 @@ struct MultiHeadAttentionConfig
     uint32_t headDim;
     uint32_t numQHeads = 0;     // 0 -> embedDim / headDim
     uint32_t numKVHeads = 0;    // for GQA; 0 -> Hkv = numQHeads
-    uint32_t kvCacheSize = 0;   // tokens the KV cache holds; 0 = no cache
-    vai::Dtype kvCacheDtype = vai::Dtype::None;
-    bool kvCacheRing = false;
     float qkNormEps = 0.0f;                    // per-head RMS norm on Q and K, before RoPE; 0 = none
     std::optional<vai::RopeConfig> ropeCfg;    // absent: no position encoding (e.g. a ViT)
     std::optional<node::Add::Config> posCfg;   // Separate only: add position before Q/K projections
@@ -105,12 +102,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
     , perV({ 0, 2, 1, 3 })
     , splitQ({ .axis = 1, .start = 0, .count = Hq })
     , splitK({ .axis = 1, .start = Hq, .count = Hkv })
-    , attn({ .headDim = Dh,
-             .numQHeads = Hq,
-             .numKVHeads = Hkv,
-             .kvCacheSize = config.kvCacheSize,
-             .kvCacheDtype = config.kvCacheDtype,
-             .kvCacheRing = config.kvCacheRing })
+    , attn({ .headDim = Dh, .numQHeads = Hq, .numKVHeads = Hkv })
     , mergeOut({ Hq * Dh }, 2)
     , toOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
     {
@@ -139,16 +131,6 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
         if (config.acceptResidual)
             defineSlot("residual", toOut.slot("residual"));
         defineSlot("out0", toOut.slot("out0"));
-    }
-
-    // RoPE and the cache sweep read the same position, so one counter drives them all.
-    void setKvCacheCounter(eva::Buffer buffer)
-    {
-        attn.setKvCacheCounter(buffer);
-        if (ropeQ)
-            ropeQ->setPosParam(buffer);
-        if (ropeK)
-            ropeK->setPosParam(buffer);
     }
 };
 
@@ -198,12 +180,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
     , sliceQ({ .axis = 1, .start = 0, .count = Hq })
     , sliceK({ .axis = 1, .start = Hq, .count = Hkv })
     , sliceV({ .axis = 1, .start = Hq + Hkv, .count = Hkv })
-    , attn({ .headDim = Dh,
-             .numQHeads = Hq,
-             .numKVHeads = Hkv,
-             .kvCacheSize = config.kvCacheSize,
-             .kvCacheDtype = config.kvCacheDtype,
-             .kvCacheRing = config.kvCacheRing })
+    , attn({ .headDim = Dh, .numQHeads = Hq, .numKVHeads = Hkv })
     , mergeOut({ Hq * Dh }, 2)
     , toOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
     {
@@ -227,16 +204,6 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
         if (config.acceptResidual)
             defineSlot("residual", toOut.slot("residual"));
         defineSlot("out0", toOut.slot("out0"));
-    }
-
-    // RoPE and the cache sweep read the same position, so one counter drives them all.
-    void setKvCacheCounter(eva::Buffer buffer)
-    {
-        attn.setKvCacheCounter(buffer);
-        if (ropeQ)
-            ropeQ->setPosParam(buffer);
-        if (ropeK)
-            ropeK->setPosParam(buffer);
     }
 };
 }   // namespace model::experimental::rtdetrv2::group

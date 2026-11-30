@@ -86,7 +86,7 @@ void setProfileTags(qwen3vl::Net& net)
         b.mhAttn.normQ->setProfileTag("Text.RmsNorm.QK");
         b.mhAttn.normK->setProfileTag("Text.RmsNorm.QK");
         b.mhAttn.ropeQ->setProfileTag("Text.Rope");
-        b.mhAttn.ropeK->setProfileTag("Text.Rope");
+        b.mhAttn.cacheMgr->setProfileTag("Text.CacheManager");
         b.mhAttn.attn.setProfileTag("Text.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Text", Dq, D));
         b.norm2.setProfileTag("Text.RmsNorm");

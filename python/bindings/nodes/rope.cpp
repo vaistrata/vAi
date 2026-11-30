@@ -1,5 +1,5 @@
 #include "python/bindings/nodes/bind-node.h"
-#include "python/bindings/nodes/kvcache-counter.h"
+#include "vai/nodes/cache-manager.h"
 #include "vai/nodes/rope.h"
 #include <nanobind/stl/array.h>
 #include <array>
@@ -132,12 +132,12 @@ static void bindRope(nb::module_& m)
                 ""))
         .def(
             "set_pos_param",
-            [](vai::node::Rope& self, KVCacheCounter& pos_param) { self.setPosParam(pos_param.buf); },
-            nb::arg("pos_param"),
-            // The position source owns its buffer — pin it to the node.
+            [](vai::node::Rope& self, vai::node::CacheManager& cache) { self.setPosParam(cache.baseCounter()); },
+            nb::arg("cache"),
+            // The cache owns the count's buffer — pin it to the node.
             nb::keep_alive<1, 2>(),
-            "Bind the uint SEQUENTIAL reads, the first input token's position. Required "
-            "before its first forward.")
+            "SEQUENTIAL reads the count `cache` writes at, the first input token's "
+            "position. Required before its first forward.")
         .def(
             "set_grid_width",
             [](vai::node::Rope& self, uint32_t width) {

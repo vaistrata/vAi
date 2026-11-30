@@ -3,6 +3,53 @@
 
 #include "common.h"
 
+namespace vai {
+
+// The angular frequency of each of the headDim / 2 rotated pairs, fp32 whatever the activations are: it
+// is tiny and the angles are precision critical. Grid2D runs the frequencies of headDim / 2 once per axis;
+// rope.comp splits the pairs between row and column itself. Rope and CacheManager build theirs here.
+inline std::vector<float> ropeFrequencies(const RopeConfig& cfg, uint32_t headDim)
+{
+    const auto& section = cfg.mropeSection;
+    const uint32_t halfDh = headDim / 2;
+    VAI_ASSERT(headDim >= 2 && headDim % 2 == 0);
+    VAI_ASSERT(cfg.posType != RopePosType::Grid2D || halfDh % 2 == 0);
+    VAI_ASSERT(cfg.posType != RopePosType::MRoPE || section[0] + section[1] + section[2] == halfDh);
+
+    const uint32_t span = (cfg.posType == RopePosType::Grid2D) ? halfDh / 2 : halfDh;
+    std::vector<float> freqData(halfDh);
+    const float PI = 3.14159265358979323846f;
+    const float log2Base = std::log2f(cfg.base);
+    for (uint32_t d = 0; d < halfDh; ++d)
+    {
+        float freq = std::exp2f(-(float(d % span) / float(span)) * log2Base);
+
+        if (cfg.originalMaxPos > 0)
+        {
+            float wavelength = 2.0f * PI / freq;
+
+            // 0 at the low-frequency end, 1 at the high-frequency end.
+            float t = std::fmax(
+                0.0f,
+                std::fmin(
+                    1.0f,
+                    (float(cfg.originalMaxPos) / wavelength - cfg.lowFreqFactor) /
+                        (cfg.highFreqFactor - cfg.lowFreqFactor)));
+
+            freq = (freq / cfg.factor) * (1.0f - t) + freq * t;
+        }
+        else
+        {
+            freq /= cfg.factor;
+        }
+
+        freqData[d] = freq;
+    }
+    return freqData;
+}
+
+}   // namespace vai
+
 namespace vai::node {
 
 /*=============================================================================
@@ -69,49 +116,8 @@ inline Rope::Rope(Config config)
     addSlot("in0", NodeSlot::input);
     addSlot("freqs", NodeSlot::persistent);
 
-    const RopeConfig& cfg = config_.cfg;
-    const auto& section = cfg.mropeSection;
-    const uint32_t halfDh = config_.headDim / 2;
-    VAI_ASSERT(config_.headDim >= 2 && config_.headDim % 2 == 0);
-    VAI_ASSERT(cfg.posType != RopePosType::Grid2D || halfDh % 2 == 0);
-    VAI_ASSERT(cfg.posType != RopePosType::MRoPE || section[0] + section[1] + section[2] == halfDh);
-
-    // freqs depends only on the config, so it is built once here. Kept fp32 whatever
-    // the activations are: it is tiny and the angles are precision critical.
-    // Grid2D runs the frequencies of headDim / 2 once per axis; rope.comp splits the
-    // pairs between row and column itself.
-    const uint32_t span = (cfg.posType == RopePosType::Grid2D) ? halfDh / 2 : halfDh;
-    std::vector<float> freqData(halfDh);
-    {
-        const float PI = 3.14159265358979323846f;
-        const float log2Base = std::log2f(cfg.base);
-        for (uint32_t d = 0; d < halfDh; ++d)
-        {
-            float freq = std::exp2f(-(float(d % span) / float(span)) * log2Base);
-
-            if (cfg.originalMaxPos > 0)
-            {
-                float wavelength = 2.0f * PI / freq;
-
-                // 0 at the low-frequency end, 1 at the high-frequency end.
-                float t = std::fmax(
-                    0.0f,
-                    std::fmin(
-                        1.0f,
-                        (float(cfg.originalMaxPos) / wavelength - cfg.lowFreqFactor) /
-                            (cfg.highFreqFactor - cfg.lowFreqFactor)));
-
-                freq = (freq / cfg.factor) * (1.0f - t) + freq * t;
-            }
-            else
-            {
-                freq /= cfg.factor;
-            }
-
-            freqData[d] = freq;
-        }
-    }
-    (*this)["freqs"] = Tensor({ halfDh }, Dtype::Fp32).setFloats(std::move(freqData));
+    (*this)["freqs"] =
+        Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(config_.cfg, config_.headDim));
 }
 
 inline void Rope::setGridWidth(uint32_t width)

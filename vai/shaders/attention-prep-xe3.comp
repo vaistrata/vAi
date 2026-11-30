@@ -1,18 +1,17 @@
 /*=============================================================================
- attention-prep-xe3.comp: the cache append and the padded copies the Xe3
-     attention passes read (Attention's Xe3 path)
+ attention-prep-xe3.comp: the padded copies the Xe3 attention passes read
+     (Attention's Xe3 path)
 
-     Group g (workgroup z) is one KV head of one sequence. Its key row r
-     (r < keys = kvCacheCount + Tkv) is the cache's row r below kvCacheCount,
-     else the K / V input row r - kvCacheCount, which is appended to the cache.
+     Group g (workgroup z) is one KV head of one sequence. Its keys are its
+     kvRows rows of K / V, or with hasKeyCount the first keyCount.
      Vp [G, rows, ldv]:   Vp[g, r, d] = V[r, d], 0 from keys on
                           (linear-cm-xe3's W for P V: whole 16-row steps, a 32 pitch)
      padQ (Dh not whole 16s), with zeros from Dh to Dh16:
      Qp [G * R, Dh16] = Q's rows,  Kp [G, rows, Dh16] = the key rows of K.
 
- The sizes are the cache's capacity (rows = Tmax up to whole 16s), so a
- recording holds while the counter moves. kvCaching == 0: no cache, the keys
- are the Tkv inputs. Dh is whole 4s; one invocation per (4 head dims, r, g).
+ The sizes are K / V's rows (rows = kvRows up to whole 16s), so a recording
+ holds while the count moves. Dh is whole 4s; one invocation per (4 head
+ dims, r, g).
 =============================================================================*/
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
@@ -20,26 +19,23 @@
 
 layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
 
-layout(constant_id = 0) const uint kvCaching = 1;   // 0: the cache and counter bindings are null
-layout(constant_id = 1) const uint padQ = 0;        // 1: Q and K are copied into Qp and Kp
+layout(constant_id = 0) const uint hasKeyCount = 0;   // 1: the keys are the first keyCount rows
+layout(constant_id = 1) const uint padQ = 0;          // 1: Q and K are copied into Qp and Kp
 
 layout(set = 0, binding = 0) writeonly buffer KP_BUF { f16vec4 bKp[]; };
 layout(set = 0, binding = 1) writeonly buffer VP_BUF { f16vec4 bVp[]; };
 layout(set = 0, binding = 2) readonly buffer K_BUF { f16vec4 bK[]; };
 layout(set = 0, binding = 3) readonly buffer V_BUF { f16vec4 bV[]; };
-layout(set = 0, binding = 4) buffer KCACHE_BUF { f16vec4 bKCache[]; };
-layout(set = 0, binding = 5) buffer VCACHE_BUF { f16vec4 bVCache[]; };
-layout(set = 0, binding = 6) uniform UB { uint kvCacheCount; };
-layout(set = 0, binding = 7) writeonly buffer QP_BUF { f16vec4 bQp[]; };
-layout(set = 0, binding = 8) readonly buffer Q_BUF { f16vec4 bQ[]; };
+layout(set = 0, binding = 4) uniform UB { uint keyCountValue; };   // hasKeyCount only
+layout(set = 0, binding = 5) writeonly buffer QP_BUF { f16vec4 bQp[]; };
+layout(set = 0, binding = 6) readonly buffer Q_BUF { f16vec4 bQ[]; };
 
 // Every count is in quads (4 elements).
 layout(push_constant) uniform PushConstants {
-    uint Dh4;     // Dh / 4
-    uint Dh16q;   // Dh up to whole 16s, / 4
-    uint Tkv;     // K / V input rows
-    uint Tmax;    // the cache's rows per KV head
-    uint rows;    // key rows laid out
+    uint Dh4;      // Dh / 4
+    uint Dh16q;    // Dh up to whole 16s, / 4
+    uint kvRows;   // K / V rows per KV head
+    uint rows;     // key rows laid out
     uint ldv4;    // pitch of Vp's rows / 4
     uint R;       // query rows of a group
 };
@@ -53,23 +49,13 @@ void main()
         bQp[(g * R + r) * Dh16q + d] = (d < Dh4) ? bQ[(g * R + r) * Dh4 + d] : f16vec4(0.0);
     if (r >= rows) return;
 
-    const uint cached = (kvCaching != 0u) ? kvCacheCount : 0u;
+    const uint keys = (hasKeyCount != 0u) ? keyCountValue : kvRows;
     f16vec4 k = f16vec4(0.0), v = f16vec4(0.0);
-    if (d < Dh4 && r < cached)
+    if (d < Dh4 && r < keys)
     {
         if (padQ != 0u)
-            k = bKCache[(g * Tmax + r) * Dh4 + d];
-        v = bVCache[(g * Tmax + r) * Dh4 + d];
-    }
-    else if (d < Dh4 && r < cached + Tkv)
-    {
-        k = bK[(g * Tkv + r - cached) * Dh4 + d];
-        v = bV[(g * Tkv + r - cached) * Dh4 + d];
-        if (kvCaching != 0u)
-        {
-            bKCache[(g * Tmax + r) * Dh4 + d] = k;
-            bVCache[(g * Tmax + r) * Dh4 + d] = v;
-        }
+            k = bK[(g * kvRows + r) * Dh4 + d];
+        v = bV[(g * kvRows + r) * Dh4 + d];
     }
     if (padQ != 0u)
         bKp[(g * rows + r) * Dh16q + d] = k;
