@@ -12,7 +12,7 @@
 | [Attention](#attention) | causal attention (GQA) over K / V rows, split between five paths | `attention-cm-xe3.comp`, `linear-cm-xe3.comp`, `attention-prep-xe3.comp`, `attention-softmax-xe3.comp`, `attention-fa-intel.comp`, `attention-fa-cm-intel.comp`, `attention-fa-cm.comp`, `attention-fa.comp`, `attention-fa-reduce-intel.comp`, `attention-fa-reduce.comp`, `attention.comp` |
 | [CacheManager](#cachemanager) | a KV cache: K rotated and K / V written at the key count, which the node then advances, in one dispatch | `cache-manager.comp` |
 | [Concat](#concat) | join inputs along one axis | `concat.comp` |
-| [Convolution](#convolution) | 2D convolution with device-selected direct, implicit, or Winograd plans | `conv-k1s1-gemm-cm.comp`, `conv-k1s1-gemm.comp`, `conv-k3s2-gemm-cm.comp`, `conv-k3s1-implicit-gemm-cm.comp`, `conv-k3s1-implicit-gemm.comp`, `conv-implicit-gemm.comp`, `conv-implicit-gemm-cm.comp`, `conv-k3s2-gemm.comp`, `cm-transform.comp`, `conv-k3s1-winograd-filter-transform.comp`, `conv-k3s1-winograd-input.comp`, `conv-k3s1-winograd-output.comp`, `bn-reduce.comp`, `conv-k3s1-winograd-gemm.comp`, `conv-k3s1-winograd-gemm-cm.comp` |
+| [Convolution](#convolution) | 2D convolution with device-selected direct, implicit, or Winograd plans | `conv-k1s1-gemm-cm.comp`, `conv-k1s1-gemm.comp`, `conv-k3s2-gemm-cm.comp`, `conv-k3s1-implicit-gemm-cm.comp`, `conv-k3s2-implicit-gemm-cm.comp`, `conv-k3s1-implicit-gemm.comp`, `conv-implicit-gemm.comp`, `conv-k7s2-direct.comp`, `conv-k7s2-direct-weight.comp`, `conv-implicit-gemm-cm.comp`, `conv-k3s2-gemm.comp`, `cm-transform.comp`, `conv-k3s1-winograd-filter-transform.comp`, `conv-k3s1-winograd-input.comp`, `conv-k3s1-winograd-output.comp`, `bn-reduce.comp`, `conv-k3s1-winograd-gemm.comp`, `conv-k3s1-winograd-gemm-cm.comp` |
 | [CyclicTableReader](#cyclictablereader) | read successive table rows, wrapping at the end | `cyclic-table-reader.comp` |
 | [EleAffine](#eleaffine) | element-wise affine, O = scale * in0 + shift | `ele-affine.comp` |
 | [Flatten](#flatten) | Flatten tensor to 1D | None |
@@ -406,8 +406,11 @@ to its image.
 - `vai/shaders/conv-k1s1-gemm.comp`
 - `vai/shaders/conv-k3s2-gemm-cm.comp`
 - `vai/shaders/conv-k3s1-implicit-gemm-cm.comp`
+- `vai/shaders/conv-k3s2-implicit-gemm-cm.comp`
 - `vai/shaders/conv-k3s1-implicit-gemm.comp`
 - `vai/shaders/conv-implicit-gemm.comp`
+- `vai/shaders/conv-k7s2-direct.comp`
+- `vai/shaders/conv-k7s2-direct-weight.comp`
 - `vai/shaders/conv-implicit-gemm-cm.comp`
 - `vai/shaders/conv-k3s2-gemm.comp`
 - `vai/shaders/cm-transform.comp`
@@ -771,7 +774,8 @@ regardless of I/O dtypes. Two spec-selected variants share the kernel:
 - reduction: subgroupAdd two-level when the device has subgroup arithmetic
 (subgroup size pinned to max — Intel varies it otherwise), shared-memory
 tree fallback everywhere else.
-- loads: vec4 when I and O are fp32 and featSize % 4 == 0, scalar otherwise.
+- loads: four features at once (vec4 / f16vec4) when featSize % 4 == 0,
+scalar otherwise.
 
 Geometry / reduction / vec4 are selected per (featSize, device) in
 lnTuning(); the workgroup size depends on featSize, so the pipeline is

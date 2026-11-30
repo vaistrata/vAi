@@ -1,0 +1,76 @@
+/*=============================================================================
+ FP16 implicit GEMM for K=3/S=2.
+ Eight output columns use seventeen input columns, read as four vectors
+ and a scalar, then split by parity into the three column taps.
+=============================================================================*/
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+
+struct PanelSlot
+{
+    f16vec4 center0;
+    f16vec4 center1;
+    float16_t left;
+    f16vec4 odd0;
+    f16vec4 odd1;
+};
+
+#include "common/conv-k3-implicit-gemm-cm.h"
+
+PanelSlot loadPanelSlot(uint panelBase, uint iter)
+{
+    uint centerW, rowBase;
+    const bool validRow = panelInputCoords(panelBase, iter, 2u, centerW, rowBase);
+    const uint Wi = gWi;
+
+    PanelSlot slot;
+    slot.left = float16_t(0.0);
+
+    // Output columns centerW .. centerW + 7 read inputs inW - 1 .. inW + 15.
+    const uint inW = 2u * centerW;
+    f16vec4 q[4] = f16vec4[4](f16vec4(0.0), f16vec4(0.0), f16vec4(0.0), f16vec4(0.0));
+    if (validRow)
+    {
+        if (inW + 15u < Wi && ((imageInputBase + rowBase + inW) & 3u) == 0u)
+        {
+            [[unroll]]
+            for (uint v = 0u; v < 4u; ++v)
+                q[v] = readI4(rowBase + inW + 4u * v);
+        }
+        else
+        {
+            [[unroll]]
+            for (uint j = 0u; j < 16u; ++j)
+                if (inW + j < Wi)
+                    q[j >> 2u][j & 3u] = readI(rowBase + inW + j);
+        }
+        if (inW > 0u && inW - 1u < Wi)
+            slot.left = readI(rowBase + inW - 1u);
+    }
+    slot.center0 = f16vec4(q[0].x, q[0].z, q[1].x, q[1].z);
+    slot.center1 = f16vec4(q[2].x, q[2].z, q[3].x, q[3].z);
+    slot.odd0 = f16vec4(q[0].y, q[0].w, q[1].y, q[1].w);
+    slot.odd1 = f16vec4(q[2].y, q[2].w, q[3].y, q[3].w);
+    return slot;
+}
+
+void storePanelSlot(uint iter, PanelSlot slot)
+{
+    uint leftBase4, centerBase4, rightBase4;
+    panelOutputOffsets(iter, leftBase4, centerBase4, rightBase4);
+    // kw = 0 takes input 2w - 1: the odd inputs shifted by one column
+    const f16vec4 odd0 = slot.odd0;
+    const f16vec4 odd1 = slot.odd1;
+    BsPacked[leftBase4] = f16vec4(slot.left, odd0.x, odd0.y, odd0.z);
+    BsPacked[leftBase4 + 1u] = f16vec4(odd0.w, odd1.x, odd1.y, odd1.z);
+    BsPacked[centerBase4] = slot.center0;
+    BsPacked[centerBase4 + 1u] = slot.center1;
+    BsPacked[rightBase4] = odd0;
+    BsPacked[rightBase4 + 1u] = odd1;
+}
