@@ -285,7 +285,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             const std::string prefix = root + "deepstack_merger_list." + std::to_string(j) + ".";
             auto& connector = vision.deepConnectors[j];
 
-            loadLayerNorm(*connector.tokenNorm, prefix + "norm");
+            if (connector.tokenNorm)
+                loadLayerNorm(*connector.tokenNorm, prefix + "norm");
             loadLin(connector.projector.fc1, prefix + "linear_fc1");
             loadLin(connector.projector.fc2, prefix + "linear_fc2");
         }
@@ -310,8 +311,10 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadLinNoBias(block.mhAttn.projV, prefix + "self_attn.v_proj");
             loadLinNoBias(block.mhAttn.projOut, prefix + "self_attn.o_proj");
 
-            loadRMSNorm(*block.mhAttn.normQ, prefix + "self_attn.q_norm.weight");
-            loadRMSNorm(*block.mhAttn.normK, prefix + "self_attn.k_norm.weight");
+            if (block.mhAttn.normQ)
+                loadRMSNorm(*block.mhAttn.normQ, prefix + "self_attn.q_norm.weight");
+            if (block.mhAttn.normK)
+                loadRMSNorm(*block.mhAttn.normK, prefix + "self_attn.k_norm.weight");
 
             // FFN projections (SwiGLU). gate and value are one projection here, so
             // their rows are stacked — gate first, the half GatedMul activates.
