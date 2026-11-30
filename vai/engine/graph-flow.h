@@ -165,7 +165,7 @@ struct FlowLink
 };
 
 // An optional stop with its slot names ("Q"/stop/"outQ"), resolved once it is linked.
-template<typename T>
+template <typename T>
 struct OptionalFlow
 {
     std::string inSlotName;
@@ -202,7 +202,7 @@ inline std::optional<FlowLink> linkOf(std::optional<T>& stop)
     return stop ? linkOf(static_cast<GroupFlow>(*stop)) : std::nullopt;
 }
 
-template<typename T>
+template <typename T>
 inline std::optional<FlowLink> linkOf(OptionalFlow<T>&& f)
 {
     if (!f.stop)
@@ -215,7 +215,8 @@ inline std::optional<FlowLink> linkOf(OptionalFlow<T>&& f)
 
 template<typename T> inline constexpr bool isOptional = false;
 template<typename T> inline constexpr bool isOptional<std::optional<T>> = true;
-template<typename T> inline constexpr bool isOptional<OptionalFlow<T>> = true;
+template <typename T>
+inline constexpr bool isOptional<OptionalFlow<T>> = true;
 
 template<typename T>
 concept Linkable = requires(T&& t) { linkOf(std::forward<T>(t)); };
@@ -241,22 +242,22 @@ inline std::optional<FlowLink> operator-(L&& inflow, R&& outflow)
     return out ? out : in;
 }
 
-template<typename T>
+template <typename T>
 inline OptionalFlow<T> operator/(std::string name, std::optional<T>& stop)
 {
-    return { name, stop, "out0" };
+    return { std::move(name), stop, "out0" };
 }
 
-template<typename T>
+template <typename T>
 inline OptionalFlow<T> operator/(std::optional<T>& stop, std::string name)
 {
-    return { "in0", stop, name };
+    return { "in0", stop, std::move(name) };
 }
 
-template<typename T>
+template <typename T>
 inline OptionalFlow<T>&& operator/(OptionalFlow<T>&& other, std::string name)
 {
-    other.outSlotName = name;
+    other.outSlotName = std::move(name);
     return std::move(other);
 }
 

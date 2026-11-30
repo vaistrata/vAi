@@ -21,10 +21,10 @@ namespace model::experimental::gr00t17::node {
 /////////////////////////////////////////////////////////////////////////////////////////
 class InterpPosEmbed : public vai::Node
 {
-    eva::ComputePipeline pipe;
-    eva::DescriptorSet descSet;
-    uint32_t gridWidth = 0;   // Gw
-    uint32_t side = 0;        // S
+    eva::ComputePipeline pipe_;
+    eva::DescriptorSet descSet_;
+    uint32_t gridWidth_ = 0;   // Gw
+    uint32_t side_ = 0;        // S
 
 public:
     struct PipeParams
@@ -47,7 +47,7 @@ public:
     void run(eva::CommandBuffer cmdBuff) override;
 
 private:
-    PipeParams pipeParams;
+    PipeParams pipeParams_;
 };
 
 
@@ -67,9 +67,9 @@ inline InterpPosEmbed::InterpPosEmbed(Config config)
 
 inline void InterpPosEmbed::setGridWidth(uint32_t width)
 {
-    if (width == gridWidth)
+    if (width == gridWidth_)
         return;
-    gridWidth = width;
+    gridWidth_ = width;
     ownedNet_->invalidateCommandBuffer();
 }
 
@@ -78,33 +78,33 @@ inline void InterpPosEmbed::prepare()
     const vai::Tensor& inTen = (*this)["in0"];
     const vai::Tensor& table = (*this)["table"];
     VAI_ASSERT(inTen.validShape() && inTen.shape().size() >= 2);
-    VAI_ASSERT(gridWidth > 0 && "InterpPosEmbed: setGridWidth() was never called");
+    VAI_ASSERT(gridWidth_ > 0 && "InterpPosEmbed: setGridWidth() was never called");
 
     const auto& shape = inTen.shape();
-    const uint32_t D = shape.back();
-    const uint32_t N = shape[shape.size() - 2];
-    VAI_ASSERT(table.shape().size() == 2 && table.shape()[1] == D);
-    side = uint32_t(std::lround(std::sqrt(double(table.shape()[0]))));
-    VAI_ASSERT(side * side == table.shape()[0]);
+    VAI_ASSERT(table.shape().size() == 2 && table.shape()[1] == shape.back());
+    side_ = uint32_t(std::lround(std::sqrt(double(table.shape()[0]))));
+    VAI_ASSERT(side_ * side_ == table.shape()[0]);
 
-    const uint32_t T = config_.tileSize;
-    VAI_ASSERT(N % gridWidth == 0 && gridWidth % T == 0 && (N / gridWidth) % T == 0);
+    // N = shape[-2] patches, Gw wide, in T x T tiles.
+    VAI_ASSERT(
+        shape[shape.size() - 2] % gridWidth_ == 0 && gridWidth_ % config_.tileSize == 0 &&
+        (shape[shape.size() - 2] / gridWidth_) % config_.tileSize == 0);
 
     (*this)["out0"] = inTen;
 
     const PipeParams p = { .oDtype = inTen.dtype(), .wDtype = table.dtype() };
-    if (!pipe || p != pipeParams)
+    if (!pipe_ || p != pipeParams_)
     {
-        pipeParams = p;
+        pipeParams_ = p;
         // clang-format off
-        pipe = pipelinePool().request(EXPERIMENTAL_GR00T17_SHADER_OUTPUT_DIR, "interp-pos-embed", {
-            eva::constant_id<0>(T),                        // tileSize
+        pipe_ = pipelinePool().request(EXPERIMENTAL_GR00T17_SHADER_OUTPUT_DIR, "interp-pos-embed", {
+            eva::constant_id<0>(config_.tileSize),         // tileSize
             eva::constant_id<SPEC_ID_TYPE_O>(p.oDtype),    // typeO
             eva::constant_id<SPEC_ID_TYPE_W>(p.wDtype)     // typeW
         });
         // clang-format on
-        if (!descSet)
-            descSet = vai::gVaiDestSetPool(pipe.descSetLayout(0));
+        if (!descSet_)
+            descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));
     }
 }
 
@@ -117,11 +117,11 @@ inline void InterpPosEmbed::run(eva::CommandBuffer cmdBuff)
     struct
     {
         uint32_t D, N, rows, S, gridW;
-    } constants = { shape.back(), shape[shape.size() - 2], uint32_t(vai::outerSize(shape)), side, gridWidth };
+    } constants = { shape.back(), shape[shape.size() - 2], uint32_t(vai::outerSize(shape)), side_, gridWidth_ };
 
-    descSet.write({ outBuf, tableBuf });
-    cmdBuff.bindPipeline(pipe)
-        .bindDescSets({ descSet })
+    descSet_.write({ outBuf, tableBuf });
+    cmdBuff.bindPipeline(pipe_)
+        .bindDescSets({ descSet_ })
         .setPushConstants(0, sizeof(constants), &constants)
         .dispatch2(constants.D, constants.rows)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);

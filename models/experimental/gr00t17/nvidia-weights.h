@@ -365,12 +365,13 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                 loadLin(block.crossAttn->projQ, prefix + "attn1.to_q");
                 loadLin(block.crossAttn->projOut, prefix + "attn1.to_out.0");
             }
-            else
+            else if (block.selfAttn)
             {
-                loadLin(block.selfAttn->projQ, prefix + "attn1.to_q");
-                loadLin(block.selfAttn->projK, prefix + "attn1.to_k");
-                loadLin(block.selfAttn->projV, prefix + "attn1.to_v");
-                loadLin(block.selfAttn->projOut, prefix + "attn1.to_out.0");
+                auto& self = *block.selfAttn;
+                loadLin(self.projQ, prefix + "attn1.to_q");
+                loadLin(self.projK, prefix + "attn1.to_k");
+                loadLin(self.projV, prefix + "attn1.to_v");
+                loadLin(self.projOut, prefix + "attn1.to_out.0");
             }
 
             block.norm3["scale"] = vai::Tensor({ D }, normDt).setFloats(std::vector<float>(D, 1.0f));

@@ -149,14 +149,16 @@ struct Decoder : public vai::NodeGroup
         }
         defineSlot("out0", argmax.slot("out0"));
 
-        embedding.setKvCacheCounter(layers.front().selfAttn.cacheMgr->counter());
+        if (const auto& cacheMgr = layers.front().selfAttn.cacheMgr)
+            embedding.setKvCacheCounter(cacheMgr->counter());
     }
 
     // Empties every layer's cache. Call after sync(): the GPU may still be reading the counts.
     void resetCache()
     {
         for (auto& layer : layers)
-            *(uint32_t*)layer.selfAttn.cacheMgr->counter().map() = 0;
+            if (layer.selfAttn.cacheMgr)
+                *(uint32_t*)layer.selfAttn.cacheMgr->counter().map() = 0;
     }
 
     void setCausalMask(eva::Buffer buffer)

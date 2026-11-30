@@ -175,7 +175,8 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
     void setBaseCounter(eva::Buffer buffer)
     {
         VAI_ASSERT(cacheMgr);
-        cacheMgr->setBaseCounter(buffer);
+        if (cacheMgr)
+            cacheMgr->setBaseCounter(buffer);
         if (ropeQ)
             ropeQ->setPosParam(buffer);
     }
@@ -301,7 +302,8 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
     void setBaseCounter(eva::Buffer buffer)
     {
         VAI_ASSERT(cacheMgr);
-        cacheMgr->setBaseCounter(buffer);
+        if (cacheMgr)
+            cacheMgr->setBaseCounter(buffer);
         if (ropeQ)
             ropeQ->setPosParam(buffer);
     }

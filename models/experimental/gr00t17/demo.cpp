@@ -45,8 +45,10 @@ void setProfileTags(gr00t::Net& net)
     {
         b.norm1.setProfileTag("Vision.LayerNorm");
         b.mhAttn.projQKV.setProfileTag(lin("Vision", Dv, 3 * Dv));
-        b.mhAttn.ropeQ->setProfileTag("Vision.Rope");
-        b.mhAttn.ropeK->setProfileTag("Vision.Rope");
+        if (b.mhAttn.ropeQ)
+            b.mhAttn.ropeQ->setProfileTag("Vision.Rope");
+        if (b.mhAttn.ropeK)
+            b.mhAttn.ropeK->setProfileTag("Vision.Rope");
         b.mhAttn.attn.setProfileTag("Vision.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Vision", Dv, Dv));
         b.norm2.setProfileTag("Vision.LayerNorm");
@@ -63,7 +65,8 @@ void setProfileTags(gr00t::Net& net)
     vision.connector.projector.fc2.setProfileTag(lin("Vision", 4 * Dv, D));
     for (auto& c : vision.deepConnectors)
     {
-        c.tokenNorm->setProfileTag("Vision.LayerNorm");
+        if (c.tokenNorm)
+            c.tokenNorm->setProfileTag("Vision.LayerNorm");
         c.projector.fc1.setProfileTag(lin("Vision", 4 * Dv, 4 * Dv));
         c.projector.fc2.setProfileTag(lin("Vision", 4 * Dv, D));
     }
@@ -81,10 +84,14 @@ void setProfileTags(gr00t::Net& net)
         b.mhAttn.projQ.setProfileTag(lin("Language", D, Dq));
         b.mhAttn.projK.setProfileTag(lin("Language", D, Dkv));
         b.mhAttn.projV.setProfileTag(lin("Language", D, Dkv));
-        b.mhAttn.normQ->setProfileTag("Language.RmsNorm.QK");
-        b.mhAttn.normK->setProfileTag("Language.RmsNorm.QK");
-        b.mhAttn.ropeQ->setProfileTag("Language.Rope");
-        b.mhAttn.ropeK->setProfileTag("Language.Rope");
+        if (b.mhAttn.normQ)
+            b.mhAttn.normQ->setProfileTag("Language.RmsNorm.QK");
+        if (b.mhAttn.normK)
+            b.mhAttn.normK->setProfileTag("Language.RmsNorm.QK");
+        if (b.mhAttn.ropeQ)
+            b.mhAttn.ropeQ->setProfileTag("Language.Rope");
+        if (b.mhAttn.ropeK)
+            b.mhAttn.ropeK->setProfileTag("Language.Rope");
         b.mhAttn.attn.setProfileTag("Language.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Language", Dq, D));
         b.norm2.setProfileTag("Language.RmsNorm");
@@ -140,11 +147,12 @@ void setProfileTags(gr00t::Net& net)
             b.selfAttn->attn.setProfileTag("Action.Attn");
             b.selfAttn->projOut.setProfileTag(lin("Action", Da, Da));
         }
-        else
+        else if (b.crossAttn)
         {
-            b.crossAttn->projQ.setProfileTag(lin("Action", Da, Da));
-            b.crossAttn->attn.setProfileTag("Action.CrossAttn");
-            b.crossAttn->projOut.setProfileTag(lin("Action", Da, Da));
+            auto& cross = *b.crossAttn;
+            cross.projQ.setProfileTag(lin("Action", Da, Da));
+            cross.attn.setProfileTag("Action.CrossAttn");
+            cross.projOut.setProfileTag(lin("Action", Da, Da));
         }
         b.norm3.setProfileTag("Action.LayerNorm");
         b.ffn.fc1.setProfileTag(lin("Action", Da, Daff));

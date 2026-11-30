@@ -177,8 +177,10 @@ struct VisionEncoder : public vai::NodeGroup
         posEmbed.setGridWidth(width);
         for (auto& block : encoder.blocks)
         {
-            block.mhAttn.ropeQ->setGridWidth(width);
-            block.mhAttn.ropeK->setGridWidth(width);
+            if (block.mhAttn.ropeQ)
+                block.mhAttn.ropeQ->setGridWidth(width);
+            if (block.mhAttn.ropeK)
+                block.mhAttn.ropeK->setGridWidth(width);
         }
     }
 };

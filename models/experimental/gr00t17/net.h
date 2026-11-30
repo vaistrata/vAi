@@ -265,7 +265,8 @@ struct Net : public vai::NeuralNet
         {
             if (ids[n] != modelCfg.imageTokenId)
             {
-                pos[3 * n] = pos[3 * n + 1] = pos[3 * n + 2] = p++;
+                uint32_t* at = pos + 3 * size_t(n);
+                at[0] = at[1] = at[2] = p++;
                 textRows.push_back(n);
                 ++n;
                 continue;
@@ -280,9 +281,10 @@ struct Net : public vai::NeuralNet
                 for (uint32_t c = 0; c < tw; ++c)
                 {
                     const uint32_t k = n + r * tw + c;
-                    pos[3 * k] = p;
-                    pos[3 * k + 1] = p + r;
-                    pos[3 * k + 2] = p + c;
+                    uint32_t* at = pos + 3 * size_t(k);
+                    at[0] = p;
+                    at[1] = p + r;
+                    at[2] = p + c;
                     *index++ = k;
                     imageRows.push_back(k);
                 }

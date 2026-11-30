@@ -31,15 +31,15 @@ namespace vai::node {
 =============================================================================*/
 class CacheManager : public vai::Node
 {
-    eva::ComputePipeline pipe;
-    eva::DescriptorSet descSet;
+    eva::ComputePipeline pipe_;
+    eva::DescriptorSet descSet_;
 
-    eva::Buffer count;       // keys the cache holds after this node, the attention's
-    eva::Buffer base;        // where this forward writes; count unless setBaseCounter()
-    eva::Buffer done;        // workgroups finished, reset by the last one
-    eva::Buffer positions;   // MRoPE (t, h, w) per K row
-    bool borrowedBase = false;
-    uint32_t Tkv = 0;
+    eva::Buffer count_;       // keys the cache holds after this node, the attention's
+    eva::Buffer base_;        // where this forward writes; count_ unless setBaseCounter()
+    eva::Buffer done_;        // workgroups finished, reset by the last one
+    eva::Buffer positions_;   // MRoPE (t, h, w) per K row
+    bool borrowedBase_ = false;
+    uint32_t Tkv_ = 0;
 
 public:
     struct PipeParams
@@ -65,15 +65,15 @@ public:
 
     void setBaseCounter(eva::Buffer buffer)
     {
-        base = buffer;
-        borrowedBase = true;
+        base_ = buffer;
+        borrowedBase_ = true;
     }
-    void setPositions(eva::Buffer buffer) { positions = buffer; }
-    eva::Buffer counter() const { return count; }
-    eva::Buffer baseCounter() const { return base; }
+    void setPositions(eva::Buffer buffer) { positions_ = buffer; }
+    eva::Buffer counter() const { return count_; }
+    eva::Buffer baseCounter() const { return base_; }
 
 private:
-    PipeParams pipeParams;
+    PipeParams pipeParams_;
 
     // One uint the kernel writes and attention, RoPE and a position table read; the host reads and resets it
     // after sync().
@@ -119,9 +119,9 @@ inline CacheManager::CacheManager(Config config)
             Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
     }
 
-    count = createCounter(device());
-    base = count;
-    done = createCounter(device());
+    count_ = createCounter(device());
+    base_ = count_;
+    done_ = createCounter(device());
 }
 
 inline void CacheManager::prepare()
@@ -136,31 +136,32 @@ inline void CacheManager::prepare()
     (*this)["Kc"] = (*this)["K_cache"];
     (*this)["Vc"] = (*this)["V_cache"];
 
-    Tkv = 0u;
+    Tkv_ = 0u;
     if (K.validShape())
     {
         const auto& shape = K.shape();
         VAI_ASSERT(shape.size() >= 3 && outerSize(shape, 3) == 1u);   // one sequence: one count
         VAI_ASSERT(shape[shape.size() - 3] == config_.numKVHeads && shape.back() == config_.headDim);
         VAI_ASSERT(V.shape() == shape && V.dtype() == K.dtype());
-        Tkv = shape[shape.size() - 2];
+        Tkv_ = shape[shape.size() - 2];
     }
-    const bool mrope = config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE;
-    VAI_ASSERT(!mrope || Tkv == 0u || (positions && positions.size() >= uint64_t(Tkv) * 3 * sizeof(uint32_t)));
+    VAI_ASSERT(
+        !(config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE) || Tkv_ == 0u ||
+        (positions_ && positions_.size() >= uint64_t(Tkv_) * 3 * sizeof(uint32_t)));
 
     // A borrowed base is mirrored into the count while the recording is made (the GPU idles then): the
     // attention, prepared next, reads the count on the host to tune for the keys, as over its own.
-    if (borrowedBase)
-        *(uint32_t*)count.map() = *(uint32_t*)base.map();
+    if (borrowedBase_)
+        *(uint32_t*)count_.map() = *(uint32_t*)base_.map();
 
-    const PipeParams p = { .iDtype = Tkv > 0 ? K.dtype() : config_.kvCacheDtype };
-    if (!pipe || p != pipeParams)
+    const PipeParams p = { .iDtype = Tkv_ > 0 ? K.dtype() : config_.kvCacheDtype };
+    if (!pipe_ || p != pipeParams_)
     {
-        pipeParams = p;
+        pipeParams_ = p;
         const uint32_t posType = config_.ropeCfg ? uint32_t(config_.ropeCfg->posType) : 3u;   // 3: no rotation
         const auto section = config_.ropeCfg ? config_.ropeCfg->mropeSection : std::array<uint32_t, 3>{};
         // clang-format off
-        pipe = pipelinePool().request("cache-manager", {
+        pipe_ = pipelinePool().request("cache-manager", {
             eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype),                  // typeI (K / V)
             eva::constant_id<SPEC_ID_TYPE_O>(config_.kvCacheDtype),      // typeO (cache)
             eva::constant_id<0>(posType),                                // posType
@@ -169,15 +170,15 @@ inline void CacheManager::prepare()
             eva::constant_id<3>(uint32_t(config_.kvCacheRing))           // ring
         });
         // clang-format on
-        if (!descSet)
-            descSet = gVaiDestSetPool(pipe.descSetLayout(0));
+        if (!descSet_)
+            descSet_ = gVaiDestSetPool(pipe_.descSetLayout(0));
     }
 }
 
 inline void CacheManager::run(eva::CommandBuffer cmdBuff)
 {
-    auto K = Tkv > 0 ? (*this)["K"].buffer() : eva::Buffer();
-    auto V = Tkv > 0 ? (*this)["V"].buffer() : eva::Buffer();
+    auto K = Tkv_ > 0 ? (*this)["K"].buffer() : eva::Buffer();
+    auto V = Tkv_ > 0 ? (*this)["V"].buffer() : eva::Buffer();
     auto Kc = (*this)["K_cache"].buffer();
     auto Vc = (*this)["V_cache"].buffer();
     auto freqs = config_.ropeCfg ? (*this)["freqs"].buffer() : eva::Buffer();
@@ -185,25 +186,25 @@ inline void CacheManager::run(eva::CommandBuffer cmdBuff)
 
     // Rows past the K / V ones zero V (no ring); with no K / V one row still carries the count.
     const uint32_t zeroRows = config_.kvCacheRing ? 0u : Attention::kvZeroTail;
-    const uint32_t rowsY = std::max(Tkv + zeroRows, 1u);
+    const uint32_t rowsY = std::max(Tkv_ + zeroRows, 1u);
     struct
     {
         uint32_t Dh, Tkv, rows, zeroRows;
-    } constants = { config_.headDim, Tkv, config_.kvCacheSize, zeroRows };
+    } constants = { config_.headDim, Tkv_, config_.kvCacheSize, zeroRows };
 
-    descSet.write({ K, V, Kc, Vc, freqs, base, count, done, mrope ? positions : eva::Buffer() });
+    descSet_.write({ K, V, Kc, Vc, freqs, base_, count_, done_, mrope ? positions_ : eva::Buffer() });
     cmdBuff
         // The previous forward's readers of the count, and of the cache rows this one writes, are done.
         .barrier(eva::PIPELINE_STAGE::COMPUTE_SHADER / eva::PIPELINE_STAGE::COMPUTE_SHADER)
-        .bindPipeline(pipe)
-        .bindDescSets({ descSet })
+        .bindPipeline(pipe_)
+        .bindDescSets({ descSet_ })
         .setPushConstants(0, sizeof(constants), &constants)
         .dispatch(CEIL_DIV(config_.headDim / 2, 64u), rowsY, config_.numKVHeads)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / Kc / eva::SYNC_SCOPE::COMPUTE_READ)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / Vc / eva::SYNC_SCOPE::COMPUTE_READ)
         .barrier(
-            eva::SYNC_SCOPE::COMPUTE_WRITE / count / (eva::PIPELINE_STAGE::COMPUTE_SHADER, eva::ACCESS::UNIFORM_READ))
-        .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / count / (eva::PIPELINE_STAGE::HOST, eva::ACCESS::HOST_READ));
+            eva::SYNC_SCOPE::COMPUTE_WRITE / count_ / (eva::PIPELINE_STAGE::COMPUTE_SHADER, eva::ACCESS::UNIFORM_READ))
+        .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / count_ / (eva::PIPELINE_STAGE::HOST, eva::ACCESS::HOST_READ));
 }
 
 }   // namespace vai::node

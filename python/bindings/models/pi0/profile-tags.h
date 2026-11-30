@@ -61,7 +61,8 @@ void setProfileTags(pi0::Net& net)
             b.mhAttn.projK.setProfileTag(lin(tower, D, Dkv));
             b.mhAttn.projV.setProfileTag(lin(tower, D, Dkv));
             b.mhAttn.ropeQ->setProfileTag(std::string(tower) + ".Rope");
-            b.mhAttn.cacheMgr->setProfileTag(std::string(tower) + ".CacheManager");
+            if (b.mhAttn.cacheMgr)
+                b.mhAttn.cacheMgr->setProfileTag(std::string(tower) + ".CacheManager");
             b.mhAttn.attn.setProfileTag(std::string(tower) + ".Attn");
             b.mhAttn.projOut.setProfileTag(lin(tower, Dq, D));
             b.norm2.setProfileTag(std::string(tower) + ".RmsNorm");

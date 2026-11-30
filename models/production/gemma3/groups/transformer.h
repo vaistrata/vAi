@@ -170,7 +170,8 @@ struct Transformer : public vai::NodeGroup
     void resetCache()
     {
         for (auto& block : blocks)
-            *(uint32_t*)block.mhAttn.cacheMgr->counter().map() = 0;
+            if (block.mhAttn.cacheMgr)
+                *(uint32_t*)block.mhAttn.cacheMgr->counter().map() = 0;
     }
 
     void setCausalMask(eva::Buffer globalMask, eva::Buffer localMask)

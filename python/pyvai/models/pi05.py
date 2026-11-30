@@ -58,6 +58,7 @@ class Pi05:
         )
         self.tokenizer: Tokenizer | None = None
         self._weights_loaded = False
+        self._prefilled = False
 
     def load_weights(self, path: str | Path) -> "Pi05":
         """Load the checkpoint folder at `path` (every *.safetensors in it)."""
@@ -150,12 +151,15 @@ class Pi05:
         ids = tok.encode(text, add_special=True)  # BOS, as the C++ demo encodes
         cameras = np.stack([self.preprocess(image) for image in images])
         self.model.prefill(Tensor.from_numpy(cameras), Tensor.from_u32(ids))
+        self._prefilled = True
 
     def decode(self, seed: int = 0, noise: np.ndarray | None = None) -> np.ndarray:
         """Denoise one action chunk over the last prefill, in denoise_steps
         Euler steps. `noise` ([action_chunk, action_dim]) overrides the
         seeded start. Returns a float32 [action_chunk, action_dim] array."""
         self._require_weights("decode")
+        if not self._prefilled:
+            raise RuntimeError("Pi05.decode: call prefill() first")
         shape = (self.action_chunk, self.action_dim)
         if noise is None:
             x = np.asarray(pi0_sample_noise(shape[0] * shape[1], seed), dtype=np.float32).reshape(

@@ -86,7 +86,7 @@ struct CrossAttention : public vai::NodeGroup
     , splitQ({ config.base.numQHeads, config.base.headDim }, 1)
     , perQ({ 1, 0, 2 })
     , attn({ .headDim = config.base.headDim, .numQHeads = config.base.numQHeads })
-    , mergeOut({ config.base.numQHeads * config.base.headDim }, 2)
+    , mergeOut({ int64_t(config.base.numQHeads) * config.base.headDim }, 2)
     , projOut({
           .inDim = config.base.numQHeads * config.base.headDim,
           .outDim = config.base.embedDim,
@@ -172,8 +172,9 @@ struct ActionDiTBlock : public vai::NodeGroup
         defineSlot("cond", cond.slot("in0"));
         if (crossAttn)
         {
-            defineSlot("K", crossAttn->slot("K"));
-            defineSlot("V", crossAttn->slot("V"));
+            auto& cross = *crossAttn;
+            defineSlot("K", cross.slot("K"));
+            defineSlot("V", cross.slot("V"));
         }
         defineSlot("out0", ffn.slot("out0"));
     }
@@ -231,9 +232,9 @@ struct ActionDiT : public vai::NodeGroup
 
         condSubTables.reserve(L + 2);
         for (uint32_t i = 0; i < L; ++i)
-            condSubTables.emplace_back(vai::node::Slice::Config{ .start = 2 * i, .count = 2 });
-        condSubTables.emplace_back(vai::node::Slice::Config{ .start = 2 * L });
-        condSubTables.emplace_back(vai::node::Slice::Config{ .start = 2 * L + 1 });
+            condSubTables.emplace_back(vai::node::Slice::Config{ .start = 2 * int64_t(i), .count = 2 });
+        condSubTables.emplace_back(vai::node::Slice::Config{ .start = 2 * int64_t(L) });
+        condSubTables.emplace_back(vai::node::Slice::Config{ .start = 2 * int64_t(L) + 1 });
 
         // clang-format off
         for (uint32_t i = 0; i < L; ++i)

@@ -82,7 +82,7 @@ class Rope : public vai::Node
 
     eva::Buffer posParam;
     eva::Buffer positions;
-    uint32_t gridWidth = 0;
+    uint32_t gridWidth_ = 0;
 
 public:
     struct PipeParams {
@@ -122,9 +122,9 @@ inline Rope::Rope(Config config)
 
 inline void Rope::setGridWidth(uint32_t width)
 {
-    if (width == gridWidth)
+    if (width == gridWidth_)
         return;
-    gridWidth = width;
+    gridWidth_ = width;
     ownedNet_->invalidateCommandBuffer();
 }
 
@@ -163,8 +163,8 @@ inline void Rope::prepare()
     if (config_.cfg.posType == RopePosType::Grid2D)
     {
         const uint32_t T = config_.cfg.tileSize;
-        VAI_ASSERT(gridWidth > 0 && "Rope: setGridWidth() was never called");
-        VAI_ASSERT(Tq % gridWidth == 0 && gridWidth % T == 0 && (Tq / gridWidth) % T == 0);
+        VAI_ASSERT(gridWidth_ > 0 && "Rope: setGridWidth() was never called");
+        VAI_ASSERT(Tq % gridWidth_ == 0 && gridWidth_ % T == 0 && (Tq / gridWidth_) % T == 0);
     }
 
     (*this)["out0"] = Tensor(inTen.shape(), oDtype);
@@ -192,7 +192,7 @@ inline void Rope::run(eva::CommandBuffer cmdBuff)
 
     struct {
         uint32_t H, Tq, Dh, gridW;
-    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth };
+    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth_ };
 
     cmdBuff
         .bindPipeline(pipe)

@@ -52,8 +52,7 @@ static void bindAttention(nb::module_& m)
                     throw nb::value_error("AttentionNode: num_q_heads and head_dim must be >= 1");
                 if (num_kv_heads > 0 &&
                     (num_kv_heads > num_q_heads || num_q_heads % num_kv_heads != 0))
-                    throw nb::value_error(
-                        "AttentionNode: num_kv_heads must divide num_q_heads");
+                    throw nb::value_error("AttentionNode: num_kv_heads must divide num_q_heads");
                 new (self) PyAttention(
                     vai::node::Attention::Config{
                         .headDim = head_dim,

@@ -186,8 +186,6 @@ void bindPi05(nb::module_& m)
                 auto& model = nb::cast<pi05::Net&>(self);
                 auto& x = nb::cast<vai::Tensor&>(action);
                 const auto& cfg = model.modelCfg;
-                if (model.prefixLength_ == 0)
-                    throw std::runtime_error("Pi05Model.decode: call prefill() first");
                 // clang-format off
                 if (!x.isShapeOf(cfg.actionChunk, cfg.actionDim))
                     throw nb::value_error(("Pi05Model.decode: action must be [" + std::to_string(cfg.actionChunk) +
@@ -232,10 +230,6 @@ void bindPi05(nb::module_& m)
             "max_context",
             [](pi05::Net& self) { return self.modelCfg.maxContext(); },
             "The KV cache's depth (config.max_context).")
-        .def_prop_ro(
-            "prefix_length",
-            [](pi05::Net& self) { return self.prefixLength_; },
-            "Tokens the last prefill left in the cache: the cameras and the prompt.")
         .def_prop_ro(
             "denoise_steps",
             [](pi05::Net& self) { return self.runtimeCfg.denoiseSteps; },

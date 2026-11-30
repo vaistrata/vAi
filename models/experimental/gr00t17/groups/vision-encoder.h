@@ -84,7 +84,7 @@ struct Connector : public vai::NodeGroup
     };
 
     Connector(Config config)
-    : toTokens({ -1, config.base.patchesPerToken * config.base.trf.embedDim })
+    : toTokens({ -1, int64_t(config.base.patchesPerToken) * config.base.trf.embedDim })
     , projector({
           .inDim = config.base.patchesPerToken * config.base.trf.embedDim,
           .hiddenDim = config.base.patchesPerToken * config.base.trf.embedDim,
@@ -168,8 +168,10 @@ struct VisionEncoder : public vai::NodeGroup
         posEmbed.setGridWidth(width);
         for (auto& block : encoder.blocks)
         {
-            block.mhAttn.ropeQ->setGridWidth(width);
-            block.mhAttn.ropeK->setGridWidth(width);
+            if (block.mhAttn.ropeQ)
+                block.mhAttn.ropeQ->setGridWidth(width);
+            if (block.mhAttn.ropeK)
+                block.mhAttn.ropeK->setGridWidth(width);
         }
     }
 };

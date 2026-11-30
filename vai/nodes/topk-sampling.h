@@ -35,7 +35,7 @@ class TopKSampling : public vai::Node
 {
     eva::ComputePipeline pipe;
     eva::DescriptorSet descSet;
-    eva::Buffer randomState;   // host-visible { seed, draws taken since rewind() }
+    eva::Buffer randomState_;   // host-visible { seed, draws taken since rewind() }
 
 public:
     // wgSize threads hold perThread logits each in registers, so a pass-1
@@ -64,7 +64,7 @@ public:
     void run(eva::CommandBuffer cmdBuff) override;
 
     // Start the draws over from the seed. The GPU must not be sampling (sync() first).
-    void rewind() { ((uint32_t*)randomState.map())[1] = 0; }
+    void rewind() { ((uint32_t*)randomState_.map())[1] = 0; }
 
     // Kernel caps (topk-sampling.comp L_MAX / K_MAX). perThread may only be
     // swept DOWN: the register budget is charged for L_MAX whatever perThread
@@ -144,12 +144,12 @@ inline TopKSampling::TopKSampling(Config config)
 
     VAI_ASSERT(config_.k >= 1 && config_.k <= maxK);
 
-    randomState = device().createBuffer({
+    randomState_ = device().createBuffer({
         .size = 2 * sizeof(uint32_t),
         .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
         .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT,
     });
-    uint32_t* state = (uint32_t*)randomState.map();
+    uint32_t* state = (uint32_t*)randomState_.map();
     state[0] = config_.seed;
     state[1] = 0;
 }
@@ -214,7 +214,7 @@ inline void TopKSampling::run(eva::CommandBuffer cmdBuff)
     bool split = pipeParams.numGroups > 1;
     auto candBuf = split ? (*this)["cands"].buffer() : outBuf;
 
-    descSet.write({ inBuf, outBuf, randomState, candBuf });
+    descSet.write({ inBuf, outBuf, randomState_, candBuf });
 
     // K is the clamped k, as in prepare(): pass 2 sees N = G*k candidates, and
     // an unclamped k > N would only spend extra rounds on empty-slice sentinels.

@@ -180,6 +180,9 @@ struct Net : public vai::NeuralNet
         {
             auto& enc = languageEncoder.blocks[i].mhAttn;
             auto& dec = actionDecoder.blocks[i].mhAttn;
+            VAI_ASSERT(enc.cacheMgr && dec.cacheMgr);
+            if (!enc.cacheMgr || !dec.cacheMgr)
+                continue;
             (*dec.cacheMgr)["K_cache"] = (*enc.cacheMgr)["K_cache"];
             (*dec.cacheMgr)["V_cache"] = (*enc.cacheMgr)["V_cache"];
             dec.setBaseCounter(enc.cacheMgr->counter());

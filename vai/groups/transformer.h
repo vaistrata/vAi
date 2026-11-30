@@ -226,13 +226,19 @@ struct Transformer : public vai::NodeGroup
 
     // Each block's cacheMgr advances its own count. The first block's reads, until it runs, the keys
     // before this forward: what a position table ahead of the blocks reads.
-    eva::Buffer kvCacheCounter() const { return blocks.front().mhAttn.cacheMgr->counter(); }
+    eva::Buffer kvCacheCounter() const
+    {
+        const auto& cacheMgr = blocks.front().mhAttn.cacheMgr;
+        VAI_ASSERT(cacheMgr);
+        return cacheMgr ? cacheMgr->counter() : eva::Buffer();
+    }
 
     // Empties every block's cache. Call after sync(): the GPU may still be reading the counts.
     void resetCache()
     {
         for (auto& block : blocks)
-            *(uint32_t*)block.mhAttn.cacheMgr->counter().map() = 0;
+            if (block.mhAttn.cacheMgr)
+                *(uint32_t*)block.mhAttn.cacheMgr->counter().map() = 0;
     }
 
     // Closing it drops the last block's FFN and everything past it, finalNorm included.

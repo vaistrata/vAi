@@ -136,7 +136,7 @@ class Attention : public vai::Node
     uint32_t Hkv;   // derived: numKVHeads > 0 ? numKVHeads : numQHeads
     uint32_t groupSize_;   // numQHeads / Hkv: query heads sharing one KV head
 
-    eva::Buffer keyCount;
+    eva::Buffer keyCount_;
     eva::Buffer causalMask;
 
     uint32_t kvRows_ = 0;   // K / V rows: every one a key, or with a key count the first keyCount
@@ -224,7 +224,7 @@ public:
     void setOAccDtype(vai::Dtype dtype, vai::DtypeKey) { oAccDtype_ = dtype; }
 
     // The keys are K / V's first keyCount rows, a uint read at dispatch time. Unset, every row is a key.
-    void setKeyCount(eva::Buffer buffer) { keyCount = buffer; }
+    void setKeyCount(eva::Buffer buffer) { keyCount_ = buffer; }
 
     // The ggml kernels' packed-decode push constant: the heads a tile packs, 0
     // when unpacked (the Intel kernel packs on its own and ignores it).
@@ -342,7 +342,7 @@ inline size_t intelCoopmatTileSharedMemoryBytes(const Attention::PipeParamsFA& t
     const size_t parts = (t.shmemStaging && Dh == 256) ? 2 : 1;   // KV_PARTS
     size_t bytes = 16 * (dh4Pad + 2) * f16vec4;                   // s_q
     bytes += 64 * (smallKv ? 16 : dh4Pad / parts + 2) * f16vec4;   // s_kv
-    bytes += 64 * (16 / 4) * vec4 + 64 * (16 / 4) * f16vec4;       // s_s / s_p
+    bytes += (vec4 + f16vec4) * 64 * (16 / 4);                     // s_s / s_p
     bytes += 16 * (dh4Pad + 2) * f16vec4;                          // s_pv
     return bytes;
 }
@@ -972,12 +972,12 @@ inline void Attention::prepare()
 
     VAI_ASSERT(Q.validShape() && K.validShape() && V.validShape());
     VAI_ASSERT(K.shape() == V.shape() && K.dtype() == V.dtype());
-    VAI_ASSERT(!config_.ringKeys || keyCount);
+    VAI_ASSERT(!config_.ringKeys || keyCount_);
 
     const uint32_t kvRows = K.shape()[K.shape().size() - 2];
     kvRows_ = kvRows;
     // The rows a key count reaches, 0 without one: the tuning's bound on the keys a recording can see.
-    const uint32_t countedRows = keyCount ? kvRows : 0u;
+    const uint32_t countedRows = keyCount_ ? kvRows : 0u;
 
     const Dtype iDtype = Q.dtype();
     const Dtype kvDtype = K.dtype();
@@ -987,13 +987,13 @@ inline void Attention::prepare()
     B = batchSize(Q, config_.numQHeads);
     VAI_ASSERT(batchSize(K, Hkv) == B && batchSize(V, Hkv) == B);
     // One count per dispatch: counted sequences cannot sit at different positions.
-    VAI_ASSERT(B == 1 || !keyCount);
+    VAI_ASSERT(B == 1 || !keyCount_);
 
     const uint32_t Tq = Q.shape()[Q.shape().size() - 2];
     Tq_ = Tq;
     // The keys as the host sees them at recording time. A key count's writer (e.g. CacheManager) adds its
     // rows on the GPU before this node runs: a self-attention adds Tq of them.
-    const uint32_t keys = keyCount ? *(uint32_t*)keyCount.map() + Tq : kvRows;
+    const uint32_t keys = keyCount_ ? *(uint32_t*)keyCount_.map() + Tq : kvRows;
     VAI_ASSERT(keys <= kvRows || config_.ringKeys);
 
     // FA or naive first; on the FA side the GQA packing, then the vendor's tile.
@@ -1010,7 +1010,7 @@ inline void Attention::prepare()
         device().vendorID() == eva::VENDOR_ID::INTEL && device().architectureID() == eva::Architecture::INTEL_XE3 &&
         ggmlCoopmatShape(device()).valid() && intelBlock2dDriver() && iDtype == Dtype::Fp16 && kvDtype == Dtype::Fp16 &&
         Dh >= 16u && Dh % 4u == 0u && groupSize_ * Tq >= 64u &&
-        (keyCount ? (B == 1u && Hkv == 1u && !config_.ringKeys) : kvRows >= 16u);
+        (keyCount_ ? (B == 1u && Hkv == 1u && !config_.ringKeys) : kvRows >= 16u);
     if (xe3_)
     {
         const uint32_t Hq = config_.numQHeads, groups = B * Hkv, groupRows = groupSize_ * Tq;
@@ -1043,7 +1043,7 @@ inline void Attention::prepare()
                 eva::constant_id<0>(16u * xe3Subgroups_),      // wgSize
                 eva::constant_id<1>(CEIL_DIV(Dh, 16u)),        // dh steps and O tiles
                 eva::constant_id<2>(xe3KeyTiles_),             // 16-key tiles a block
-                eva::constant_id<3>(uint32_t(bool(keyCount))), // hasKeyCount
+                eva::constant_id<3>(uint32_t(bool(keyCount_))), // hasKeyCount
                 eva::constant_id<4>(xe3Spans_),                // key spans a tile
                 eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
             }, {
@@ -1097,13 +1097,13 @@ inline void Attention::prepare()
         pipeXe3Pv_ = gemm(xe3PvPick_, oDtype, 1u);
         pipeXe3Prep_ = pipelinePool().request(
             "attention-prep-xe3",
-            { eva::constant_id<0>(uint32_t(bool(keyCount))), eva::constant_id<1>(uint32_t(padQ)) });
+            { eva::constant_id<0>(uint32_t(bool(keyCount_))), eva::constant_id<1>(uint32_t(padQ)) });
         // A lane keeps its quads of a row in registers between the softmax's two sweeps, up to 32 of them
         // (2048 keys): one read of S a row in place of two.
         const uint32_t held = CEIL_DIV(xe3KeyRows_, 64u) <= 32u ? CEIL_DIV(xe3KeyRows_, 64u) : 0u;
         pipeXe3Softmax_ = pipelinePool().request(
             "attention-softmax-xe3",
-            { eva::constant_id<0>(uint32_t(bool(keyCount))), eva::constant_id<1>(held) },
+            { eva::constant_id<0>(uint32_t(bool(keyCount_))), eva::constant_id<1>(held) },
             { .requiredSubgroupSize = 16 });
         if (!descSetXe3Prep_)
         {
@@ -1160,7 +1160,7 @@ inline void Attention::prepare()
         }
         t.iDtype = iDtype;
         t.kvDtype = kvDtype;
-        t.hasKeyCount = bool(keyCount);
+        t.hasKeyCount = bool(keyCount_);
 
         // The split count is fixed here for the recording: from the grid, the rows a key count reaches and
         // the keys this prepare() sees (nKv). The kernel places the spans from the live count.
@@ -1280,7 +1280,7 @@ inline void Attention::prepare()
         pipeNaive = pipelinePool().request("attention", {
             eva::constant_id<0>(uint32_t(config_.ringKeys)),   // ringKeys
             eva::constant_id<1>(iDtype),                       // typeI (Q)
-            eva::constant_id<3>(uint32_t(bool(keyCount))),     // hasKeyCount
+            eva::constant_id<3>(uint32_t(bool(keyCount_))),     // hasKeyCount
             eva::constant_id<4>(K.dtype()),                    // typeKV
             eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
         });
@@ -1319,7 +1319,7 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
             float scale;
             uint32_t gridX;
         } consts = { Dh, config_.numQHeads, groupSize_, Tq_, kvRows_, groups, 1.0f / std::sqrt(float(Dh)), gx };
-        descSetXe3OnePass_.write({ O, Q, K, V, keyCount, causalMask });
+        descSetXe3OnePass_.write({ O, Q, K, V, keyCount_, causalMask });
         cmdBuff.bindPipeline(pipeXe3OnePass_)
             .bindDescSets({ descSetXe3OnePass_ })
             .setPushConstants(0, sizeof(consts), &consts)
@@ -1344,14 +1344,14 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
 
         // The keys of this dispatch, laid out for both products.
         const uint32_t prepConsts[] = { Dh / 4u, dh16 / 4u, kvRows_, xe3KeyRows_, ldv / 4u, groupRows };
-        descSetXe3Prep_.write({ Kp, Vp, K, V, keyCount, Qp, Q });
+        descSetXe3Prep_.write({ Kp, Vp, K, V, keyCount_, Qp, Q });
         cmdBuff.bindPipeline(pipeXe3Prep_)
             .bindDescSets({ descSetXe3Prep_ })
             .setPushConstants(0, sizeof(prepConsts), prepConsts)
             .dispatch(CEIL_DIV(dh16 / 4u, 16u), std::max(xe3KeyRows_, padQ ? groupRows : 0u), groups)
             .barrier(computeToCompute);
 
-        descSetXe3Softmax_.write({ P, S, keyCount, causalMask, L });
+        descSetXe3Softmax_.write({ P, S, keyCount_, causalMask, L });
         auto grid = [](const Xe3Pick& k, uint32_t M, uint32_t N, uint32_t& gx, uint32_t& gy) {
             const uint32_t tilesM = CEIL_DIV(M, k.sgM * k.uM * 8u), tilesN = CEIL_DIV(N, k.sgN * k.uN * 16u);
             gx = k.order == 0u ? tilesN : tilesM;
@@ -1445,7 +1445,7 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
         auto PO  = split ? (*this)["partialO"].buffer()  : O;
         auto PML = split ? (*this)["partialML"].buffer() : O;
 
-        descSetFA.write({ O, Q, K, V, keyCount, PO, PML, causalMask });
+        descSetFA.write({ O, Q, K, V, keyCount_, PO, PML, causalMask });
         cmdBuff.bindPipeline(pipeFA)
             .bindDescSets({ descSetFA })
             .setPushConstants(0, sizeof(faConsts), &faConsts)
@@ -1476,7 +1476,7 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
             config_.headDim, config_.numQHeads, groupSize_, Tq_, kvRows_, 1.0f / std::sqrt(float(config_.headDim))
         };
 
-        descSetNaive.write({ O, Q, K, V, keyCount, causalMask });
+        descSetNaive.write({ O, Q, K, V, keyCount_, causalMask });
         cmdBuff.bindPipeline(pipeNaive)
             .bindDescSets({ descSetNaive })
             .setPushConstants(0, sizeof(constants), &constants)

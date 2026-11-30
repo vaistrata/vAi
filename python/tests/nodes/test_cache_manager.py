@@ -6,6 +6,7 @@ parameter the host does not read back.
 """
 
 import numpy as np
+from node_check import TRANS
 
 import pyvai
 from pyvai import nodes
@@ -89,8 +90,9 @@ def test_cache_manager_rope():
     _forward(net, q, k1, v1)
     out = _forward(net, q, k2, v2)
     kc = out["kc"].transpose(1, 0, 2)
-    np.testing.assert_allclose(kc[:, :3], _rope(k1, 0), rtol=1e-5, atol=1e-5)
-    np.testing.assert_allclose(kc[:, 3:5], _rope(k2, 3), rtol=1e-5, atol=1e-5)
+    # sin / cos in fp32: the TRANS tier.
+    np.testing.assert_allclose(kc[:, :3], _rope(k1, 0), rtol=TRANS[0], atol=TRANS[1])
+    np.testing.assert_allclose(kc[:, 3:5], _rope(k2, 3), rtol=TRANS[0], atol=TRANS[1])
 
 
 def test_cache_manager_base_counter():
