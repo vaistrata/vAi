@@ -29,6 +29,7 @@ class _CausalLM:
         self.model = model
         self.tokenizer: Tokenizer | None = None
         self._weights_loaded = False
+        self._tokens_so_far = 0
 
     # -- setup ---------------------------------------------------------------
 
@@ -56,7 +57,7 @@ class _CausalLM:
     @property
     def tokens_so_far(self) -> int:
         """Tokens the KV cache currently holds."""
-        return self.model.tokens_so_far
+        return self._tokens_so_far
 
     @property
     def context_budget(self) -> int:
@@ -71,6 +72,7 @@ class _CausalLM:
     def reset_cache(self) -> None:
         """Rewind the KV cache to an empty context."""
         self.model.reset_cache()
+        self._tokens_so_far = 0
 
     # -- internals -----------------------------------------------------------
 
@@ -114,7 +116,7 @@ class _CausalLM:
         stop = set(stop_ids) if stop_ids is not None else self._piece_ids(self._eos_pieces)
 
         if reset_cache:
-            self.model.reset_cache()
+            self.reset_cache()
         # The core does not check the budget: refuse a prompt that overflows it,
         # and stop decoding when the cache is full.
         budget = self.context_budget
@@ -126,6 +128,7 @@ class _CausalLM:
                 "(max_runtime_context)")
 
         token = self._prefill(ids, image)   # the model also samples the first token
+        self._tokens_so_far += prompt_len
         nxt = int(token.to_u32()[0])
         produced = 0
         while (max_new_tokens is None or produced < max_new_tokens) and nxt not in stop:
@@ -134,6 +137,7 @@ class _CausalLM:
             if produced == max_new_tokens or self.tokens_so_far + 1 > budget:
                 return
             token = self.model.decode(token)    # the same Tensor, advanced in place
+            self._tokens_so_far += 1
             nxt = int(token.to_u32()[0])
 
     # -- completion ----------------------------------------------------------

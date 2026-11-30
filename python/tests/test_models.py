@@ -173,20 +173,19 @@ class _StubTokenizer:
 
 
 class _StubModel:
-    """Replays `script`, one id per prefill / decode, counting cached tokens as
-    the C++ models do and logging every call's ids in `calls`."""
+    """Replays `script`, one id per prefill / decode, logging every call's ids in
+    `calls`."""
 
     def __init__(self, script, budget=64):
         self.script = list(script)
         self.max_runtime_context = budget
-        self.tokens_so_far = 0
         self.calls = []
 
     def load_weights(self, path):
         pass
 
     def reset_cache(self):
-        self.tokens_so_far = 0
+        pass
 
     def _sample(self):
         return pyvai.Tensor.from_u32([self.script.pop(0) if self.script else ord("z")])
@@ -194,12 +193,10 @@ class _StubModel:
     def prefill(self, tokens):
         ids = tokens.to_u32().tolist()
         self.calls.append(ids)
-        self.tokens_so_far += len(ids)
         return self._sample()
 
     def decode(self, token):
         self.calls.append(token.to_u32().tolist())
-        self.tokens_so_far += 1
         return self._sample()
 
 

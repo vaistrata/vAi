@@ -1,8 +1,6 @@
 /*=============================================================================
   Written by   Shivanshyyy (github.com/Shivanshyyy)
   Model        Whisper (tiny / base / small / medium / large-v3 / large-v3-turbo)
-  Net          one NeuralNet: Encoder (log-mel -> every decoder layer's cross K / V) and
-               Decoder (tokens + cross K / V -> next token, greedy)
 =============================================================================*/
 
 #ifndef EXPERIMENTAL_WHISPER_NET_H
@@ -105,7 +103,6 @@ struct Net : public vai::NeuralNet
     std::vector<vai::Tensor> crossK, crossV;
 
     eva::Buffer bidirectionalMask;
-    eva::Buffer kvCacheCounter;
     eva::Buffer causalMask;
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
@@ -142,9 +139,6 @@ struct Net : public vai::NeuralNet
         bidirectionalMask = vai::createCausalMask(device(), 0);
         encoder.setCausalMask(bidirectionalMask);
 
-        kvCacheCounter = vai::createKvCacheCounter(device());
-        decoder.setKvCacheCounter(kvCacheCounter);
-
         causalMask = vai::createCausalMask(device(), 1);
         decoder.setCausalMask(causalMask);
     }
@@ -164,9 +158,9 @@ struct Net : public vai::NeuralNet
             outs["outCrossV" + std::to_string(i)] = &crossV[i];
         }
 
-        sync();   // The GPU may still be reading kvCacheCounter and the old cross K / V.
+        sync();   // The GPU may still be reading the caches' counts and the old cross K / V.
         tokensSoFar = 0;
-        *(uint32_t*)kvCacheCounter.map() = 0;
+        decoder.resetCache();
 
         (*this)({ { "inMel", mel }, { "inPositions", positions } }, outs);
     }
@@ -198,8 +192,6 @@ private:
             ins["inCrossV" + std::to_string(i)] = crossV[i];
         }
 
-        sync();   // The GPU may still be reading kvCacheCounter.
-        *(uint32_t*)kvCacheCounter.map() = tokensSoFar;
         tokensSoFar += tokenIds.shape()[0];
 
         (*this)(ins, { { "nextTokenId", nextTokenId } }, false);

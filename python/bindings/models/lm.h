@@ -98,9 +98,6 @@ void bindDecodeLoop(Cls& cls, const char* pyName)
                  self.resetCache();
              },
              "Rewind the KV cache to an empty context.")
-        .def_prop_ro("tokens_so_far",
-            [](Model& self) { return self.tokensSoFar_; },
-            "Tokens the KV cache currently holds; reset_cache() zeroes it.")
         .def_prop_ro("kv_cache_dtype",
             [](Model& self) { return self.runtimeCfg.kvCacheDtype; },
             "The K/V width: the cache and what feeds it.")
