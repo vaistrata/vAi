@@ -201,6 +201,7 @@ public:
         uint32_t rowMajor = 0;            // 0: N-first tile order; M-first: linear-cm M tile count, linear-cm-nv 1
         bool kTailMasked = false;   // coopmat: linear-cm-nv (K tail masked per k-block)
         bool singleKBlock = false;   // linear-cm-nv: one full block per split
+        uint32_t groupM = 0;         // linear-cm-nv, N-first order: bands of this many M tiles
         vai::Dtype iDtype = vai::Dtype::None;
         vai::Dtype wDtype = vai::Dtype::None;
         bool store = false;   // linear-tile / linear-cm: the epilogue in the store (storeInKernel_)
@@ -1144,7 +1145,8 @@ inline Linear::PipeParamsTile nvStageTile(
 // fits the device (no coopmat GEMM, or none within the shared-memory budget). A Fill tile also takes
 // its stage count, then its visit order from the staged tile, both for the split prepare() hands the
 // shader: `splitSize` (Config::splitSize) where set, else the one prepare() derives from that split count.
-// The RTX 4090 down cases with 785 or 922 rows can change the automatic split count after stage selection.
+// The RTX 4090 down cases with 785 or 922 rows can change the automatic split count after stage selection,
+// and so can the RTX 5090's schedules for pi0's and the experimental pi0.5's shapes.
 inline Linear::PipeParamsTile nvLinearTile(
     uint32_t M, uint32_t N, uint32_t K, Dtype iDtype, Dtype wDtype, Dtype oDtype, Dtype accDtype, uint32_t splitSize,
     eva::Device device, uint32_t& splitCount, bool fusedGlu = false)
@@ -1247,6 +1249,144 @@ inline Linear::PipeParamsTile nvLinearTile(
                 t.wgSize = 256u;   // Four rows of two subgroups share the weights.
                 t.rowMajor = 0u;
             }
+        }
+
+        // The RTX 5090's measured schedules below replace the pick where their tile fits the device. Load
+        // code 1 needs the most rows per loader pass, so it covers every code prepare() may pick.
+        const bool rtx5090 = device.deviceID() == nvRtx5090DeviceId &&
+                             device.driverID() == eva::DRIVER_ID::NVIDIA_PROPRIETARY && splitSize == 0u &&
+                             wDtype == Dtype::Fp16 && t.sgSize == 32u && t.tM == 16u && t.tN == 16u && t.tK == 16u;
+        const auto take = [&](const Linear::PipeParamsTile& s, uint32_t splits)
+        {
+            if (coopmatTileUsable(s, device) && tileLoadersFit(s, 1u))
+            {
+                t = s;
+                splitCount = splits;
+            }
+        };
+
+        // FP32-sum schedules for the RTX 5090 with FP16 operands: pi0's Language at two and three
+        // cameras (529 and 785 rows), its three-camera SigLIP FC2 and its action expert's Down (51
+        // rows). Tiles in N-first order, single-stage but the Down's, each measured faster than the
+        // pick above on pi0's production graph.
+        if (rtx5090 && iDtype == Dtype::Fp16 && oDtype == Dtype::Fp16 && accDtype == Dtype::Fp32)
+        {
+            Linear::PipeParamsTile s = t;
+            uint32_t sSplits = 0u;   // 0: no schedule for this shape
+            uint32_t sPrefetch = 0u;
+            if (K == 2048u && N == 32768u && (M == 529u || M == 785u))
+            {
+                // Gate/Up: bands of eight M tiles read each W tile while it is still cached.
+                s = fillCandidate(base, 64u, M == 529u ? 96u : 128u);
+                if (M == 529u)   // two 64x48 subgroups
+                {
+                    s.sgM = 64u;
+                    s.wgSize = 64u;
+                }
+                s.wgK = 64u;
+                s.groupM = 8u;
+                sSplits = 1u;
+            }
+            else if (K == 16384u && N == 2048u && M == 529u)   // Down
+            {
+                s = fillCandidate(base, 64u, 96u);
+                s.wgK = 64u;
+                sSplits = 4u;
+            }
+            else if (K == 16384u && N == 2048u && M == 785u)
+            {
+                s = fillCandidate(base, 128u, 128u);
+                s.wgK = 32u;
+                sSplits = 3u;
+            }
+            else if (K == 2048u && N == 2048u && M == 785u)   // Q, O
+            {
+                s = fillCandidate(base, 64u, 64u);
+                s.wgK = 64u;
+                sSplits = 1u;
+            }
+            else if (K == 4304u && N == 1152u && M == 768u)   // SigLIP FC2
+            {
+                s = fillCandidate(base, 128u, 128u);
+                s.wgK = 32u;
+                sSplits = 6u;
+            }
+            else if (K == 4096u && N == 1024u && M == 51u)   // the action Down: a narrower tile, two stages
+            {
+                s = fillCandidate(base, 32u, 32u);
+                s.wgK = 64u;
+                sPrefetch = 2u;
+                sSplits = 8u;
+            }
+            s.prefetch = sPrefetch;
+            s.rowMajor = 0u;
+            s.singleKBlock = false;
+            if (sSplits != 0u)
+                take(s, sSplits);
+        }
+
+        // FP16-sum schedules for the RTX 5090 with FP32 activations (the experimental pi0.5, which sets
+        // FP16 sums): its action expert (10 rows), SigLIP's FC1 and FC2 (512 rows) and its Language at 17
+        // and 154 prompt tokens (529 and 666 rows), each measured faster than the pick above on that graph.
+        if (rtx5090 && iDtype == Dtype::Fp32 && oDtype == Dtype::Fp32 && accDtype == Dtype::Fp16)
+        {
+            Linear::PipeParamsTile s = t;
+            uint32_t sSplits = 0u;   // 0: no schedule for this shape
+            uint32_t sPrefetch = 0u, sRowMajor = 0u;
+            if (M == 10u && K == 4096u && N == 1024u)   // action Down: 16-row tiles for the 10 rows
+            {
+                s = fillCandidate(base, 16u, 64u);
+                s.wgK = 128u;
+                sSplits = 8u;
+            }
+            else if (M == 10u && K == 1024u && N == 8192u)   // action Gate/Up: deeper k-blocks
+            {
+                s = fillCandidate(base, 32u, 64u);
+                s.wgK = 128u;
+                sSplits = 1u;
+            }
+            else if (M == 512u && K == 4304u && N == 1152u)   // SigLIP FC2: Fill's tile, N first
+            {
+                s = fillCandidate(base, 128u, 128u);
+                s.wgK = 64u;
+                sSplits = 6u;
+            }
+            else if (M == 512u && K == 1152u && N == 4304u)   // SigLIP FC1: two stages at the halved k-block
+            {
+                // Unsplit: two splits measured faster still, but less accurate on the FP32 reference.
+                s = fillCandidate(base, 64u, 128u);
+                s.wgK = 32u;
+                sPrefetch = 1u;
+                sSplits = 1u;
+            }
+            else if ((M == 529u || M == 666u) && K == 2048u && (N == 2048u || N == 32768u))
+            {
+                // Q, O and Gate/Up: two stages at the halved k-block, M first.
+                s = fillCandidate(base, 128u, 128u);
+                s.wgK = 32u;
+                sPrefetch = 1u;
+                sRowMajor = 1u;
+                sSplits = N == 2048u ? 3u : 1u;
+            }
+            else if (M == 529u && K == 2048u && N == 256u)   // K, V
+            {
+                s = fillCandidate(base, 64u, 64u);
+                s.wgK = 64u;
+                sSplits = 8u;
+            }
+            else if (M == 666u && K == 2048u && N == 256u)
+            {
+                s = fillCandidate(base, 32u, 128u);
+                s.wgK = 64u;
+                sRowMajor = 1u;
+                sSplits = 8u;
+            }
+            s.prefetch = sPrefetch;
+            s.rowMajor = sRowMajor;
+            s.singleKBlock = false;
+            s.groupM = 0u;
+            if (sSplits != 0u)
+                take(s, sSplits);
         }
     }
     return t;
@@ -3489,13 +3629,14 @@ inline void Linear::prepare()
                 splitSize = 2368u;
 
             // With one split the store does the epilogue. linear-tile and linear-cm: all of it (the
-            // GLU: a thread's adjacent columns, G = 1). linear-cm-nv: only a plain GLU, from a
-            // subgroup's gate and up accumulator tiles (G = tN); its other epilogues and
-            // linear-cm-amd's go to the reduce pass.
+            // GLU: a thread's adjacent columns, G = 1). linear-cm-nv: bias, residual and scale, and a
+            // plain GLU from a subgroup's gate and up accumulator tiles (G = tN); an activation
+            // stays in the reduce pass, whose vector stores measured faster with it. linear-cm-amd's
+            // go to the reduce pass.
             const bool nvGlu = fuseGlu && t.kTailMasked && gluBlock_ == t.tN && t.sgN % (2u * t.tN) == 0u;
             t.store =
                 storeAllowed_ && splitCount == 1u && !t.lane && !t.strix &&
-                (t.kTailMasked ? nvGlu
+                (t.kTailMasked ? (config_.glu ? nvGlu : !plainOutput() && config_.actType == vai::ActType::None)
                  : config_.glu
                      ? gluBlock_ == 1u
                      : !plainOutput());
@@ -3619,7 +3760,10 @@ inline void Linear::prepare()
                     };
                     // clang-format on
                     if (t.kTailMasked)
-                        spec.addConstant(eva::constant_id<16>(uint32_t(t.singleKBlock)));
+                    {
+                        spec.addConstant(eva::constant_id<16>(uint32_t(t.singleKBlock)));   // singleKBlock
+                        spec.addConstant(eva::constant_id<17>(t.groupM));                   // groupM
+                    }
                     addStoreConstants(spec, bDtype, biasElems, residualElems);
                     pipeTile = pipelinePool().request(
                         t.kTailMasked ? "linear-cm-nv" : "linear-cm",
@@ -3804,11 +3948,8 @@ inline void Linear::run(eva::CommandBuffer cmdBuff)
         }
         set.write({ dst, inBuf, wBuf, dst, hasBias() ? (*this)["bias"].buffer() : dst, hasResidual() ? rBuf : dst });
     }
-    // linear-cm-amd, linear-tile-intel, linear-tile, linear-cm: 3 / 4 the epilogue's bias / residual.
-    else if (amdKernel || intel_ || !pipeParamsTile.kTailMasked)
+    else
         set.write({ dst, inBuf, wBuf, hasBias() ? (*this)["bias"].buffer() : dst, hasResidual() ? rBuf : dst });
-    else   // linear-cm-nv
-        set.write({ dst, inBuf, wBuf });
     cmdBuff.bindPipeline(pipeTile).bindDescSets({ set }).setPushConstants(0, constantsSize, constants);
     cmdBuff.dispatch(gx, gy, splitCount).barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / dst / eva::SYNC_SCOPE::COMPUTE_READ);
     if (!reduce)
