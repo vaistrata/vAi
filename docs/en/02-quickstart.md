@@ -11,7 +11,8 @@ The MNIST classifier, from model definition to weight loading and execution, is 
 | | |
 |---|---|
 | GPU | Vulkan conformant (NVIDIA / AMD / Intel / Qualcomm) |
-| Vulkan SDK | 1.3 or later, including glslc |
+| Vulkan SDK | 1.3 or later |
+| glslc | 2024.4 or later |
 | CMake | 3.20 or later |
 | Compiler | C++23 (gcc 14 or later) |
 
