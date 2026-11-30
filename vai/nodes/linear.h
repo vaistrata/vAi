@@ -5,8 +5,6 @@
 // (ports of the ggml/llama.cpp Vulkan mul_mm / mul_mat_vec kernels).
 #include "common.h"
 #include "linear-tune-table.h"
-#include "rope.h"
-#include "rms-norm.h"
 #include <optional>
 #include <bit>
 #include <cmath>
@@ -258,13 +256,6 @@ public:
         uint32_t residualRepeat = 0;
         uint32_t gluBlock = 0;   // > 0: the GLU here (gluBlock_)
         uint32_t wgM = 256;
-        uint32_t headDim = 0;     // > 0: head-major O (Config::headDim)
-        uint32_t ropeHeads = 0;   // headDim: the heads that take RoPE
-        uint32_t norm = 0;        // normalizeOutput(): 1 RMSNorm, wgM its wgSize
-        bool normReduce = false, normScale = false, normShift = false, normAligned = false;
-        uint32_t normSubgroup = 0;   // the subgroup size the norm pins
-        vai::Dtype normDtype = vai::Dtype::None;   // its scale / shift
-        vai::Dtype gateDtype = vai::Dtype::None;   // Config::gatedResidual: the gate's
 
         bool operator==(const PipeParamsReduce&) const = default;
     };
@@ -332,19 +323,6 @@ public:
         // (up + b_up). The kernel's store computes it with one split, else the
         // reduce pass does. Takes no residual or scalarScale.
         bool glu = false;
-
-        // Head-major O (headDim > 0; no GLU, residual or scale): O [N / headDim, M, headDim], the
-        // layout an attention reads its operands in, which the reduce pass writes whether K is split
-        // or not. With rope, its first ropeHeads heads also take RoPE at the KV-cache position
-        // (setKvCacheCounter) plus the row, as a Rope node after the projection would.
-        uint32_t headDim = 0;
-        uint32_t ropeHeads = 0;
-        std::optional<RopeConfig> rope;
-
-        // A gated residual (needs acceptResidual, AfterActivation): input "residualGate" [N] (or [1, N]) scales
-        // the projection before the residual adds, O = fma(gate, Y, R) with Y = s * activation(I · Wᵀ + bias)
-        // as O would store it: an EleAffine after the projection (adaLN's gated residual, pi0.5's expert).
-        bool gatedResidual = false;
     } config_;
 
     Linear(Config config);
@@ -373,27 +351,6 @@ public:
     // residual, the GLU) to the reduce pass even without a split, as before the
     // kernels' stores took it, for comparisons. The next recording picks it up.
     void setStoreInKernel(bool allowed) { storeAllowed_ = allowed; }
-
-    // Head-major O with rope: the buffer holding the position of the first row (the KV-cache counter).
-    void setKvCacheCounter(eva::Buffer buffer) { kvCacheCounter_ = buffer; }
-
-    // Normalized O: the reduce pass, which then runs whether K is split or not, also writes norm(O) to
-    // output "normalized", as norm (its scale, shift and eps) would compute it from O, for norm to pass
-    // through (its "normalized" input). norm's coefficients are its parameters, or under its coeffsAsInputs
-    // the inputs "normScale" / "normShift" here, wired from the same producers. Row-major O; the tile path.
-    void normalizeOutput(RmsNorm& norm)
-    {
-        VAI_ASSERT(!outputNorm_ && !norm.config_.acceptResidual && config_.headDim == 0u && !config_.glu);
-        outputNorm_ = &norm;
-        outputNormEps_ = norm.config_.eps;
-        normCoeffsAsInputs_ = norm.config_.coeffsAsInputs;
-        addSlot("normalized", NodeSlot::output);
-        if (normCoeffsAsInputs_)
-        {
-            addSlot("normScale", NodeSlot::input);
-            addSlot("normShift", NodeSlot::input);
-        }
-    }
 
 private:
     vai::Dtype accDtype_ = vai::Dtype::None;   // None: FP32 on every device
@@ -426,8 +383,6 @@ private:
     // (storeInKernel_) or linear-cm-amd fused it.
     bool needReducePass() const
     {
-        if (config_.headDim != 0u || outputNorm_ || config_.gatedResidual)   // head-major, normalized or gated: the reduce's
-            return true;
         if (storeInKernel_)
             return false;
         if (config_.glu)
@@ -441,11 +396,7 @@ private:
 
     // Small batches run the slab kernel instead of the tile one;
     // 8 = ggml mul_mat_vec_max_cols.
-    bool useSlabPath(uint32_t M) const
-    {
-        return M <= 8u && !intel_ && !xe3_ && (!config_.glu || gluSlabOk_) && config_.headDim == 0u && !outputNorm_ &&
-               !config_.gatedResidual;
-    }
+    bool useSlabPath(uint32_t M) const { return M <= 8u && !intel_ && !xe3_ && (!config_.glu || gluSlabOk_); }
 
     // The epilogue: O = s * activation(C + bias) + residual (or the GLU, with
     // its bias), as linear-reduce computes it. With K not split, linear-cm-xe3,
@@ -457,15 +408,6 @@ private:
         eva::SpecializationConstant& spec, Dtype bDtype, uint32_t biasElems, uint32_t residualElems) const;
     bool storeInKernel_ = false;   // this shape's kernel writes the epilogue itself
     bool storeAllowed_ = true;     // setStoreInKernel()
-    eva::Buffer kvCacheCounter_;   // setKvCacheCounter()
-    RmsNorm* outputNorm_ = nullptr;   // normalizeOutput(): the norm whose result the reduce pass writes
-    float outputNormEps_ = 0.0f;
-    bool normCoeffsAsInputs_ = false;   // its scale / shift come on "normScale" / "normShift"
-    // normalizeOutput()'s scale or shift ("scale", "shift"): the norm's parameter, or the input wired here.
-    const Tensor& outputNormCoeff(const std::string& name)
-    {
-        return normCoeffsAsInputs_ ? (*this)[name == "scale" ? "normScale" : "normShift"] : (*outputNorm_)[name];
-    }
 
     // GLU (config_.glu): permuteGluRows() reorders the weight rows once, before
     // any packing, into blocks of gluBlock_ gate rows then gluBlock_ up rows, so
@@ -3049,23 +2991,6 @@ inline Linear::Linear(Config config)
 
     addSlot("bias", NodeSlot::persistent);
     if (config_.acceptResidual) addSlot("residual", NodeSlot::input);
-    VAI_ASSERT(!config_.gatedResidual ||
-               (config_.acceptResidual && config_.residualOrder == vai::ResidualOrder::AfterActivation && !config_.glu));
-    if (config_.gatedResidual) addSlot("residualGate", NodeSlot::input);
-
-    VAI_ASSERT(config_.headDim == 0u ||
-               (config_.outDim % config_.headDim == 0u && config_.headDim % 2u == 0u && !config_.glu &&
-                !config_.acceptResidual && config_.scalarScale == 1.0f && config_.actType == vai::ActType::None));
-    // The reduce pass rotates by one position per row, the KV-cache count plus the row: a Sequential RoPE.
-    VAI_ASSERT(config_.ropeHeads == 0u ||
-               (config_.rope && config_.rope->posType == RopePosType::Sequential &&
-                config_.ropeHeads <= config_.outDim / config_.headDim));
-    if (config_.ropeHeads != 0u)
-    {
-        addSlot("ropeFreqs", NodeSlot::persistent);   // [headDim / 2], fp32 as a Rope node keeps them
-        (*this)["ropeFreqs"] = Tensor({ config_.headDim / 2u }, Dtype::Fp32)
-                                   .setFloats(ropeFrequencies(*config_.rope, config_.headDim));
-    }
 }
 
 inline bool Linear::weightPackedIntel() const
@@ -3321,8 +3246,6 @@ inline void Linear::repackWeightXe3(WeightLayout layout)
 inline void Linear::prepare()
 {
     const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
-    // A kernel's store writes plain O: a head-major, normalized or gated one leaves its epilogue to the reduce pass.
-    const bool storeAllowed = storeAllowed_ && config_.headDim == 0u && !outputNorm_ && !config_.gatedResidual;
     const Tensor& inTen = (*this)["in0"];
     const Tensor& wTen  = (*this)["weight"];
 
@@ -3447,8 +3370,7 @@ inline void Linear::prepare()
     else
     {
         PipeParamsReduce r = {
-            .biasRepeat = biasElems, .residualRepeat = residualElems, .gluBlock = config_.glu ? gluBlock_ : 0u,
-            .headDim = config_.headDim, .ropeHeads = config_.ropeHeads,
+            .biasRepeat = biasElems, .residualRepeat = residualElems, .gluBlock = config_.glu ? gluBlock_ : 0u
         };
         if (xe3_)
         {
@@ -3487,7 +3409,7 @@ inline void Linear::prepare()
 
             // With one split the store does the epilogue. The GLU pairs B tiles j and j + 1 of
             // one subgroup: an even uN. With a split the kernel writes partials for the reduce pass.
-            storeInKernel_ = storeAllowed && splitCount == 1u && (config_.glu ? xe3Glu() : !plainOutput());
+            storeInKernel_ = storeAllowed_ && splitCount == 1u && (config_.glu ? xe3Glu() : !plainOutput());
             px.store = storeInKernel_ ? 1u : 0u;
             // Xe3 accumulates in fp32 even when setAccDtype(Fp16) asks otherwise: under the current
             // driver (jay) fp16 accumulators get 128 GRF and loop-carried shuffles, and run slower.
@@ -3535,7 +3457,7 @@ inline void Linear::prepare()
             splitCount = CEIL_DIV(K, splitSize);
             // With one split the store does the epilogue (the GLU: a lane's columns l, l + 16).
             storeInKernel_ = pi.store =
-                storeAllowed && splitCount == 1u && (config_.glu ? gluBlock_ == 16u : !plainOutput());
+                storeAllowed_ && splitCount == 1u && (config_.glu ? gluBlock_ == 16u : !plainOutput());
 
             if (!pipeTile || pi != pipeParamsIntel)
             {
@@ -3566,7 +3488,7 @@ inline void Linear::prepare()
             uint32_t pickedSplits = 1;
             const Dtype cmAccDtype =
                 accDtype == Dtype::Fp16 && !ggmlCoopmatShape(device()).accF16 ? Dtype::Fp32 : accDtype;
-            const bool fuseGlu = config_.glu && plainOutput() && storeAllowed;
+            const bool fuseGlu = config_.glu && plainOutput() && storeAllowed_;
             PipeParamsTile t = selectLinearTile(
                 M, N, K, iDtype, wDtype, oDtype, cmAccDtype, device(), pickedSplits, config_.splitSize, fuseGlu);
 
@@ -3597,8 +3519,8 @@ inline void Linear::prepare()
                     !config_.splitSize && splitCount == 1)
                     radv = amdHaloPlainTile(M, N, K, wTen, t, a, device());
                 // An unsplit cooperative tile applies the activation itself.
-                a.fused = !radv && splitCount == 1 && !plainOutput() && !config_.glu &&   // the GLU goes to the reduce pass
-                          config_.headDim == 0u && !outputNorm_ && !config_.gatedResidual;   // and these epilogues
+                a.fused =
+                    !radv && splitCount == 1 && !plainOutput() && !config_.glu;   // the GLU goes to the reduce pass
                 a.hasBias = hasBias();
                 a.hasResidual = config_.acceptResidual;
                 a.biasDtype = bDtype;
@@ -3620,8 +3542,7 @@ inline void Linear::prepare()
             const Dtype acc = t.tK && amd ? Dtype::Fp32 : cmAccDtype;
             const bool fullResidual =
                 splitCount == 1 && config_.acceptResidual && residualElems == 0 && !hasBias() &&
-                config_.actType == vai::ActType::None && config_.scalarScale == 1.0f && !outputNorm_ &&
-                !config_.gatedResidual;
+                config_.actType == vai::ActType::None && config_.scalarScale == 1.0f;
             if (amd && !strix && t.tM == 16 && t.tN == 16 && t.tK == 16 && !config_.splitSize && acc == Dtype::Fp32 &&
                 fp16Io)
                 radv = amdLinearLaneTile(M, N, K, splitCount, device(), fullResidual);
@@ -3683,7 +3604,7 @@ inline void Linear::prepare()
             // go to the reduce pass.
             const bool nvGlu = fuseGlu && t.kTailMasked && gluBlock_ == t.tN && t.sgN % (2u * t.tN) == 0u;
             t.store =
-                storeAllowed && splitCount == 1u && !t.lane && !t.strix &&
+                storeAllowed_ && splitCount == 1u && !t.lane && !t.strix &&
                 (t.kTailMasked ? (config_.glu ? nvGlu : !plainOutput() && config_.actType == vai::ActType::None)
                  : config_.glu
                      ? gluBlock_ == 1u
@@ -3866,34 +3787,6 @@ inline void Linear::prepare()
             }
         }
 
-        // normalizeOutput(): the norm's own geometry and reduction, so its statistics come out as its pass would
-        // compute them; a workgroup per row of N <= 16 wgM.
-        if (outputNorm_)
-        {
-            const Tensor& scale = outputNormCoeff("scale");
-            const Tensor& shift = outputNormCoeff("shift");
-            const bool hasScale = scale.validShape(), hasShift = shift.validShape();
-            const Dtype normDtype = hasScale ? scale.dtype() : hasShift ? shift.dtype() : Dtype::None;
-            for (const Tensor* t : { &scale, &shift })
-                VAI_ASSERT(!t->validShape() || (t->numElements() == N && t->dtype() == normDtype));
-            const auto tuning = rmsTuning(N, oDtype, normDtype, oDtype, device());
-            VAI_ASSERT(N <= 16u * tuning.wgSize);
-            r.wgM = tuning.wgSize;
-            r.norm = 1u;
-            r.normReduce = tuning.sgReduce;
-            r.normScale = hasScale;
-            r.normShift = hasShift;
-            r.normAligned = tuning.aligned;
-            r.normSubgroup = tuning.sgSize;
-            r.normDtype = normDtype;
-        }
-        if (config_.gatedResidual)
-        {
-            const Tensor& gate = (*this)["residualGate"];
-            VAI_ASSERT(gate.numElements() == N && gate.shape().back() == N);
-            r.gateDtype = gate.dtype();
-        }
-
         if (needReducePass() && (!pipeReduce || r != pipeParamsReduce))
         {
             pipeParamsReduce = r;
@@ -3907,19 +3800,9 @@ inline void Linear::prepare()
                 eva::constant_id<5>((uint32_t) config_.residualOrder),    // residualOrder
                 eva::constant_id<6>(bDtype),                             // typeB (bias)
                 eva::constant_id<7>(r.gluBlock),                         // gluBlock
-                eva::constant_id<8>(r.headDim),                          // headDim (head-major O)
-                eva::constant_id<9>(r.ropeHeads),                        // ropeHeads
-                eva::constant_id<10>(r.norm),                            // norm (normalized O)
-                eva::constant_id<11>(uint32_t(r.normReduce)),            // normReduce
-                eva::constant_id<12>(uint32_t(r.normScale)),             // normScale
-                eva::constant_id<13>(uint32_t(r.normShift)),             // normShift
-                eva::constant_id<14>(uint32_t(r.normAligned)),           // normAligned
-                eva::constant_id<15>(r.normDtype == Dtype::None ? Dtype::Fp32 : r.normDtype),   // normTypeW
-                eva::constant_id<16>(uint32_t(config_.gatedResidual)),   // gated (residual)
-                eva::constant_id<17>(r.gateDtype == Dtype::None ? Dtype::Fp32 : r.gateDtype),   // typeGate
                 eva::constant_id<SPEC_ID_TYPE_O>(oDtype),        // typeO (O, P & residual)
                 eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)   // actType
-            }, { .requiredSubgroupSize = r.normSubgroup });
+            });
             // clang-format on
 
             if (!descSetReduce)
@@ -3936,14 +3819,7 @@ inline void Linear::prepare()
     outShape.back() = N;
     if (config_.glu)
         outShape.back() = N / 2u;
-    if (config_.headDim != 0u)   // [N / headDim, M, headDim]: the rows are one sequence's tokens
-    {
-        VAI_ASSERT(inShape.size() == 2 && "Linear: a head-major O takes in0 [M, K], no axis ahead of the rows");
-        outShape = { N / config_.headDim, M, config_.headDim };
-    }
     (*this)["out0"] = Tensor(outShape, oDtype);
-    if (outputNorm_)
-        (*this)["normalized"] = Tensor(outShape, oDtype);
 }
 
 inline void Linear::run(eva::CommandBuffer cmdBuff)
@@ -4055,40 +3931,20 @@ inline void Linear::run(eva::CommandBuffer cmdBuff)
         return;
 
     auto bBuf = hasBias() ? (*this)["bias"].buffer() : eva::Buffer();
-    // 4 / 5: a rotating head-major O's frequencies and position.
-    const bool rotate = config_.ropeHeads != 0u;
-    VAI_ASSERT(!rotate || kvCacheCounter_);
-    // 6 - 8: normalizeOutput()'s normalized O and its norm's scale / shift.
-    const auto normBuf = outputNorm_ ? (*this)["normalized"].buffer() : eva::Buffer();
-    auto normParam = [&](const char* name) {
-        return outputNorm_ && outputNormCoeff(name).validShape() ? outputNormCoeff(name).buffer() : eva::Buffer();
-    };
-    // 9: Config::gatedResidual's gate.
-    const auto gateBuf = config_.gatedResidual ? (*this)["residualGate"].buffer() : eva::Buffer();
-    descSetReduce.write({ outBuf, dst, bBuf, rBuf, rotate ? (*this)["ropeFreqs"].buffer() : eva::Buffer(),
-                          rotate ? kvCacheCounter_ : eva::Buffer(), normBuf, normParam("scale"), normParam("shift"),
-                          gateBuf });
-    // Elements folded per invocation: four, or four rotation pairs of a head-major O.
-    const uint32_t reduceBatch = config_.headDim != 0u ? 8u : 4u;
+    descSetReduce.write({ outBuf, dst, bBuf, rBuf });
+    constexpr uint32_t reduceBatch  = 4;     // elements folded per invocation
     const uint32_t outputs = config_.glu ? M * (N / 2u) : M * N;   // the GLU halves the output
-    // normalizeOutput(): a workgroup per row, rows folded over x / y as the norm nodes fold them.
-    const uint32_t limX = device().maxComputeWorkGroupCount()[0];
-    const uint32_t rowsY = outputNorm_ ? std::max(1u, CEIL_DIV(M, limX)) : 1u;
-    const uint32_t rowsX = outputNorm_ ? CEIL_DIV(M, rowsY) : CEIL_DIV(outputs, pipeParamsReduce.wgM * reduceBatch);
     struct
     {
         uint32_t MN, splitCount, N;
-        float scalarScale, normEps;
-        uint32_t gridX;
-    } reduceConstants = { outputs, splitCount, N, config_.scalarScale, outputNormEps_, rowsX };
+        float scalarScale;
+    } reduceConstants = { outputs, splitCount, N, config_.scalarScale };
 
     cmdBuff.bindPipeline(pipeReduce)
         .bindDescSets({ descSetReduce })
         .setPushConstants(0, sizeof(reduceConstants), &reduceConstants)
-        .dispatch(rowsX, rowsY, 1)
+        .dispatch(CEIL_DIV(outputs, pipeParamsReduce.wgM * reduceBatch), 1, 1)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
-    if (outputNorm_)
-        cmdBuff.barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / normBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 
 

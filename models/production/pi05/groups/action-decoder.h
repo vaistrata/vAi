@@ -5,6 +5,7 @@
 #include "vai/nodes/identity.h"
 #include "vai/nodes/rms-norm.h"
 #include "vai/nodes/slice.h"
+#include "vai/nodes/ele-affine.h"
 #include <array>
 #include <vector>
 
@@ -21,10 +22,9 @@ namespace model::production::pi05::group {
 // norm(x) = rms(x) * scale + shift
 //
 // scale, shift and g come from the flow-matching timestep rather than the checkpoint,
-// so the norms read them as inputs. Each gated residual is the output projection's
-// (Linear::Config::gatedResidual: g * branch + x), and the attention's projection also
-// writes norm2(h) (Linear::normalizeOutput), which norm2 passes through. The FFN's
-// projection writes the next block's norm1 the same way (ActionDecoder).
+// so the norms read them as inputs and each gated residual is an EleAffine
+// (g * branch + x): a projection that folded the residual in would add before the
+// gate has scaled the branch.
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ActionTransformerBlock : public vai::NodeGroup
 {
@@ -39,9 +39,11 @@ struct ActionTransformerBlock : public vai::NodeGroup
     vai::node::Identity cond;
     std::array<vai::node::Slice, 6> condRows;   // [scale1], [shift1], [g1], [scale2], [shift2], [g2]
     vai::node::RmsNorm norm1;
-    vai::group::MultiHeadAttention<vai::QkvLayout::Fused> mhAttn;   // Q, K and V in one projection
+    vai::group::MultiHeadAttention<> mhAttn;
+    vai::node::EleAffine fma1;
     vai::node::RmsNorm norm2;
     vai::group::GatedFeedForward ffn;
+    vai::node::EleAffine fma2;
 
     ActionTransformerBlock(Config config)
     : condRows{ { { { .start = 0 } },
@@ -60,41 +62,33 @@ struct ActionTransformerBlock : public vai::NodeGroup
           .kvCacheDtype = config.kvCacheDtype,
           .qkNormEps = config.base.withQkNorm ? config.base.normEps : 0.0f,
           .ropeCfg = config.base.ropeCfg,
-          .acceptResidual = true,
-          .gatedResidual = true,
-          .fuseRope = config.base.attnFuseRope,
       })
+    , fma1({ .scaleAsInput = true, .shiftAsInput = true })
     , norm2({ .eps = config.base.normEps, .coeffsAsInputs = true })
     , ffn({
           .inDim = config.base.embedDim,
           .hiddenDim = config.base.ffnHiddenDim,
           .outDim = config.base.embedDim,
           .actType = config.base.ffnActType,
-          .acceptResidual = true,
           .fuseGlu = config.base.ffnFuseGlu,
-          .gatedResidual = true,
       })
+    , fma2({ .scaleAsInput = true, .shiftAsInput = true })
     {
-        mhAttn.projOut.normalizeOutput(norm2);
-
         // clang-format off
         cond - condRows[0] - "scale"/norm1;
         cond - condRows[1] - "shift"/norm1;
-        cond - condRows[2] - "residualGate"/mhAttn;
+        cond - condRows[2] - "scale"/fma1;
         cond - condRows[3] - "scale"/norm2;
         cond - condRows[4] - "shift"/norm2;
-        cond - condRows[5] - "residualGate"/ffn;
-        condRows[3] - "normScale"/mhAttn.projOut;
-        condRows[4] - "normShift"/mhAttn.projOut;
+        cond - condRows[5] - "scale"/fma2;
 
-        input - norm1 -    mhAttn - norm2 - ffn;
-        input - "residual"/mhAttn - "residual"/ffn;
-        mhAttn.projOut/"normalized" - "normalized"/norm2;
+        input - norm1 - mhAttn - "in0"/fma1 - norm2 - ffn - "in0"/fma2;
+        input -                "shift"/fma1 -             "shift"/fma2;
         // clang-format on
 
         defineSlot("in0", input.slot("in0"));
         defineSlot("cond", cond.slot("in0"));
-        defineSlot("out0", ffn.slot("out0"));
+        defineSlot("out0", fma2.slot("out0"));
     }
 };
 
@@ -155,22 +149,6 @@ struct ActionDecoder : public vai::NodeGroup
             cond - condSubTables[i] - "cond"/blocks[i];
         cond - condSubTables[L]     - "scale"/finalNorm;
         cond - condSubTables[L + 1] - "shift"/finalNorm;
-
-        // Each FFN's output projection also writes the next block's norm1 (the last one finalNorm) of its
-        // output, from the same condition rows.
-        for (uint32_t i = 1; i < L; ++i)
-        {
-            auto& out = blocks[i - 1].ffn.out;
-            out.normalizeOutput(blocks[i].norm1);
-            blocks[i].condRows[0] - "normScale"/out;
-            blocks[i].condRows[1] - "normShift"/out;
-            out/"normalized" - "normalized"/blocks[i].norm1;
-        }
-        auto& last = blocks.back().ffn.out;
-        last.normalizeOutput(finalNorm);
-        condSubTables[L]     - "normScale"/last;
-        condSubTables[L + 1] - "normShift"/last;
-        last/"normalized" - "normalized"/finalNorm;
         // clang-format on
 
         defineSlot("in0", blocks[0].slot("in0"));

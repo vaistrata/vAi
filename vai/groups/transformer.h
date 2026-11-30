@@ -38,7 +38,6 @@ struct TransformerConfig {
     bool withQkNorm = false;                  // per-head RMS norm on Q and K, before RoPE
     std::optional<vai::RopeConfig> ropeCfg;   // absent: no position encoding
     bool ffnFuseGlu = false;   // gated FFN: the GLU inside its first projection (GatedFeedForward::fuseGlu)
-    bool attnFuseRope = false;   // attention: Q / K / V projected head-major, RoPE applied (MultiHeadAttention::fuseRope)
 };
 
 
@@ -136,7 +135,6 @@ struct TransformerBlock : public vai::NodeGroup
           .qkNormEps = config.base.withQkNorm ? config.base.normEps : 0.0f,
           .ropeCfg = config.base.ropeCfg,
           .acceptResidual = true,
-          .fuseRope = config.base.attnFuseRope,
       })
     , norm2({ .eps = config.base.normEps })
     , ffn(ffnConfig(config.base))

@@ -175,7 +175,7 @@ struct DecodeNet : public vai::NeuralNet
             for (auto& b : actionDecoder.blocks)
             {
                 auto& a = b.mhAttn;
-                for (auto* l : { &a.projQKV, &a.projOut, &b.ffn.gateValue, &b.ffn.out })
+                for (auto* l : { &a.projQ, &a.projK, &a.projV, &a.projOut, &b.ffn.gateValue, &b.ffn.out })
                     l->setAccDtype(f16, key);
             }
             velocityHead.setAccDtype(f16, key);
