@@ -21,12 +21,38 @@
      up   = sum_z P[z, m, 2G (c / G) + c % G + G] + B[m, H + c]
  No residual or scale with it (host-checked).
 
- Dispatch (host): (ceil(MN / (wgM * 4)), 1, 1)
+ headDim = Dh > 0 (Linear's head-major O): P's row m holds N / Dh heads and O
+ is head-major, [N / Dh, M, Dh], the layout an attention reads its operands
+ in. The first ropeHeads heads also take RoPE as rope.comp applies it to the
+ projection it stored: each sum rounds to typeO, then
+     O[h, m, d]          = c x1 - s x2
+     O[h, m, d + Dh / 2] = s x1 + c x2,   x1, x2 = sum[m, h Dh + d], sum[m, h Dh + d + Dh / 2]
+     c, s = cos / sin((position + m) * freqs[d])
+ with freqs [Dh / 2] at binding 4 and the KV-cache count at binding 5. Four
+ pairs per invocation; no residual, scale or activation (host-checked).
+
+ gated (Linear's gated residual): the gate G [N] (typeGate) at binding 9 scales
+ the folded value before the residual adds, as an EleAffine after the
+ projection would, from O's stored value:
+     O[m, n] = fma(G[n], round(s * activation(sum_z P[z, m, n] + B[m, n])), R[m, n])
+
+ norm = 1 (Linear's normalized O, RMSNorm): a workgroup of wgM threads owns a
+ row, folds it as above, stores O, and also writes the row normalized to
+ binding 6 as rms-norm.comp would from that O: the same per-thread element
+ order (vec4 runs under normAligned, else columns wgM apart), the same
+ reduction (subgroupAdd per subgroup, then the subgroup sums in order, or the
+ shared tree) and the same normalize, with the norm's scale / shift
+ (normTypeW) at bindings 7 / 8 and its eps. Rows fold over x / y (gridX).
+
+ Dispatch (host): (ceil(MN / (wgM * 4)), 1, 1); headDim (ceil(MN / (wgM * 8)), 1, 1);
+ norm (gridX, ceil(M / gridX), 1)
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : enable
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
 #include "common/activation.h"
 #include "common/spec_constants.h"
 
@@ -40,6 +66,16 @@ layout(constant_id = 4) const uint residualElems = 0;  // 0: the residual covers
 layout(constant_id = 5) const uint residualOrder = 0;  // 0: after the activation, 1: before it
 layout(constant_id = 6) const uint typeB = 0;          // bias dtype
 layout(constant_id = 7) const uint gluBlock = 0;       // > 0: GLU over gate / up blocks of this many columns
+layout(constant_id = 8) const uint headDim = 0;        // > 0: head-major O of heads this wide (see the header)
+layout(constant_id = 9) const uint ropeHeads = 0;      // headDim: the first heads that take RoPE
+layout(constant_id = 10) const uint norm = 0;          // 1: RMSNorm of each O row too (see the header)
+layout(constant_id = 11) const uint normReduce = 0;    // norm: 1 subgroupAdd reduction, 0 shared tree
+layout(constant_id = 12) const uint normScale = 1;     // norm: 0 no scale (RMSNorm)
+layout(constant_id = 13) const uint normShift = 0;     // norm: 1 shift
+layout(constant_id = 14) const uint normAligned = 0;   // norm: vec4 runs (fp32 O, N % 4 == 0)
+layout(constant_id = 15) const uint normTypeW = 0;     // norm: scale / shift dtype
+layout(constant_id = 16) const uint gated = 0;         // 1: the gated residual (see the header)
+layout(constant_id = 17) const uint typeGate = 0;      // gated: G's dtype
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O, P and residual dtype
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32  { float bO_f32[]; };
@@ -61,12 +97,27 @@ layout(set = 0, binding = 3) readonly buffer R_BUF_F32  { float bR_f32[]; };
 layout(set = 0, binding = 3) readonly buffer R_BUF_F16  { float16_t bR_f16[]; };
 layout(set = 0, binding = 3) readonly buffer R_BUF_4F32 { vec4 bR_4f32[]; };
 layout(set = 0, binding = 3) readonly buffer R_BUF_4F16 { f16vec4 bR_4f16[]; };
+//////////////////////////////////////////////////////////////////////////////
+layout(set = 0, binding = 4) readonly buffer FREQS_BUF { float bFreqs[]; };   // ropeHeads: [headDim / 2]
+layout(set = 0, binding = 5) uniform POSITION_BUF { uint position; };         // ropeHeads: the KV-cache count
+//////////////////////////////////////////////////////////////////////////////
+layout(set = 0, binding = 6) writeonly buffer NORM_BUF_F32  { float bNorm_f32[]; };    // norm: normalized O
+layout(set = 0, binding = 6) writeonly buffer NORM_BUF_F16  { float16_t bNorm_f16[]; };
+layout(set = 0, binding = 6) writeonly buffer NORM_BUF_4F32 { vec4 bNorm_4f32[]; };
+layout(set = 0, binding = 7) readonly buffer NSCALE_BUF_F32 { float bNScale_f32[]; };   // norm: scale [N]
+layout(set = 0, binding = 7) readonly buffer NSCALE_BUF_F16 { float16_t bNScale_f16[]; };
+layout(set = 0, binding = 8) readonly buffer NSHIFT_BUF_F32 { float bNShift_f32[]; };   // norm: shift [N]
+layout(set = 0, binding = 8) readonly buffer NSHIFT_BUF_F16 { float16_t bNShift_f16[]; };
+layout(set = 0, binding = 9) readonly buffer GATE_BUF_F32 { float bGate_f32[]; };      // gated: G [N]
+layout(set = 0, binding = 9) readonly buffer GATE_BUF_F16 { float16_t bGate_f16[]; };
 
 layout(push_constant) uniform PushConstants {
     uint MN;             // M * N (the outputs: M * N / 2 under gluBlock)
     uint splitCount;     // number of K splits (z extent of P)
     uint N;              // P's columns
     float scalarScale;   // s
+    float normEps;       // norm: eps
+    uint gridX;          // norm: dispatch width, row = y * gridX + x
 };
 
 float readP(uint i)      { return (typeO == DTYPE_F32) ? bP_f32[i] : float(bP_f16[i]); }
@@ -89,8 +140,236 @@ vec4 applyActivation4(vec4 v)
     return vec4(applyActivation(v.x), applyActivation(v.y), applyActivation(v.z), applyActivation(v.w));
 }
 
+float roundO(float v) { return (typeO == DTYPE_F32) ? v : float(float16_t(v)); }   // as O stores it
+
+// The epilogue of one element at output index i from its folded sum (see the header).
+float readGate(uint i) { return (typeGate == DTYPE_F32) ? bGate_f32[i % N] : float(bGate_f16[i % N]); }
+float epilogue(uint i, float result, float r)
+{
+    if (gated != 0u)
+        return fma(readGate(i), roundO(scalarScale * applyActivation(result)), r);
+    return (residualOrder == 1u) ? scalarScale * applyActivation(result + r) : scalarScale * applyActivation(result) + r;
+}
+vec4 epilogue4(uint i, vec4 result, vec4 r)
+{
+    if (gated != 0u)
+    {
+        const vec4 y = scalarScale * applyActivation4(result);
+        const vec4 g = vec4(readGate(i), readGate(i + 1u), readGate(i + 2u), readGate(i + 3u));
+        return fma(g, vec4(roundO(y.x), roundO(y.y), roundO(y.z), roundO(y.w)), r);
+    }
+    return (residualOrder == 1u) ? scalarScale * applyActivation4(result + r) : scalarScale * applyActivation4(result) + r;
+}
+
+// headDim: four rotation pairs, row-major over [M, N / headDim, headDim / 2]: four consecutive d, as
+// vectors when their columns and rows are 16-byte aligned (headDim % 8 == 0), else one at a time.
+void headMajor()
+{
+    const uint halfDim = headDim / 2u, heads = N / headDim, rows = MN / N;
+    const uint p = gl_GlobalInvocationID.x * 4u;
+    if (p >= MN / 2u)
+        return;
+    const uint d = p % halfDim, h = (p / halfDim) % heads, m = p / (halfDim * heads);
+    const uint c1 = m * N + h * headDim + d, c2 = c1 + halfDim;
+    const uint o1 = (h * rows + m) * headDim + d, o2 = o1 + halfDim;
+    const bool rotate = h < ropeHeads;
+    if (halfDim % 4u == 0u && biasElems % 4u == 0u)
+    {
+        vec4 x1 = readBias4(c1), x2 = readBias4(c2);
+        [[unroll]] for (uint i = 0; i < splitCount; i++)
+        {
+            x1 += readP4((i * MN + c1) / 4u);
+            x2 += readP4((i * MN + c2) / 4u);
+        }
+        if (rotate)
+        {
+            x1 = vec4(roundO(x1.x), roundO(x1.y), roundO(x1.z), roundO(x1.w));
+            x2 = vec4(roundO(x2.x), roundO(x2.y), roundO(x2.z), roundO(x2.w));
+            const vec4 angle = float(position + m) *
+                               vec4(bFreqs[d], bFreqs[d + 1u], bFreqs[d + 2u], bFreqs[d + 3u]);
+            const vec4 c = cos(angle), sn = sin(angle);
+            writeO4(o1 / 4u, fma(c, x1, -(sn * x2)));
+            writeO4(o2 / 4u, fma(c, x2, sn * x1));
+        }
+        else
+        {
+            writeO4(o1 / 4u, x1);
+            writeO4(o2 / 4u, x2);
+        }
+        return;
+    }
+    [[unroll]] for (uint j = 0; j < 4; ++j)
+    {
+        if (p + j >= MN / 2u || d + j >= halfDim)
+            return;
+        float x1 = readBias(c1 + j), x2 = readBias(c2 + j);
+        [[unroll]] for (uint i = 0; i < splitCount; i++)
+        {
+            x1 += readP(i * MN + c1 + j);
+            x2 += readP(i * MN + c2 + j);
+        }
+        if (rotate)
+        {
+            x1 = roundO(x1);
+            x2 = roundO(x2);
+            const float angle = float(position + m) * bFreqs[d + j];
+            const float c = cos(angle), sn = sin(angle);
+            writeO(o1 + j, fma(c, x1, -(sn * x2)));
+            writeO(o2 + j, fma(c, x2, sn * x1));
+        }
+        else
+        {
+            writeO(o1 + j, x1);
+            writeO(o2 + j, x2);
+        }
+    }
+}
+
+// norm: the row's O elements a thread holds, in rms-norm.comp's per-thread order.
+const uint NORM_VECS = 4u;      // normAligned: vec4 runs tid + k * wgM, k < NORM_VECS (host: N <= 16 wgM)
+const uint NORM_ELEMS = 16u;    // scalar: columns tid + k * wgM, k < NORM_ELEMS (host: N <= 16 wgM)
+shared float normSumSq[norm != 0u ? wgM : 1u];
+shared float normInv;
+
+float readNScale(uint j)
+{
+    if (normScale == 0u) return 1.0;
+    return (normTypeW == DTYPE_F32) ? bNScale_f32[j] : float(bNScale_f16[j]);
+}
+float readNShift(uint j)
+{
+    if (normShift == 0u) return 0.0;
+    return (normTypeW == DTYPE_F32) ? bNShift_f32[j] : float(bNShift_f16[j]);
+}
+void writeN(uint i, float v) { if (typeO == DTYPE_F32) bNorm_f32[i] = v; else bNorm_f16[i] = float16_t(v); }
+
+// One O element of column j in row m (the fold and epilogue above), as O stores it.
+float foldO(uint i)
+{
+    float result = readBias(i);
+    [[unroll]] for (uint z = 0; z < splitCount; z++)
+        result += readP(z * MN + i);
+    return roundO(epilogue(i, result, readR(i)));
+}
+vec4 foldO4(uint i)
+{
+    vec4 result = readBias4(i);
+    [[unroll]] for (uint z = 0; z < splitCount; z++)
+        result += readP4((z * MN + i) / 4u);
+    return epilogue4(i, result, readR4(i));
+}
+
+// The row's sum of squares reduced over the workgroup, rms-norm.comp's way.
+float normReduceRow(float sumSq)
+{
+    const uint tid = gl_LocalInvocationID.x;
+    if (normReduce != 0u)
+    {
+        sumSq = subgroupAdd(sumSq);
+        if (subgroupElect())
+            normSumSq[gl_SubgroupID] = sumSq;
+        barrier();
+        if (tid == 0u)
+        {
+            float q = 0.0;
+            for (uint i = 0u; i < gl_NumSubgroups; ++i)
+                q += normSumSq[i];
+            normSumSq[0] = q;
+        }
+        barrier();
+    }
+    else
+    {
+        normSumSq[tid] = sumSq;
+        barrier();
+        for (uint stride = wgM / 2u; stride > 0u; stride >>= 1)
+        {
+            if (tid < stride)
+                normSumSq[tid] += normSumSq[tid + stride];
+            barrier();
+        }
+    }
+    return normSumSq[0];
+}
+
+void normRow()
+{
+    const uint rows = MN / N, F = N, tid = gl_LocalInvocationID.x;
+    const uint row = gl_WorkGroupID.y * gridX + gl_WorkGroupID.x;
+    if (row >= rows)
+        return;
+    const uint base = row * F;
+
+    if (normAligned != 0u)
+    {
+        vec4 x[NORM_VECS];
+        vec4 q4 = vec4(0.0);
+        [[unroll]] for (uint k = 0; k < NORM_VECS; ++k)
+        {
+            const uint j4 = tid + k * wgM;
+            x[k] = vec4(0.0);
+            if (j4 < F / 4u)
+            {
+                x[k] = foldO4(base + 4u * j4);
+                writeO4((base / 4u) + j4, x[k]);
+                q4 += x[k] * x[k];
+            }
+        }
+        const float total = normReduceRow(q4.x + q4.y + q4.z + q4.w);
+        if (tid == 0u)
+            normInv = inversesqrt(total / float(F) + normEps);
+        barrier();
+        [[unroll]] for (uint k = 0; k < NORM_VECS; ++k)
+        {
+            const uint j4 = tid + k * wgM;
+            if (j4 >= F / 4u)
+                continue;
+            const uint c = 4u * j4;
+            const vec4 scale4 = vec4(readNScale(c), readNScale(c + 1u), readNScale(c + 2u), readNScale(c + 3u));
+            const vec4 shift4 = vec4(readNShift(c), readNShift(c + 1u), readNShift(c + 2u), readNShift(c + 3u));
+            bNorm_4f32[(base / 4u) + j4] = x[k] * normInv * scale4 + shift4 + vec4(0.0);
+        }
+        return;
+    }
+
+    float x[NORM_ELEMS];
+    float sumSq = 0.0;
+    [[unroll]] for (uint k = 0; k < NORM_ELEMS; ++k)
+    {
+        const uint j = tid + k * wgM;
+        x[k] = 0.0;
+        if (j < F)
+        {
+            x[k] = foldO(base + j);
+            writeO(base + j, x[k]);
+            sumSq += x[k] * x[k];
+        }
+    }
+    const float total = normReduceRow(sumSq);
+    if (tid == 0u)
+        normInv = inversesqrt(total / float(F) + normEps);
+    barrier();
+    [[unroll]] for (uint k = 0; k < NORM_ELEMS; ++k)
+    {
+        const uint j = tid + k * wgM;
+        if (j < F)
+            writeN(base + j, x[k] * normInv * readNScale(j) + readNShift(j) + 0.0);
+    }
+}
+
 void main()
 {
+    if (norm != 0u)
+    {
+        normRow();
+        return;
+    }
+    if (headDim != 0u)
+    {
+        headMajor();
+        return;
+    }
+
     // Each invocation folds four consecutive elements.
     const uint idx = gl_GlobalInvocationID.x * 4;
 
@@ -126,9 +405,7 @@ void main()
         [[unroll]] for (uint i = 0; i < splitCount; i++)
             result += readP4((i * MN + idx) / 4);
 
-        const vec4 r = readR4(idx);
-        writeO4(idx / 4, (residualOrder == 1u) ? scalarScale * applyActivation4(result + r)
-                                               : scalarScale * applyActivation4(result) + r);
+        writeO4(idx / 4, epilogue4(idx, result, readR4(idx)));
     }
     else
     {
@@ -141,9 +418,7 @@ void main()
                 [[unroll]] for (uint i = 0; i < splitCount; i++)
                     result += readP(i * MN + idx + j);
 
-                const float r = readR(idx + j);
-                writeO(idx + j, (residualOrder == 1u) ? scalarScale * applyActivation(result + r)
-                                                      : scalarScale * applyActivation(result) + r);
+                writeO(idx + j, epilogue(idx + j, result, readR(idx + j)));
             }
         }
     }

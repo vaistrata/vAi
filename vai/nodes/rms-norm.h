@@ -20,6 +20,9 @@ namespace vai::node {
   The row statistic is a 1-pass sum of squares accumulated in fp32 regardless
   of I/O dtypes. The workgroup size depends on D, so the pipeline is requested in
   prepare() once the shape is known.
+  normalized     [..., D] as out0, an input: when wired, a producer that
+                 already wrote this norm of its output (Linear::normalizeOutput)
+                 hands it over and the node passes it through without a pass
 =============================================================================*/
 class RmsNorm : public vai::Node
 {
@@ -49,6 +52,9 @@ public:
     RmsNorm(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+
+    // A producer computes this norm (Linear::normalizeOutput) and wires "normalized" here.
+    bool passesThrough() const { return !slots().at("normalized").connections().empty(); }
 
     // The loader filled it, or under coeffsAsInputs it is wired.
     bool hasScale() const { return (*this)["scale"].validShape(); }
@@ -93,11 +99,19 @@ inline RmsNorm::RmsNorm(Config config)
     addSlot("shift", wSlot);
     if (config_.acceptResidual)
         addSlot("residual", NodeSlot::input);
+    addSlot("normalized", NodeSlot::input);   // passesThrough()
 }
 
 inline void RmsNorm::prepare()
 {
     const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
+    if (passesThrough())
+    {
+        const Tensor& normalized = (*this)["normalized"];
+        VAI_ASSERT(normalized.shape() == (*this)["in0"].shape() && normalized.dtype() == oDtype);
+        (*this)["out0"] = normalized;
+        return;
+    }
     const Tensor& inTen = (*this)["in0"];
     const Tensor* scaleTen = hasScale() ? &(*this)["scale"] : nullptr;
     const Tensor* shiftTen = hasShift() ? &(*this)["shift"] : nullptr;
@@ -156,6 +170,8 @@ inline void RmsNorm::prepare()
 
 inline void RmsNorm::run(eva::CommandBuffer cmdBuff)
 {
+    if (passesThrough())   // the producer wrote out0
+        return;
     auto outBuf = (*this)["out0"].buffer();
     auto inBuf  = (*this)["in0"].buffer();
     auto scaleBuf = pipeParams.hasScale ? (*this)["scale"].buffer() : eva::Buffer();

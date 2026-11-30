@@ -23,6 +23,9 @@
     after block k's last coopmat MulAdd; the block's one barrier
     publishes them. Nothing is carried across that barrier. prefetch == 0
     keeps the single-stage loop and its typed loaders. prefetch == 2 also interleaves loader rows.
+  - `groupM` (N-first order only) visits the tiles in bands of groupM M
+    tiles: the workgroups of a band that read the same W columns run
+    consecutively, so a W tile serves its band while it is still cached.
 
      O[m, n] = sum_k I[m, k] * W[n, k]
 
@@ -55,7 +58,9 @@
  store per lane; tile crossing the M / N edge -> the staged path with
  masking. cmStage is always fp32: accType is a spec constant here (ggml
  compiles per-acc variants) and a dead shared array would still occupy its
- shared memory, so staging in the wider type serves both.
+ shared memory, so staging in the wider type serves both. With K not split,
+ a tile with an epilogue (common/linear-store.h: bias, residual, scale,
+ activation) takes the staged path, which applies it.
 
  glu (Linear's GLU, no split, no bias): W's rows come in blocks of tN gate
  rows then tN up rows (linear-glu-rows, G = tN; host: sgN % (2 tN) == 0), so
@@ -100,6 +105,7 @@ layout(constant_id = 13) const uint glu      = 0;               // 1: O[m, n / 2
 layout(constant_id = 14) const uint rowMajor = 0;               // 0: N-first tile order; else M-first over gl_NumWorkGroups.y M tiles
 layout(constant_id = 15) const uint prefetch = 0;               // 0: one stage, 1: two stages, 2: two stages with interleaved rows
 layout(constant_id = 16) const uint singleKBlock = 0;           // 1: one full k-block in each split
+layout(constant_id = 17) const uint groupM = 0;                 // > 1: bands of this many M tiles (see the header)
 
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
 layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
@@ -176,6 +182,11 @@ f16vec2   readW2(uint i2) { return (typeW == DTYPE_F32) ? f16vec2(bW_2f32[i2]) :
 float16_t readI(uint i)   { return (typeI == DTYPE_F32) ? float16_t(bI_f32[i]) : bI_f16[i]; }
 float16_t readW(uint i)   { return (typeW == DTYPE_F32) ? float16_t(bW_f32[i]) : bW_f16[i]; }
 void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+
+// The epilogue (bias / activation / scale / residual) when K is not split.
+#define LINEAR_STORE_BIAS_BINDING 3
+#define LINEAR_STORE_RESIDUAL_BINDING 4
+#include "common/linear-store.h"
 
 // One k-block of W (tileA) and I (tileB) rows per stage, staged as f16vec2 slots; stage s starts at slot
 // s * wgN * SHMEM_STRIDE of tileA and s * wgM * SHMEM_STRIDE of tileB.
@@ -473,6 +484,14 @@ void main()
         mTile = id % gl_NumWorkGroups.y;
         nTile = id / gl_NumWorkGroups.y;
     }
+    else if (groupM > 1u)            // bands of groupM M tiles, the last one as tall as what is left
+    {
+        const uint firstM = (mTile / groupM) * groupM;
+        const uint bandRows = min(groupM, gl_NumWorkGroups.y - firstM);
+        const uint id = (mTile - firstM) * gl_NumWorkGroups.x + nTile;
+        mTile = firstM + id % bandRows;
+        nTile = id / bandRows;
+    }
 
     // Split-K: this workgroup's K span.
     const uint startK = gl_WorkGroupID.z * splitSize;
@@ -709,7 +728,7 @@ void main()
             const uint m = m0 + b * tM;
             const bool inBounds = n + tN <= N && m + tM <= M;
 
-            if (oAligned && inBounds)
+            if (oAligned && inBounds && linearStoreIdentity)   // else the staged store applies the epilogue
             {
                 // In bounds and aligned: straight from the accumulator (column-major, stride N).
                 if (typeO == DTYPE_F32)
@@ -742,14 +761,14 @@ void main()
                 {
                     [[unroll]] for (uint c = 0; c < tM; c += storeStride)
                         writeO(zOff + (m + c + storeC) * N + n + storeR,
-                               cmStage[stageBase + (c + storeC) * tN + storeR]);
+                               linearStore((m + c + storeC) * N + n + storeR, cmStage[stageBase + (c + storeC) * tN + storeR]));
                 }
                 else
                 {
                     [[unroll]] for (uint c = 0; c < tM; c += storeStride)
                         if (m + c + storeC < M && n + storeR < N)
                             writeO(zOff + (m + c + storeC) * N + n + storeR,
-                                   cmStage[stageBase + (c + storeC) * tN + storeR]);
+                                   linearStore((m + c + storeC) * N + n + storeR, cmStage[stageBase + (c + storeC) * tN + storeR]));
                 }
 
                 controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);

@@ -68,11 +68,19 @@ void setProfileTags(pi05::Net& net)
         for (auto& b : gemma.blocks)
         {
             b.norm1.setProfileTag(std::string(tower) + ".RmsNorm");
-            b.mhAttn.projQ.setProfileTag(lin(tower, D, Dq));
-            b.mhAttn.projK.setProfileTag(lin(tower, D, Dkv));
-            b.mhAttn.projV.setProfileTag(lin(tower, D, Dkv));
-            b.mhAttn.ropeQ->setProfileTag(std::string(tower) + ".Rope");
-            b.mhAttn.ropeK->setProfileTag(std::string(tower) + ".Rope");
+            if constexpr (requires { b.mhAttn.projQKV; })
+                b.mhAttn.projQKV.setProfileTag(lin(tower, D, Dq + 2 * Dkv));
+            else
+            {
+                b.mhAttn.projQ.setProfileTag(lin(tower, D, Dq));
+                b.mhAttn.projK.setProfileTag(lin(tower, D, Dkv));
+                b.mhAttn.projV.setProfileTag(lin(tower, D, Dkv));
+            }
+            if (b.mhAttn.ropeQ)   // absent under fuseRope: the projection rotates
+            {
+                b.mhAttn.ropeQ->setProfileTag(std::string(tower) + ".Rope");
+                b.mhAttn.ropeK->setProfileTag(std::string(tower) + ".Rope");
+            }
             b.mhAttn.attn.setProfileTag(std::string(tower) + ".Attn");
             b.mhAttn.projOut.setProfileTag(lin(tower, Dq, D));
             b.norm2.setProfileTag(std::string(tower) + ".RmsNorm");
@@ -86,12 +94,6 @@ void setProfileTags(pi05::Net& net)
     tagGemma(net.languageEncoder, "Language", langCfg.embedDim, langCfg.ffnHiddenDim);
     tagGemma(net.actionDecoder, "Action", modelCfg.actionTrf.embedDim, modelCfg.actionTrf.ffnHiddenDim);
 
-    // The expert's gated residuals, EleAffine in place of Gemma's folded adds.
-    for (auto& b : net.actionDecoder.blocks)
-    {
-        b.fma1.setProfileTag("Action.EleAffine");
-        b.fma2.setProfileTag("Action.EleAffine");
-    }
 
     net.promptEmbed.setProfileTag("Language.Embedding");
     net.actionProj.setProfileTag("Action.ActionProj");

@@ -26,12 +26,15 @@ using VisionEncoder = vai::group::Transformer<vai::TransformerType::Classic>;
 using LanguageEncoder = vai::group::Transformer<vai::TransformerType::Default>;
 
 
-// A Gemma tower whose gated FFNs run the GLU inside their first projection
-// (GatedFeedForward::fuseGlu): no GatedMul pass on Xe3.
-constexpr vai::TransformerConfig gemmaFusedGlu(std::string_view variant)
+// A Gemma tower with its fused passes: its gated FFNs run the GLU inside their first projection
+// (GatedFeedForward::fuseGlu): no GatedMul pass on Xe3. Its attention projects
+// Q, K and V head-major with RoPE applied (MultiHeadAttention::fuseRope): no
+// Permute or Rope pass.
+constexpr vai::TransformerConfig gemmaFused(std::string_view variant)
 {
     vai::TransformerConfig c = common::gemma(variant);
     c.ffnFuseGlu = true;
+    c.attnFuseRope = true;
     return c;
 }
 
@@ -49,8 +52,8 @@ struct ModelConfig
     uint32_t actionChunk = 50;        // actions one chunk carries
 
     VisionTransformerConfig visionTrf = common::so400m14(224);
-    vai::TransformerConfig languageTrf = gemmaFusedGlu("2B");
-    vai::TransformerConfig actionTrf = gemmaFusedGlu("300M");
+    vai::TransformerConfig languageTrf = gemmaFused("2B");
+    vai::TransformerConfig actionTrf = gemmaFused("300M");
 
     // Every camera the policy allows, the prompt and the action chunk: the
     // longest context the cache ever holds. The state rides in the prompt.

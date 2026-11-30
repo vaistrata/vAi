@@ -38,7 +38,22 @@ struct MultiHeadAttentionConfig
     std::optional<vai::RopeConfig> ropeCfg;   // absent: no position encoding (e.g. a ViT)
     bool crossAttention = false;              // true: Q / K / V open as separate inputs in place of in0 (Separate only)
     bool acceptResidual = false; // open "residual" and fold its addend into the output projection
+    bool gatedResidual = false;  // with it, "residualGate" scales the projection first (Linear::Config::gatedResidual)
+    // The projections write Q, K and V head-major with RoPE applied (Linear::Config::headDim and rope),
+    // so no Permute or Rope node runs. Needs a Sequential ropeCfg, no QK norm, no crossAttention and
+    // in0 [Tq, embedDim], with no axis ahead of Tq (the projections check it).
+    bool fuseRope = false;
 };
+
+
+// Whether config's projections write head-major, rotated operands (fuseRope).
+inline bool attentionFusesRope(const MultiHeadAttentionConfig& config)
+{
+    VAI_ASSERT(!config.fuseRope ||
+               (config.ropeCfg && config.ropeCfg->posType == RopePosType::Sequential &&
+                config.qkNormEps == 0.0f && !config.crossAttention));
+    return config.fuseRope;
+}
 
 
 }   // namespace vai
@@ -94,9 +109,11 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
     , Dh(config.headDim)
     , Hq(config.numQHeads ? config.numQHeads : config.embedDim / config.headDim)
     , Hkv(config.numKVHeads ? config.numKVHeads : Hq)
-    , projQ({ .inDim = D, .outDim = Hq * Dh })
-    , projK({ .inDim = D, .outDim = Hkv * Dh })
-    , projV({ .inDim = D, .outDim = Hkv * Dh })
+    , projQ({ .inDim = D, .outDim = Hq * Dh, .headDim = attentionFusesRope(config) ? Dh : 0u,
+               .ropeHeads = attentionFusesRope(config) ? Hq : 0u, .rope = config.ropeCfg })
+    , projK({ .inDim = D, .outDim = Hkv * Dh, .headDim = attentionFusesRope(config) ? Dh : 0u,
+               .ropeHeads = attentionFusesRope(config) ? Hkv : 0u, .rope = config.ropeCfg })
+    , projV({ .inDim = D, .outDim = Hkv * Dh, .headDim = attentionFusesRope(config) ? Dh : 0u })
     , splitQ({ Hq, Dh }, 1)
     , splitK({ Hkv, Dh }, 1)
     , splitV({ Hkv, Dh }, 1)
@@ -112,7 +129,8 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
           .kvCacheRing = config.kvCacheRing,
       })
     , mergeOut({ Hq * Dh }, 2)
-    , projOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
+    , projOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual,
+                .gatedResidual = config.gatedResidual })
     {
         if (!config.crossAttention)
             input.emplace();
@@ -123,16 +141,26 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
             normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps});
         }
 
-        if (config.ropeCfg)
+        fusedRope = attentionFusesRope(config);
+        if (config.ropeCfg && !fusedRope)
         {
             ropeQ.emplace(vai::node::Rope::Config{.cfg = *config.ropeCfg, .headDim = Dh});
             ropeK.emplace(vai::node::Rope::Config{.cfg = *config.ropeCfg, .headDim = Dh});
         }
 
         // clang-format off
-        input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-        input - projK - splitK - normK - perK - ropeK - "K"/attn;
-        input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+        if (fusedRope)   // the projections write the operands as attn reads them
+        {
+            input - projQ - "Q"/attn;
+            input - projK - "K"/attn;
+            input - projV - "V"/attn - mergeOut - projOut;
+        }
+        else
+        {
+            input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
+            input - projK - splitK - normK - perK - ropeK - "K"/attn;
+            input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+        }
         // clang-format on
 
         if (input)
@@ -146,6 +174,8 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
 
         if (config.acceptResidual)
             defineSlot("residual", projOut.slot("residual"));
+        if (config.gatedResidual)
+            defineSlot("residualGate", projOut.slot("residualGate"));
 
         defineSlot("out0", projOut.slot("out0"));
     }
@@ -157,6 +187,11 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
             ropeQ->setPosParam(buffer);
         if (ropeK)
             ropeK->setPosParam(buffer);
+        if (fusedRope)
+        {
+            projQ.setKvCacheCounter(buffer);
+            projK.setKvCacheCounter(buffer);
+        }
     }
 
     // RoPE by the model's per-token positions rather than by the counter (see Rope).
@@ -167,6 +202,8 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
         if (ropeK)
             ropeK->setPositions(buffer);
     }
+
+    bool fusedRope = false;   // fuseRope: no splitQ / K / V, perQ / K / V or Rope nodes in the graph
 };
 
 
@@ -211,7 +248,8 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
     , Dh(config.headDim)
     , Hq(config.numQHeads ? config.numQHeads : config.embedDim / config.headDim)
     , Hkv(config.numKVHeads ? config.numKVHeads : Hq)
-    , projQKV({ .inDim = D, .outDim = (Hq + 2 * Hkv) * Dh })
+    , projQKV({ .inDim = D, .outDim = (Hq + 2 * Hkv) * Dh, .headDim = attentionFusesRope(config) ? Dh : 0u,
+                 .ropeHeads = attentionFusesRope(config) ? Hq + Hkv : 0u, .rope = config.ropeCfg })
     , splitHeads({ Hq + 2 * Hkv, Dh }, 1)
     , perQKV({ 1, 0, 2 })
     , sliceQ({ .axis = -3, .start = 0, .count = Hq })
@@ -226,7 +264,8 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
           .kvCacheRing = config.kvCacheRing,
       })
     , mergeOut({ Hq * Dh }, 2)
-    , projOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
+    , projOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual,
+                .gatedResidual = config.gatedResidual })
     {
         // One projection reads one input, so it has no Q / K / V of its own.
         VAI_ASSERT(!config.crossAttention);
@@ -238,22 +277,34 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
             normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps});
         }
 
-        if (config.ropeCfg)
+        fusedRope = attentionFusesRope(config);
+        if (config.ropeCfg && !fusedRope)
         {
             ropeQ.emplace(vai::node::Rope::Config{.cfg = *config.ropeCfg, .headDim = Dh});
             ropeK.emplace(vai::node::Rope::Config{.cfg = *config.ropeCfg, .headDim = Dh});
         }
 
         // clang-format off
-        projQKV - splitHeads - perQKV - sliceQ - normQ - ropeQ - "Q"/attn;
-                               perQKV - sliceK - normK - ropeK - "K"/attn;
-                               perQKV - sliceV                 - "V"/attn - mergeOut - projOut;
+        if (fusedRope)   // the projection writes the heads as attn reads them, Q and K rotated
+        {
+            projQKV - sliceQ - "Q"/attn;
+            projQKV - sliceK - "K"/attn;
+            projQKV - sliceV - "V"/attn - mergeOut - projOut;
+        }
+        else
+        {
+            projQKV - splitHeads - perQKV - sliceQ - normQ - ropeQ - "Q"/attn;
+                                   perQKV - sliceK - normK - ropeK - "K"/attn;
+                                   perQKV - sliceV                 - "V"/attn - mergeOut - projOut;
+        }
         // clang-format on
 
         defineSlot("in0", projQKV.slot("in0"));
 
         if (config.acceptResidual)
             defineSlot("residual", projOut.slot("residual"));
+        if (config.gatedResidual)
+            defineSlot("residualGate", projOut.slot("residualGate"));
 
         defineSlot("out0", projOut.slot("out0"));
     }
@@ -265,6 +316,8 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
             ropeQ->setPosParam(buffer);
         if (ropeK)
             ropeK->setPosParam(buffer);
+        if (fusedRope)
+            projQKV.setKvCacheCounter(buffer);
     }
 
     // RoPE by the model's per-token positions rather than by the counter (see Rope).
@@ -275,6 +328,8 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
         if (ropeK)
             ropeK->setPositions(buffer);
     }
+
+    bool fusedRope = false;   // fuseRope: no splitHeads, perQKV or Rope nodes in the graph
 };
 
 

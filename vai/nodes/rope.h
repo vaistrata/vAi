@@ -26,6 +26,44 @@ namespace vai::node {
     MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
                 rope.comp picks the pair's axis from the sections
 =============================================================================*/
+// freqs[d], d < headDim / 2: each rotated pair's angular frequency under cfg (Rope's "freqs", and a
+// head-major Linear's that rotates its output, Linear::Config::rope). Grid2D runs the frequencies of
+// headDim / 2 once per axis; rope.comp splits the pairs between row and column itself.
+inline std::vector<float> ropeFrequencies(const RopeConfig& cfg, uint32_t headDim)
+{
+    const uint32_t halfDh = headDim / 2;
+    const uint32_t span = (cfg.posType == RopePosType::Grid2D) ? halfDh / 2 : halfDh;
+    std::vector<float> freqData(halfDh);
+    const float PI = 3.14159265358979323846f;
+    const float log2Base = std::log2f(cfg.base);
+    for (uint32_t d = 0; d < halfDh; ++d)
+    {
+        float freq = std::exp2f(-(float(d % span) / float(span)) * log2Base);
+
+        if (cfg.originalMaxPos > 0)
+        {
+            float wavelength = 2.0f * PI / freq;
+
+            // 0 at the low-frequency end, 1 at the high-frequency end.
+            float t = std::fmax(
+                0.0f,
+                std::fmin(
+                    1.0f,
+                    (float(cfg.originalMaxPos) / wavelength - cfg.lowFreqFactor) /
+                        (cfg.highFreqFactor - cfg.lowFreqFactor)));
+
+            freq = (freq / cfg.factor) * (1.0f - t) + freq * t;
+        }
+        else
+        {
+            freq /= cfg.factor;
+        }
+
+        freqData[d] = freq;
+    }
+    return freqData;
+}
+
 class Rope : public vai::Node
 {
     eva::ComputePipeline pipe;
@@ -74,40 +112,7 @@ inline Rope::Rope(Config config)
 
     // freqs depends only on the config, so it is built once here. Kept fp32 whatever
     // the activations are: it is tiny and the angles are precision critical.
-    // Grid2D runs the frequencies of headDim / 2 once per axis; rope.comp splits the
-    // pairs between row and column itself.
-    const uint32_t span = (cfg.posType == RopePosType::Grid2D) ? halfDh / 2 : halfDh;
-    std::vector<float> freqData(halfDh);
-    {
-        const float PI = 3.14159265358979323846f;
-        const float log2Base = std::log2f(cfg.base);
-        for (uint32_t d = 0; d < halfDh; ++d)
-        {
-            float freq = std::exp2f(-(float(d % span) / float(span)) * log2Base);
-
-            if (cfg.originalMaxPos > 0)
-            {
-                float wavelength = 2.0f * PI / freq;
-
-                // 0 at the low-frequency end, 1 at the high-frequency end.
-                float t = std::fmax(
-                    0.0f,
-                    std::fmin(
-                        1.0f,
-                        (float(cfg.originalMaxPos) / wavelength - cfg.lowFreqFactor) /
-                            (cfg.highFreqFactor - cfg.lowFreqFactor)));
-
-                freq = (freq / cfg.factor) * (1.0f - t) + freq * t;
-            }
-            else
-            {
-                freq /= cfg.factor;
-            }
-
-            freqData[d] = freq;
-        }
-    }
-    (*this)["freqs"] = Tensor({ halfDh }, Dtype::Fp32).setFloats(std::move(freqData));
+    (*this)["freqs"] = Tensor({ halfDh }, Dtype::Fp32).setFloats(ropeFrequencies(cfg, config_.headDim));
 }
 
 inline void Rope::prepare()

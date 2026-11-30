@@ -211,10 +211,19 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     // Both Gemma stacks share the attention and FFN key names. Only the
     // language stack has norm weights; the expert's norms are the condition.
     auto loadGemmaBlock = [&](auto& block, const std::string& prefix) {
-        // Self attention projections
-        loadLinNoBias(block.mhAttn.projQ, prefix + "self_attn.q_proj");
-        loadLinNoBias(block.mhAttn.projK, prefix + "self_attn.k_proj");
-        loadLinNoBias(block.mhAttn.projV, prefix + "self_attn.v_proj");
+        // Self attention projections. The action expert's are one projection, Q, K and V
+        // stacked in that order (QkvLayout::Fused).
+        if constexpr (requires { block.mhAttn.projQKV; })
+            block.mhAttn.projQKV["weight"] = vai::concat({ ckpt[prefix + "self_attn.q_proj.weight"],
+                                                           ckpt[prefix + "self_attn.k_proj.weight"],
+                                                           ckpt[prefix + "self_attn.v_proj.weight"] },
+                                                         wDt);
+        else
+        {
+            loadLinNoBias(block.mhAttn.projQ, prefix + "self_attn.q_proj");
+            loadLinNoBias(block.mhAttn.projK, prefix + "self_attn.k_proj");
+            loadLinNoBias(block.mhAttn.projV, prefix + "self_attn.v_proj");
+        }
         loadLinNoBias(block.mhAttn.projOut, prefix + "self_attn.o_proj");
 
         // FFN projections (GeGLU). gate and value are one projection here, so

@@ -36,6 +36,7 @@ struct GatedFeedForward : public vai::NodeGroup
         vai::ActType actType = vai::ActType::Silu;   // the GLU variant
         bool acceptResidual = false;   // open "residual" and fold its addend into the output projection
         bool fuseGlu = false;          // the gating inside gateValue (Linear::Config::glu), no gatedMul node
+        bool gatedResidual = false;    // with acceptResidual, "residualGate" scales the output projection first
     };
 
     GatedFeedForward(Config config)
@@ -45,7 +46,8 @@ struct GatedFeedForward : public vai::NodeGroup
             .actType = config.fuseGlu ? config.actType : vai::ActType::None,   // fused: the gate's
             .glu = config.fuseGlu })
     , gatedMul({ config.actType })
-    , out({ .inDim = config.hiddenDim, .outDim = config.outDim, .acceptResidual = config.acceptResidual })
+    , out({ .inDim = config.hiddenDim, .outDim = config.outDim, .acceptResidual = config.acceptResidual,
+            .gatedResidual = config.gatedResidual })
     {
         // clang-format off
         if (config.fuseGlu)
@@ -57,6 +59,8 @@ struct GatedFeedForward : public vai::NodeGroup
         defineSlot("in0", gateValue.slot("in0"));
         if (config.acceptResidual)
             defineSlot("residual", out.slot("residual"));
+        if (config.gatedResidual)
+            defineSlot("residualGate", out.slot("residualGate"));
         defineSlot("out0", out.slot("out0"));
     }
 };
