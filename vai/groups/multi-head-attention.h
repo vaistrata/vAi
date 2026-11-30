@@ -145,8 +145,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
         // clang-format off
         input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/cacheMgr/"outQ" - "Q"/attn;
         input - projK - splitK - normK - perK - ropeK - "K"/cacheMgr/"Kc"   - "K"/attn;
-        input - projV - splitV         - perV         - "V"/cacheMgr/"Vc"   - "V"/attn;
-        attn - mergeOut - projOut;
+        input - projV - splitV         - perV         - "V"/cacheMgr/"Vc"   - "V"/attn - mergeOut - projOut;
         // clang-format on
 
         if (cacheMgr)
@@ -280,8 +279,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
         // clang-format off
         projQKV - splitHeads - perQKV - sliceQ - normQ - ropeQ - "Q"/cacheMgr/"outQ" - "Q"/attn;
                                perQKV - sliceK - normK - ropeK - "K"/cacheMgr/"Kc"   - "K"/attn;
-                               perQKV - sliceV                 - "V"/cacheMgr/"Vc"   - "V"/attn;
-        attn - mergeOut - projOut;
+                               perQKV - sliceV                 - "V"/cacheMgr/"Vc"   - "V"/attn - mergeOut - projOut;
         // clang-format on
 
         if (cacheMgr)
