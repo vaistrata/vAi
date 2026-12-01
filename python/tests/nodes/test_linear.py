@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 import torch.nn.functional as F
-from node_check import ACTIVATIONS, FP16, FP32, check_node, normal
+from node_check import ACTIVATIONS, FP16, FP32, QUANT, check_node, normal, quantized
 
 import pyvai
 from pyvai import nodes
@@ -81,4 +81,44 @@ def test_linear_residual(m, order, tol):
         ref,
         params={"weight": normal((n, k), 1.0 / np.sqrt(k)), "bias": (n,)},
         tol=tol,
+    )
+
+
+# A quantized weight. The float kernels dequantize it as they load; a device with
+# the packed integer dot product takes the integer kernels by M and K (linear.h).
+# A split size is rounded up to whole blocks of 32.
+@pytest.mark.parametrize("dtype", [pyvai.Dtype.Q8, pyvai.Dtype.Q4], ids=["q8", "q4"])
+@pytest.mark.parametrize(
+    "m, k, n, has_bias, activation, split_size, alt_m",
+    [
+        pytest.param(1, 64, 32, True, "NONE", 0, 33, id="slab_m1"),  # rerun: slab -> tile
+        pytest.param(8, 96, 40, False, "NONE", 0, None, id="slab_m8"),
+        pytest.param(1, 8192, 8, False, "NONE", 0, None, id="slab_deep_k"),
+        pytest.param(33, 96, 48, True, "RELU", 0, None, id="tile_relu"),
+        pytest.param(64, 128, 100, False, "GELU_TANH", 0, None, id="tile_odd_n"),
+        pytest.param(16, 4096, 64, True, "NONE", 0, None, id="tile_deep_k"),
+        pytest.param(33, 2048, 48, False, "NONE", 100, None, id="tile_split_size"),
+    ],
+)
+def test_linear_quantized(dtype, m, k, n, has_bias, activation, split_size, alt_m):
+    params = {"weight": quantized((n, k), dtype, 1.0 / np.sqrt(k))}
+    if has_bias:
+        params["bias"] = (n,)
+
+    def ref(in0, weight, bias=None):
+        return ACTIVATIONS[activation](F.linear(in0, weight, bias))
+
+    check_node(
+        lambda: nodes.LinearNode(
+            in_dim=k,
+            out_dim=n,
+            act_type=getattr(pyvai.ActType, activation),
+            split_size=split_size,
+        ),
+        {"in0": (m, k)},
+        ref,
+        params=params,
+        param_dtypes={"weight": dtype},
+        tol=QUANT,
+        alt_inputs={"in0": (alt_m, k)} if alt_m else None,
     )

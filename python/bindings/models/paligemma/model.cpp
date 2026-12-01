@@ -60,6 +60,7 @@ void bindPaliGemma(nb::module_& m)
                    std::optional<uint32_t>
                        max_runtime_context,
                    vai::Dtype kv_cache_dtype) {
+                    requireFloatDtype(kv_cache_dtype, "PaliGemmaModel: kv_cache_dtype");
                     if (config.patchSize == 0 || config.imageSize < config.patchSize)
                         configError("PaliGemmaModel", "config.image_size must hold at least one patch_size patch");
                     checkTransformerConfig(config.vision, "PaliGemmaModel", "config.vision_trf");

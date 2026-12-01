@@ -19,6 +19,7 @@ from .._pyvai import (
     Gemma3Config,
     Device,
     Dtype,
+    QuantType,
     Resize,
     Tensor,
     gemma3_expand_image_placeholders,
@@ -57,7 +58,8 @@ GEMMA3_CHAT_TEMPLATE = ChatTemplate(
 class Gemma3(_CausalLM):
     """Gemma 3: bound C++ `Gemma3Model` + `Tokenizer` with the completion API
     and chat(). `config` picks the checkpoint (default: `Gemma3Config.preset("4B")`;
-    see `Gemma3Config.presets`); `"4B"` and `"12B"` take images as well."""
+    see `Gemma3Config.presets`); `"4B"` and `"12B"` take images as well.
+    `language_linear_quant_type` quantizes the language weights as load_weights() reads them."""
 
     _bos_piece = "<bos>"
     _eos_pieces = ("<eos>", "<end_of_turn>")
@@ -70,6 +72,7 @@ class Gemma3(_CausalLM):
         device: Device | None = None,
         max_runtime_context: int | None = 4096,
         kv_cache_dtype: Dtype = Dtype.F16,
+        language_linear_quant_type: QuantType = QuantType.NONE,
     ):
         self.config = config if config is not None else Gemma3Config.preset("4B")
         super().__init__(
@@ -80,6 +83,7 @@ class Gemma3(_CausalLM):
                 device=device,
                 max_runtime_context=max_runtime_context,
                 kv_cache_dtype=kv_cache_dtype,
+                language_linear_quant_type=language_linear_quant_type,
             )
         )
 

@@ -7,7 +7,7 @@ Llama 3 instruct template.
 
 from __future__ import annotations
 
-from .._pyvai import Llama3Model, Llama3Config, Device, Dtype
+from .._pyvai import Llama3Model, Llama3Config, Device, Dtype, QuantType
 from ._causal_lm import _CausalLM
 from .chat import ChatSession, ChatTemplate
 
@@ -29,7 +29,8 @@ LLAMA3_CHAT_TEMPLATE = ChatTemplate(
 class Llama3(_CausalLM):
     """Llama 3: bound C++ `Llama3Model` + `Tokenizer` with the completion API
     and chat(). `config` picks the checkpoint (default:
-    `Llama3Config.preset("3.2-1B")`; see `Llama3Config.presets`)."""
+    `Llama3Config.preset("3.2-1B")`; see `Llama3Config.presets`).
+    `language_linear_quant_type` quantizes the weights as load_weights() reads them."""
 
     _bos_piece = "<|begin_of_text|>"
     _eos_pieces = ("<|end_of_text|>", "<|eot_id|>", "<|eom_id|>")
@@ -43,6 +44,7 @@ class Llama3(_CausalLM):
         max_runtime_context: int | None = 4096,
         prefill_chunk: int = 0,
         kv_cache_dtype: Dtype = Dtype.F16,
+        language_linear_quant_type: QuantType = QuantType.NONE,
     ):
         self.config = config if config is not None else Llama3Config.preset("3.2-1B")
         super().__init__(
@@ -54,6 +56,7 @@ class Llama3(_CausalLM):
                 max_runtime_context=max_runtime_context,
                 prefill_chunk=prefill_chunk,
                 kv_cache_dtype=kv_cache_dtype,
+                language_linear_quant_type=language_linear_quant_type,
             )
         )
 

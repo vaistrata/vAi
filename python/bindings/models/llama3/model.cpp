@@ -51,7 +51,9 @@ void bindLlama3(nb::module_& m)
                    std::optional<uint32_t>
                        max_runtime_context,
                    uint32_t prefill_chunk,
-                   vai::Dtype kv_cache_dtype) {
+                   vai::Dtype kv_cache_dtype,
+                   vai::QuantType language_linear_quant_type) {
+                    requireFloatDtype(kv_cache_dtype, "Llama3Model: kv_cache_dtype");
                     checkLanguageConfig(config, "Llama3Model");
                     const uint32_t context = runtimeContext<llama3::RuntimeConfig>(max_runtime_context, "Llama3Model");
                     const vai::NeuralNetConfig cfg = netConfig(w_default_dtype, o_default_dtype, device);
@@ -62,6 +64,7 @@ void bindLlama3(nb::module_& m)
                             .kvCacheDtype = kv_cache_dtype,
                             .maxRuntimeContext = context,
                             .prefillChunk = prefill_chunk,
+                            .languageLinearQuantType = language_linear_quant_type,
                         });
                 },
                 nb::arg("config") = llama3::ModelConfig::_3_2_1B(),
@@ -71,10 +74,13 @@ void bindLlama3(nb::module_& m)
                 nb::arg("max_runtime_context") = nb::none(),
                 nb::arg("prefill_chunk") = 0u,
                 nb::arg("kv_cache_dtype") = vai::Dtype::Fp16,
+                nb::arg("language_linear_quant_type") = vai::QuantType::None,
                 "Build a Llama 3 model (default config: Llama3Config.preset('3.2-1B')). "
                 "`max_runtime_context` bounds the KV cache, clamped to the checkpoint's "
                 "max_trained_context (None: all of it, 128K, so set a real budget). A "
-                "prompt longer than `prefill_chunk` runs as several forwards (0: as one).");
+                "prompt longer than `prefill_chunk` runs as several forwards (0: as one). "
+                "`language_linear_quant_type` quantizes the weights as load_weights() reads them "
+                "(QuantType.NONE: they load as w_default_dtype).");
     bindWeightsAndTags<llama3::Net>(cls,
                                     "Llama3Model",
                                     llama3::meta::loadWeights,
@@ -102,6 +108,10 @@ void bindLlama3(nb::module_& m)
         "prefill_chunk",
         [](llama3::Net& self) { return self.runtimeCfg.prefillChunk; },
         "Prefill chunk length; 0 runs the whole prompt in one forward.");
+    cls.def_prop_ro(
+        "language_linear_quant_type",
+        [](llama3::Net& self) { return self.runtimeCfg.languageLinearQuantType; },
+        "The format load_weights() quantizes the weights to; QuantType.NONE for float weights.");
 
     // The graph is built in C++, out of sight of the Python input()/output().
     declareBoundaries(cls, {"inTokenIds"}, {"nextTokenId"});
