@@ -103,7 +103,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     {
         const std::string prefix = root + "layers." + std::to_string(i) + ".";
 
-        if (modelCfg.isAttentionBlock(i))
+        if (group::isGlobalBlock(modelCfg.attentionBlocks, i))
         {
             group::AttentionBlock& block = net.decoder.attnBlocks[ai++];
             loadRmsNorm(block.norm1, prefix + "operator_norm.weight");

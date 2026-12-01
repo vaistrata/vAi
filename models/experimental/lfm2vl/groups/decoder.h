@@ -15,6 +15,14 @@
 
 namespace model::experimental::lfm2vl::group {
 
+// Block i is a global (full-attention) block where bit i of the variant's block
+// mask (ModelConfig::attentionBlocks, layer_types) is set; every other block is a
+// short-convolution block.
+constexpr bool isGlobalBlock(uint64_t attentionBlocks, uint32_t block)
+{
+    return ((attentionBlocks >> block) & 1u) != 0;
+}
+
 
 // The decoder's attention blocks are a plain RMSNorm / SwiGLU block with per-head
 // Q / K norm and RoPE.
@@ -132,8 +140,6 @@ struct Decoder : public vai::NodeGroup
     vai::node::Gate gate;
     vai::node::RmsNorm finalNorm;
 
-    static bool isAttention(uint64_t attentionBlocks, uint32_t i) { return ((attentionBlocks >> i) & 1u) != 0; }
-
     Decoder(const Config& config)
     : finalNorm({ .eps = config.base.normEps })
     {
@@ -143,7 +149,7 @@ struct Decoder : public vai::NodeGroup
 
         uint32_t numAttn = 0;
         for (uint32_t i = 0; i < L; ++i)
-            numAttn += isAttention(config.attentionBlocks, i);
+            numAttn += isGlobalBlock(config.attentionBlocks, i);
         attnBlocks.reserve(numAttn);
         convBlocks.reserve(L - numAttn);
 
@@ -153,7 +159,7 @@ struct Decoder : public vai::NodeGroup
             const bool slice = config.sliceLastRow && i == L - 1;
 
             vai::NodeGroup* block;
-            if (isAttention(config.attentionBlocks, i))
+            if (isGlobalBlock(config.attentionBlocks, i))
                 block = &attnBlocks.emplace_back(AttentionBlock::Config{
                     .base = config.base,
                     .kvCacheSize = config.kvCacheSize,

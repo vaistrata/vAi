@@ -47,8 +47,6 @@ struct ModelConfig
     uint32_t convLen = 3;   // conv_L_cache
     ProcessorConfig processorCfg;
 
-    bool isAttentionBlock(uint32_t i) const { return group::Decoder::isAttention(attentionBlocks, i); }
-
     static ModelConfig get(std::string_view variant)
     {
         if (variant == "450M")
