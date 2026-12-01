@@ -1,8 +1,11 @@
 #include "python/bindings/module.h"
+#include "python/bindings/checks.h"
 #include "python/bindings/convert.h"
+#include "vai/engine/quantize.h"
 #include "vai/engine/tensor.h"
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -58,12 +61,16 @@ std::string npName(const nb::dlpack::dtype& dt)
 
 const char* vaiName(vai::Dtype dt)
 {
+    // clang-format off
     switch (dt)
     {
-        case vai::Dtype::Fp32: return "F32";
-        case vai::Dtype::Fp16: return "F16";
-        case vai::Dtype::None: return "None";
+        case vai::Dtype::Fp32:  return "F32";
+        case vai::Dtype::Fp16:  return "F16";
+        case vai::Dtype::None:  return "None";
+        case vai::Dtype::Qint8: return "Q8";
+        case vai::Dtype::Qint4: return "Q4";
     }
+    // clang-format on
     return "?";
 }
 
@@ -79,6 +86,15 @@ nb::dlpack::dtype npDtypeOf(vai::Dtype dt)
 
 
 // numpy -> host bytes
+
+// A quantized tensor is quants and scales in one buffer: the core asserts on
+// the operations that move or view its elements.
+void refuseQuantized(const vai::Tensor& t, const char* where, const char* why)
+{
+    if (vai::isQuantized(t.dtype()))
+        throw nb::value_error((std::string(where) + ": a " + vaiName(t.dtype()) + " tensor " + why).c_str());
+}
+
 
 // The core's setFloats / setData assert (abort) on each of these.
 void checkWritable(const vai::Tensor& dst, size_t count, const char* where)
@@ -116,27 +132,38 @@ void ingestFloats(vai::Tensor& dst, const NpAny& array, const char* where)
 
     checkWritable(dst, n, where);
 
-    if (is(dt, Code::Float, 32))
+    // Quantizing throws on a NaN or an infinity; a float dtype stores them.
+    try
     {
-        dst.setFloats(static_cast<const float*>(p));
+        if (is(dt, Code::Float, 32))
+        {
+            dst.setFloats(static_cast<const float*>(p));
+        }
+        else if (is(dt, Code::Float, 64))
+        {
+            std::vector<float> tmp(n);
+            const double* src = static_cast<const double*>(p);
+            for (size_t i = 0; i < n; ++i)
+                tmp[i] = static_cast<float>(src[i]);
+            dst.setFloats(tmp.data());
+        }
+        else if (dst.dtype() == vai::Dtype::Fp16)
+        {
+            dst.setData(static_cast<const uint16_t*>(p));   // fp16 -> F16: bit-exact
+        }
+        else
+        {
+            std::vector<float> tmp(n);
+            vai::convertDtype(p, vai::Dtype::Fp16, tmp.data(), vai::Dtype::Fp32, n);
+            dst.setFloats(tmp.data());
+        }
     }
-    else if (is(dt, Code::Float, 64))
+    catch (const std::runtime_error&)
     {
-        std::vector<float> tmp(n);
-        const double* src = static_cast<const double*>(p);
-        for (size_t i = 0; i < n; ++i)
-            tmp[i] = static_cast<float>(src[i]);
-        dst.setFloats(tmp.data());
-    }
-    else if (dst.dtype() == vai::Dtype::Fp16)
-    {
-        dst.setData(static_cast<const uint16_t*>(p));   // fp16 -> F16: bit-exact
-    }
-    else
-    {
-        std::vector<float> tmp(n);
-        vai::convertDtype(p, vai::Dtype::Fp16, tmp.data(), vai::Dtype::Fp32, n);
-        dst.setFloats(tmp.data());
+        if (!vai::isQuantized(dst.dtype()))
+            throw;
+        throw nb::value_error(
+            (std::string(where) + ": the array has a NaN or an infinity, which a quantized dtype cannot hold").c_str());
     }
 }
 
@@ -216,6 +243,7 @@ nb::ndarray<nb::numpy> toNumpy(vai::Tensor& t)
 {
     if (t.dtype() == vai::Dtype::None)
         throw nb::value_error("Tensor.to_numpy: empty tensor");
+    refuseQuantized(t, "Tensor.to_numpy", "holds quants and scales, not an array of values");
     return toNdarray(t, npDtypeOf(t.dtype()), "Tensor.to_numpy");
 }
 
@@ -239,9 +267,19 @@ void bindTensor(nb::module_& m)
 {
     // BF16 never surfaces: the parser widens it to fp32. Dtype::None is absent
     // because "unspecified" is `None` on every dtype parameter.
+    // Q8 and Q4 are a weight's dtypes: [N, K] quants with an fp16 scale per 32
+    // elements of a row. Every dtype argument that is not a weight's refuses them.
     nb::enum_<vai::Dtype>(m, "Dtype")
         .value("F32", vai::Dtype::Fp32)
-        .value("F16", vai::Dtype::Fp16);
+        .value("F16", vai::Dtype::Fp16)
+        .value("Q8", vai::Dtype::Qint8, "A quantized weight: int8 quants.")
+        .value("Q4", vai::Dtype::Qint4, "A quantized weight: 4-bit quants.");
+
+    nb::enum_<vai::QuantType>(
+        m, "QuantType", "The format a model quantizes its weights to as it loads them (language_linear_quant_type).")
+        .value("NONE", vai::QuantType::None)
+        .value("Q8", vai::QuantType::Qint8)
+        .value("Q4", vai::QuantType::Qint4);
 
     // dynamic_attr: a forward output holds its net in `_pyvai_net` (forward.h).
     nb::class_<vai::Tensor>(
@@ -252,11 +290,15 @@ void bindTensor(nb::module_& m)
         "from_numpy() / set() take float arrays and convert them to the tensor's "
         "dtype; to_numpy() gives them back in that dtype. uint32 indices (token "
         "ids, argmax and sampler output) ride as raw bits in an F32 tensor through "
-        "from_u32() / to_u32(). Every transfer is a copy.")
+        "from_u32() / to_u32(). Every transfer is a copy.\n\n"
+        "A Q8 or Q4 tensor is a quantized weight, [N, K] with K a multiple of 32: "
+        "from_numpy() / set() quantize into it, and it does not read back, reshape "
+        "or permute.")
         .def(nb::init<>())
         .def(
             "__init__",
             [](vai::Tensor* self, const std::vector<uint32_t>& shape, vai::Dtype dtype) {
+                requireQuantizedShape(dtype, shape, "Tensor");
                 new (self) vai::Tensor(shape, dtype);
             },
             nb::arg("shape"),
@@ -272,7 +314,9 @@ void bindTensor(nb::module_& m)
                               : is(array.dtype(), Code::Float, 16) ? vai::Dtype::Fp16
                                                                    : vai::Dtype::Fp32;
                 // clang-format on
-                vai::Tensor t(shapeFromNdarray(array), dt);
+                const std::vector<uint32_t> shape = shapeFromNdarray(array);
+                requireQuantizedShape(dt, shape, "Tensor.from_numpy");
+                vai::Tensor t(shape, dt);
                 ingestFloats(t, array, "Tensor.from_numpy");
                 return t;
             },
@@ -280,7 +324,8 @@ void bindTensor(nb::module_& m)
             nb::arg("dtype") = nb::none(),
             "A tensor holding `array`'s values: a float32 / float16 / float64 array, "
             "converted to `dtype` (default: F16 for float16, else F32). TypeError "
-            "for any other dtype; indices go through from_u32().")
+            "for any other dtype; indices go through from_u32(). Q8 / Q4 quantize a "
+            "[N, K] array, K a multiple of 32; ValueError for a NaN or an infinity.")
 
         .def_static(
             "from_u32",
@@ -355,6 +400,7 @@ void bindTensor(nb::module_& m)
                 // The core asserts on an empty tensor: it has no storage to share.
                 if (t.dtype() == vai::Dtype::None)
                     throw nb::value_error("Tensor.reshape: empty tensor (no data to view)");
+                refuseQuantized(t, "Tensor.reshape", "keeps its [N, K] shape");
                 size_t total = 1;
                 for (uint32_t d : shape)
                     total *= d;
@@ -375,6 +421,7 @@ void bindTensor(nb::module_& m)
         .def(
             "permute",
             [](const vai::Tensor& self, nb::args perms) -> vai::Tensor {
+                refuseQuantized(self, "Tensor.permute", "keeps its [N, K] layout");
                 if (!self.hasHostData())
                     throw nb::value_error(
                         "Tensor.permute: requires host data (call set() or use from_numpy)");

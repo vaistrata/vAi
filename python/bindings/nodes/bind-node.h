@@ -38,6 +38,7 @@
 // calls the core ones, bindModels() the model ones in
 // pyvai._pyvai.model_nodes.<modelName>. No list to edit elsewhere.
 
+#include "python/bindings/checks.h"
 #include "python/bindings/nodes/nodes.h"
 #include <functional>
 #include <optional>
@@ -127,6 +128,8 @@ public:
     // the other fields.
     void validate(const char* pythonClassName, const Config& config) const
     {
+        if constexpr (std::is_same_v<MemberType, vai::Dtype>)
+            requireFloatDtype(config.*configMember_, std::string(pythonClassName) + ": " + argumentName_);
         for (const auto& [predicate, errorMessage] : checks_)
             if (!predicate(config.*configMember_, config))
                 throw nb::value_error(

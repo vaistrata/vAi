@@ -26,6 +26,11 @@ TRANS = (1e-4, 1e-5)  # exp / tanh / erf in fp32
 # one (Linear's tile path, Convolution) read fp32 operands as fp16. A wrong
 # index or tail still misses by far more than this.
 FP16 = (1e-3, 5e-3)
+# A quantized weight. The float kernels read it like an fp16 one; the integer
+# kernels, which a device takes by its features, M and K, quantize the input to
+# int8 as well: an error of about 5e-3 of the output's spread, 2.4e-2 at most
+# over these tests' unit-spread outputs.
+QUANT = (1e-2, 4e-2)
 
 # The kernels' activations (vai/shaders/common/activation.h), by pyvai.ActType name.
 ACTIVATIONS = {
@@ -48,12 +53,34 @@ def uniform(shape, low, high):
     return lambda rng: rng.uniform(low, high, shape)
 
 
+def quantized(shape, dtype, scale=1.0):
+    """A [N, K] weight of spread `scale` that `dtype` (Dtype.Q8 / Q4) holds
+    exactly, so the reference multiplies the values the kernel does: quants times
+    an fp16 scale per block of 32, every block reaching the format's peak quant."""
+
+    def draw(rng):
+        n, k = shape
+        if dtype == pyvai.Dtype.Q8:
+            quants = rng.integers(-127, 128, (n, k // 32, 32))
+            quants[..., 0] = 127
+            spread = 73.0
+        else:
+            quants = rng.integers(-8, 8, (n, k // 32, 32))
+            quants[..., 0] = -8
+            spread = 4.6
+        scales = (scale / spread * rng.uniform(0.5, 1.5, (n, k // 32, 1))).astype(np.float16)
+        return (quants * scales.astype(np.float32)).reshape(n, k)
+
+    return draw
+
+
 def check_node(
     make,
     inputs,
     ref,
     *,
     params=None,
+    param_dtypes=None,
     tol=FP32,
     out="f32",
     alt_inputs=None,
@@ -67,6 +94,7 @@ def check_node(
                 The first slot's chain ends at out0.
     ref         ref(**inputs, **params) -> the expected out0, a torch tensor.
     params      {slot: shape or generator}, uploaded into the node's parameter slots.
+    param_dtypes  {slot: Dtype} for the parameters that are not F32.
     tol         (rtol, atol), one of the tiers above.
     out         how out0 reads back: "f32", or "f16" / "u32", which compare exactly.
     alt_inputs  {slot: shape or generator} for a rerun on the same net and params.
@@ -74,7 +102,7 @@ def check_node(
     """
     rng = np.random.default_rng(seed)
     params = {slot: _draw(gen, rng) for slot, gen in (params or {}).items()}
-    net = _net(make, list(inputs), params)
+    net = _net(make, list(inputs), params, param_dtypes or {})
     fed = {slot: _draw(gen, rng) for slot, gen in inputs.items()}
 
     got = _forward(net, fed, out)
@@ -105,7 +133,7 @@ def _tensor(array):
     return pyvai.Tensor.from_numpy(np.ascontiguousarray(array, dtype=np.float32))
 
 
-def _net(make, slots, params):
+def _net(make, slots, params, param_dtypes):
     class Net(pyvai.NeuralNet):
         def __init__(self):
             super().__init__(w_default_dtype=pyvai.Dtype.F32, o_default_dtype=pyvai.Dtype.F32)
@@ -116,7 +144,9 @@ def _net(make, slots, params):
 
     net = Net()
     for slot, array in params.items():
-        net.node[slot] = _tensor(array)
+        net.node[slot] = pyvai.Tensor.from_numpy(
+            array, dtype=param_dtypes.get(slot, pyvai.Dtype.F32)
+        )
     return net
 
 
