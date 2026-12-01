@@ -17,7 +17,6 @@
 #include "vai/nodes/topk-sampling.h"
 #include <algorithm>
 #include <cstdlib>
-#include <initializer_list>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -44,100 +43,24 @@ struct ModelConfig
     // The decoder interleaves two block kinds (layer_types): attention where a
     // bit of attentionBlocks is set, LFM2's gated short convolution elsewhere.
     uint64_t attentionBlocks;
-    uint32_t convLen = 3;   // conv_L_cache
     ProcessorConfig processorCfg;
 
-    static ModelConfig get(std::string_view variant)
+    static constexpr uint32_t convLen = 3;   // conv_L_cache, the same at every size
+
+    static constexpr ModelConfig get(std::string_view variant)
     {
-        if (variant == "450M")
-            return {
-                .variant = "450M",
-                .vision = { .tower = siglip2Base16() },
-                .trf = lfm2(16, 1024, 4608),
-                .vocabSize = 65536,
-                .maxTrainedContext = 128000,
-                .imageTokenId = 396,
-                .attentionBlocks = blockBits({ 2, 5, 8, 10, 12, 14 }),
-            };
-        if (variant == "1.6B")
-            return {
-                .variant = "1.6B",
-                .vision = { .tower = siglip2So400m16() },
-                .trf = lfm2(16, 2048, 8192),
-                .vocabSize = 65536,
-                .maxTrainedContext = 128000,
-                .imageTokenId = 396,
-                .attentionBlocks = blockBits({ 2, 5, 8, 10, 12, 14 }),
-            };
-        if (variant == "3B")
-            return {
-                .variant = "3B",
-                .vision = { .tower = siglip2So400m16() },
-                .trf = lfm2(30, 2048, 10752),
-                .vocabSize = 128000,
-                .maxTrainedContext = 32768,
-                .imageTokenId = 124907,
-                .attentionBlocks = blockBits({ 2, 5, 9, 13, 17, 21, 24, 27 }),
-                .processorCfg = { .resample = Resample::Bicubic },
-            };
+        // clang-format off
+        constexpr ModelConfig variants[] = {
+            //  variant  vision          text lfm2(blocks  D  Dff)  vocab  maxContext  <image>  attention blocks                   processor
+            { "450M", siglip2Base16(),   lfm2(16, 1024, 4608),  65536,  128000, 396,    blockBits({ 2, 5, 8, 10, 12, 14 }),         {} },
+            { "1.6B", siglip2So400m16(), lfm2(16, 2048, 8192),  65536,  128000, 396,    blockBits({ 2, 5, 8, 10, 12, 14 }),         {} },
+            { "3B",   siglip2So400m16(), lfm2(30, 2048, 10752), 128000, 32768,  124907, blockBits({ 2, 5, 9, 13, 17, 21, 24, 27 }), { .resample = Resample::Bicubic } },
+        };
+        // clang-format on
+        for (const ModelConfig& v : variants)
+            if (variant == v.variant)
+                return v;
         throw std::invalid_argument("unknown LFM2.5-VL variant");
-    }
-
-private:
-    static constexpr uint64_t blockBits(std::initializer_list<uint32_t> blocks)
-    {
-        uint64_t bits = 0;
-        for (uint32_t i : blocks)
-            bits |= uint64_t(1) << i;
-        return bits;
-    }
-
-    // SigLIP2 base over 16-pixel patches: pre-LayerNorm, bidirectional MHA with
-    // bias, gelu(tanh) MLP.
-    static constexpr VisionTransformerConfig siglip2Base16()
-    {
-        return {
-            vai::TransformerConfig{
-                .nBlocks = 12,
-                .embedDim = 768,
-                .headDim = 64,
-                .numQHeads = 12,
-                .numKVHeads = 12,
-                .ffnHiddenDim = 3072,
-                .ffnActType = vai::ActType::GeluTanh,
-                .normEps = 1e-6f,
-            },
-            0,   // imageSize
-            3,   // imageChannels
-            16   // patchSize
-        };
-    }
-
-    // SigLIP's So400m encoder over 16-pixel patches.
-    static constexpr VisionTransformerConfig siglip2So400m16()
-    {
-        VisionTransformerConfig cfg = common::so400m14();
-        cfg.patchSize = 16;
-        return cfg;
-    }
-
-    // ffnHiddenDim is the width the checkpoint stores. HF derives it from
-    // intermediate_size: with block_auto_adjust_ff_dim, 2/3 of it rounded up to
-    // block_multiple_of (6656 -> 4608, 12288 -> 8192); without, as given (10752).
-    static constexpr vai::TransformerConfig lfm2(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim)
-    {
-        return {
-            .nBlocks = nBlocks,
-            .embedDim = embedDim,
-            .headDim = 64,
-            .numQHeads = embedDim / 64,
-            .numKVHeads = 8,
-            .ffnHiddenDim = ffnHiddenDim,
-            .ffnActType = vai::ActType::Silu,
-            .normEps = 1e-5f,
-            .withQkNorm = true,
-            .ropeCfg = vai::RopeConfig{ .base = 1000000.0f },
-        };
     }
 };
 

@@ -9,10 +9,44 @@
 #include "vai/nodes/linear.h"
 #include "vai/nodes/rms-norm.h"
 #include "vai/nodes/slice.h"
+#include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <stdexcept>
 #include <vector>
 
+namespace model::experimental::lfm2vl {
+
+// LFM2's attention block, whose width, FFN and norm the conv block shares.
+// ffnHiddenDim is the width the checkpoint stores. HF derives it from
+// intermediate_size: with block_auto_adjust_ff_dim, 2/3 of it rounded up to
+// block_multiple_of (6656 -> 4608, 12288 -> 8192); without, as given (10752).
+constexpr vai::TransformerConfig lfm2(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim)
+{
+    return {
+        .nBlocks = nBlocks,
+        .embedDim = embedDim,
+        .headDim = 64,
+        .numQHeads = embedDim / 64,
+        .numKVHeads = 8,
+        .ffnHiddenDim = ffnHiddenDim,
+        .ffnActType = vai::ActType::Silu,
+        .normEps = 1e-5f,
+        .withQkNorm = true,
+        .ropeCfg = vai::RopeConfig{ .base = 1000000.0f },
+    };
+}
+
+// The attention blocks' indices (layer_types) as the bit mask isGlobalBlock reads.
+constexpr uint64_t blockBits(std::initializer_list<uint32_t> blocks)
+{
+    uint64_t bits = 0;
+    for (uint32_t i : blocks)
+        bits |= uint64_t(1) << i;
+    return bits;
+}
+
+}   // namespace model::experimental::lfm2vl
 namespace model::experimental::lfm2vl::group {
 
 // Block i is a global (full-attention) block where bit i of the variant's block

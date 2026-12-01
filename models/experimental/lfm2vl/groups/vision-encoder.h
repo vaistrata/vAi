@@ -19,6 +19,37 @@ struct VisionConfig
     uint32_t projHiddenDim = 2048;   // projector_hidden_size
 };
 
+// SigLIP2 base over 16-pixel patches: pre-LayerNorm, bidirectional MHA with
+// bias, gelu(tanh) MLP.
+constexpr VisionConfig siglip2Base16()
+{
+    return {
+        .tower = {
+            vai::TransformerConfig{
+                .nBlocks = 12,
+                .embedDim = 768,
+                .headDim = 64,
+                .numQHeads = 12,
+                .numKVHeads = 12,
+                .ffnHiddenDim = 3072,
+                .ffnActType = vai::ActType::GeluTanh,
+                .normEps = 1e-6f,
+            },
+            0,    // imageSize
+            3,    // imageChannels
+            16,   // patchSize
+        },
+    };
+}
+
+// SigLIP's So400m encoder over 16-pixel patches.
+constexpr VisionConfig siglip2So400m16()
+{
+    VisionConfig cfg{ .tower = common::so400m14() };
+    cfg.tower.patchSize = 16;
+    return cfg;
+}
+
 }   // namespace model::experimental::lfm2vl
 namespace model::experimental::lfm2vl::group {
 
