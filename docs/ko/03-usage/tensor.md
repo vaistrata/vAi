@@ -23,7 +23,7 @@ vai::Tensor batched = tokenIds.reshape({1, 4});
 | 속성 | 의미 |
 |---|---|
 | 형상 | 축의 개수와 각 축의 크기. `numElements()`는 전체 원소 수, `numBytes()`는 바이트 크기를 돌려줍니다. |
-| dtype | `Dtype::Fp32` 또는 `Dtype::Fp16`. 생성할 때 정하며 바꿀 수 없습니다. 다른 dtype이 필요하면 새 텐서를 만듭니다. |
+| dtype | `Dtype::Fp32` 또는 `Dtype::Fp16`. [양자화 가중치](#23-양자화-dtype)에는 `Dtype::Qint8`과 `Dtype::Qint4`를 씁니다. 생성할 때 정하며 바꿀 수 없습니다. 다른 dtype이 필요하면 새 텐서를 만듭니다. |
 | 오프셋 | 저장소에서 읽기 시작할 위치. 바이트가 아닌 원소 단위입니다. |
 
 Llama의 [가중치 로더](../../../models/production/llama3/meta-weights.h)는 출력 `Linear`와 토큰 임베딩의 가중치를 공유합니다. 다음 대입은 가중치 데이터를 새로 복사하지 않습니다.
@@ -84,6 +84,33 @@ const vai::Dtype wDt = net.config().wDefaultDtype;
 net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], wDt);
 ```
 
+목표 dtype을 `Dtype::Qint8` 또는 `Dtype::Qint4`로 지정하면 읽으면서 양자화합니다. 항목은 `[N, K]`이고 `K`가 32의 배수여야 합니다. 양자화 텐서의 구조와 제약은 [2.3 양자화 dtype](#23-양자화-dtype)에 있습니다.
+
+```cpp
+vai::Tensor quantized(ckpt["model.layers.0.mlp.down_proj.weight"], vai::Dtype::Qint8);
+```
+
+### 2.3 양자화 dtype
+
+`Dtype::Qint8`과 `Dtype::Qint4`는 가중치를 양자화해 저장합니다. 양자화 텐서의 형상은 `[N, K]`이고 `K`는 32(`quantizeBlock`)의 배수여야 합니다. 한 버퍼에 모든 원소의 quant를 먼저 두고, 그 뒤에 행 방향으로 원소 32개 블록마다 FP16 scale을 하나씩 둡니다. 원소의 값은 quant에 그 블록의 scale을 곱한 값입니다.
+
+| dtype | quant | 원소 32개 블록의 바이트 |
+|---|---|---|
+| `Dtype::Qint8` | 부호 있는 8비트 정수 | 34 |
+| `Dtype::Qint4` | 4비트 정수 | 18 |
+
+양자화 dtype에는 고정된 원소 크기가 없습니다. `bytesPerElement()`는 0을 돌려주고, `numBytes()`는 scale을 포함한 크기를 `tensorBytes()`로 계산합니다.
+
+양자화 텐서는 실수 데이터에서 만들고, 만든 뒤에는 그대로 씁니다.
+
+- **체크포인트에서 읽기**: `Tensor(SafetensorRef, Dtype)`와, 체크포인트 항목(`SafetensorRef`)을 받는 `concat()`, `slice()`는 파일의 실수 텐서를 읽으면서 양자화합니다. 구간별로 읽으므로 실수 데이터 전체를 메모리에 두지 않습니다.
+- **값 넣기**: `setFloats()`는 메모리에 있는 FP32 값을 양자화합니다.
+- **유한하지 않은 값**: NaN과 무한대는 양자화할 수 없습니다. 이런 값을 읽거나 넣으면 `std::runtime_error`를 던집니다.
+
+**양자화 텐서는 원소를 옮기거나 다르게 읽는 연산을 받지 않습니다.** `reshape()`, `view()`, `permute()`, `split()`, 멤버 `concat()`, `setData<T>()`는 양자화 텐서를 받지 않으며, 양자화 텐서를 다시 실수 dtype(`Fp32`, `Fp16`)으로 바꾸지 않습니다.
+
+양자화 dtype은 가중치를 위한 것입니다. [`Linear`](../06-nodes.md#linear)와 [`TokenEmbedding`](../06-nodes.md#tokenembedding)은 `weight` 슬롯의 양자화 텐서를 읽습니다. 모델의 `wDefaultDtype`과 `oDefaultDtype`은 실수 dtype이어야 합니다.
+
 <a id="3-값-넣기"></a>
 
 ## 3. 값 넣기와 GPU 업로드
@@ -131,6 +158,8 @@ tokenIds.setData(ids.data());
 | `permute()` | 축 순서에 맞춰 데이터 재배열 | 새로 복사. CPU 데이터 필요 |
 | `split()` | 첫 번째 축을 기준으로 나눔 | 조각마다 새로 복사. CPU 데이터 필요 |
 | `concat()` | 첫 번째 축을 기준으로 결합 | 새로 복사. CPU 데이터 필요 |
+
+이 연산들은 실수 dtype의 텐서에 씁니다. [양자화 텐서](#23-양자화-dtype)는 이 연산들을 받지 않습니다.
 
 `view()`는 원본과 원소 수가 달라도 됩니다.
 

@@ -35,13 +35,23 @@ Llama 3는 기본값을 그대로 쓰고, 로더가 각 `RmsNorm`의 scale만 fp
 
 ### RuntimeConfig
 
-KV 캐시의 dtype과 크기, 프롬프트를 나눠 넣는 단위를 정합니다. `maxRuntimeContext`를 생략하면 `maxTrainedContext` 값을 그대로 쓰고, 값을 지정하면 그만큼만 할당해 메모리를 아낍니다. 학습 컨텍스트 131,072를 그대로 잡으면 메모리를 감당할 수 없어 데모와 벤치에서는 4,096으로 낮춰 잡습니다 (llama.cpp 벤치의 `n_ctx`와 같은 값).
+KV 캐시의 dtype과 크기, 프롬프트를 나눠 넣는 단위, 가중치를 로드하면서 양자화할지를 정합니다. `maxRuntimeContext`를 생략하면 `maxTrainedContext` 값을 그대로 쓰고, 값을 지정하면 그만큼만 할당해 메모리를 아낍니다. 학습 컨텍스트 131,072를 그대로 잡으면 메모리를 감당할 수 없어 데모와 벤치에서는 4,096으로 낮춰 잡습니다 (llama.cpp 벤치의 `n_ctx`와 같은 값).
 
 | 필드 | 기본값 |
 |---|---|
 | `kvCacheDtype` | `Dtype::Fp16` |
 | `maxRuntimeContext` | `uint32_t(-1)`: `maxTrainedContext`까지 |
 | `prefillChunk` | `0`: 프롬프트 전체를 한 번에 처리 |
+| `languageLinearQuantType` | `QuantType::None`: 가중치를 `wDefaultDtype`으로 로드 |
+
+`languageLinearQuantType`을 `QuantType::Qint8` 또는 `QuantType::Qint4`로 지정하면 로더가 체크포인트를 읽으면서 Linear 가중치를 양자화합니다 ([양자화 dtype](../03-usage/tensor.md#23-양자화-dtype) 참조). 체크포인트는 같은 float 파일을 그대로 쓰므로 따로 양자화한 파일이 필요하지 않습니다. `lmHead`가 공유하는 `embedding`의 가중치는 두 값 모두에서 Qint8로 로드하고, 각 `RmsNorm`의 scale은 Fp32로 유지합니다.
+
+```cpp
+llama3::Net net({ .device = device }, modelCfg, {
+    .maxRuntimeContext    = 4096,
+    .languageLinearQuantType = QuantType::Qint4,
+});
+```
 
 ## vAi 그래프
 
