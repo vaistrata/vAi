@@ -39,7 +39,8 @@ void setProfileTags(lfm2vl::Net& net)
     const uint32_t Dvff = vit.ffnHiddenDim;
     const uint32_t f2 = vision.downsample * vision.downsample;
 
-    for (auto& b : net.encoder.blocks)
+    auto& ve = net.visionEncoder;
+    for (auto& b : ve.encoder.blocks)
     {
         b.norm1.setProfileTag("Vision.LayerNorm");
         b.mhAttn.projQ.setProfileTag(lin("Vision", Dv, Dv));
@@ -51,11 +52,11 @@ void setProfileTags(lfm2vl::Net& net)
         b.ffn.fc1.setProfileTag(lin("Vision", Dv, Dvff));
         b.ffn.fc2.setProfileTag(lin("Vision", Dvff, Dv));
     }
-    net.patchEmbed.setProfileTag(lin("Vision", vit.imageChannels * vit.patchSize * vit.patchSize, Dv));
-    net.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
-    net.projector.unshuffle.setProfileTag("Vision.PixelUnshuffle");
-    net.projector.linear1.setProfileTag(lin("Vision", f2 * Dv, vision.projHiddenDim));
-    net.projector.linear2.setProfileTag(lin("Vision", vision.projHiddenDim, net.modelCfg.trf.embedDim));
+    ve.patchEmbed.setProfileTag(lin("Vision", vit.imageChannels * vit.patchSize * vit.patchSize, Dv));
+    ve.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
+    ve.connector.unshuffle.setProfileTag("Vision.PixelUnshuffle");
+    ve.connector.linear1.setProfileTag(lin("Vision", f2 * Dv, vision.projHiddenDim));
+    ve.connector.linear2.setProfileTag(lin("Vision", vision.projHiddenDim, net.modelCfg.trf.embedDim));
 
     // Text tower — LFM2, conv and attention blocks.
     const auto& trf = net.modelCfg.trf;

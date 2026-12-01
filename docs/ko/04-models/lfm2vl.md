@@ -61,9 +61,9 @@ vAi에서 모델은 노드를 `-`로 연결한 DAG입니다. 자세한 내용은
 ### 모델 구조
 
 ```cpp
-input("inPatches")  - patchEmbed - encoder - projector - "in0"/catTokens;   // [N, 768] -> [N / 4, D]
-input("inPosition") - "residual"/patchEmbed;                                // 그리드의 위치 임베딩 행
-input("inTokenIds")                        - embedding - "in1"/catTokens;   // [T_text] -> [T_text, D]
+input("inPatches")  -            visionEncoder - "in0"/catTokens;   // [N, 768] -> [N / 4, D]
+input("inPosition") - "position"/visionEncoder;                    // 그리드의 위치 임베딩 행
+input("inTokenIds") -                embedding - "in1"/catTokens;   // [T_text] -> [T_text, D]
 catTokens - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
@@ -74,7 +74,16 @@ catTokens - decoder - lmHead - topkSampling - output("nextTokenId");
 
 ### NodeGroup
 
-#### Projector
+#### VisionEncoder
+
+SigLIP2 타워와 커넥터를 묶은 그룹으로, [`groups/vision-encoder.h`](../../../models/experimental/lfm2vl/groups/vision-encoder.h)에 있습니다.
+`patchEmbed`는 `processing.h`가 잘라 둔 패치 행에 적용하는 `Linear`이며, 위치 임베딩 행을 residual(`position` 슬롯)로 받습니다.
+
+```cpp
+patchEmbed - encoder - connector;   // [N, 768] -> [N, Dv] -> [N, Dv] -> [N / 4, D]
+```
+
+#### Connector
 
 ```cpp
 unshuffle - linear1 - linear2;   // [gh * gw, C] -> [(gh / 2) * (gw / 2), 4C] -> exact GELU -> [.., D]

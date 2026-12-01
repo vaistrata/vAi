@@ -53,14 +53,15 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         loadLin(ffn.out, prefix + "feed_forward.w2");
     };
 
-    // Vision tower (SigLIP2)
+    // Vision encoder: the tower (SigLIP2) and the connector
     {
         const VisionConfig& cfg = net.modelCfg.vision;
         const uint32_t embedDim = cfg.tower.embedDim;
         const std::string root = "model.vision_tower.vision_model.";
+        group::VisionEncoder& vision = net.visionEncoder;
 
         // [D, P*P*C], its columns in the (ph, pw, c) order the patch rows carry.
-        loadBiasedLin(net.patchEmbed, root + "embeddings.patch_embedding");
+        loadBiasedLin(vision.patchEmbed, root + "embeddings.patch_embedding");
 
         // Kept on the host, where the net resizes it to each grid.
         vai::Tensor pos(ckpt[root + "embeddings.position_embedding.weight"], vai::Dtype::Fp32);   // [side^2, D]
@@ -70,7 +71,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         for (uint32_t i = 0; i < cfg.tower.nBlocks; ++i)
         {
             const std::string prefix = root + "encoder.layers." + std::to_string(i) + ".";
-            auto& block = net.encoder.blocks[i];
+            auto& block = vision.encoder.blocks[i];
 
             loadLayerNorm(block.norm1, prefix + "layer_norm1");
             loadLayerNorm(block.norm2, prefix + "layer_norm2");
@@ -84,12 +85,11 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadBiasedLin(block.ffn.fc2, prefix + "mlp.fc2");
         }
 
-        loadLayerNorm(net.encoder.finalNorm, root + "post_layernorm");
-    }
+        loadLayerNorm(vision.encoder.finalNorm, root + "post_layernorm");
 
-    // Multimodal projector
-    loadBiasedLin(net.projector.linear1, "model.multi_modal_projector.linear_1");
-    loadBiasedLin(net.projector.linear2, "model.multi_modal_projector.linear_2");
+        loadBiasedLin(vision.connector.linear1, "model.multi_modal_projector.linear_1");
+        loadBiasedLin(vision.connector.linear2, "model.multi_modal_projector.linear_2");
+    }
 
     // Text backbone (LFM2)
     const ModelConfig& modelCfg = net.modelCfg;

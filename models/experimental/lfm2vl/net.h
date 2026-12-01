@@ -7,7 +7,7 @@
 #define EXPERIMENTAL_LFM2VL_NET_H
 
 #include "groups/decoder.h"
-#include "groups/projector.h"
+#include "groups/vision-encoder.h"
 #include "processing.h"
 #include "models/common.h"
 #include "vai/groups/transformer.h"
@@ -32,18 +32,6 @@ namespace model::experimental::lfm2vl {
 /////////////////////////////////////////////////////////////////////////////////////////
 // ModelConfig - LFM2.5-VL (450M / 1.6B / 3B): SigLIP2 NaFlex and the LFM2 hybrid decoder
 /////////////////////////////////////////////////////////////////////////////////////////
-// The SigLIP2 tower, and the projector that hands its patches to the decoder.
-// NaFlex takes any grid of 16-pixel patches, one image per pass, so the weights
-// pin no resolution (imageSize 0); the position table is resized to each grid.
-struct VisionConfig
-{
-    VisionTransformerConfig tower;
-    uint32_t posTableSide = 16;      // the position table is posTableSide^2 rows
-    uint32_t downsample = 2;         // pixel-unshuffle: one image token per f x f patches
-    uint32_t projHiddenDim = 2048;   // projector_hidden_size
-};
-
-
 struct ModelConfig
 {
     const char* variant;   // checkpoint folder under data/ckpts/lfm2vl/liquid/
@@ -164,18 +152,13 @@ struct RuntimeConfig
 };
 
 
-using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic>;
-
-
 struct Net : public vai::NeuralNet
 {
     ModelConfig modelCfg;
     RuntimeConfig runtimeCfg;
     uint32_t maxRuntimeContext;
 
-    vai::node::Linear patchEmbed;   // [N, P*P*3] -> [N, Dv], + bias + the grid's position rows
-    VisionTransformer encoder;
-    group::Projector projector;
+    group::VisionEncoder visionEncoder;   // a view's patch rows -> its image tokens
 
     vai::node::TokenEmbedding embedding;
     vai::node::Concat catTokens;   // [image tokens ; prompt tokens], the image optional
@@ -194,18 +177,9 @@ struct Net : public vai::NeuralNet
     , modelCfg(modelCfg)
     , runtimeCfg(runtimeCfg)
     , maxRuntimeContext(std::min(runtimeCfg.maxRuntimeContext, modelCfg.maxTrainedContext))
-    , patchEmbed({
-          .inDim =
-              modelCfg.vision.tower.imageChannels * modelCfg.vision.tower.patchSize * modelCfg.vision.tower.patchSize,
-          .outDim = modelCfg.vision.tower.embedDim,
-          .acceptResidual = true,
-      })
-    , encoder({ .base = modelCfg.vision.tower })
-    , projector({
-          .visionDim = modelCfg.vision.tower.embedDim,
-          .hiddenDim = modelCfg.vision.projHiddenDim,
-          .lmDim = modelCfg.trf.embedDim,
-          .factor = modelCfg.vision.downsample,
+    , visionEncoder({
+          .base = modelCfg.vision,
+          .outDim = modelCfg.trf.embedDim,
           .gridSide = modelCfg.processorCfg.tileSize / modelCfg.vision.tower.patchSize,
       })
     , embedding({ .vocabSize = modelCfg.vocabSize, .embedDim = modelCfg.trf.embedDim })
@@ -223,9 +197,9 @@ struct Net : public vai::NeuralNet
         this->runtimeCfg.maxRuntimeContext = maxRuntimeContext;
 
         // clang-format off
-        input("inPatches")  - patchEmbed - encoder - projector - "in0"/catTokens;
-        input("inPosition") - "residual"/patchEmbed;
-        input("inTokenIds")                        - embedding - "in1"/catTokens;
+        input("inPatches")  -            visionEncoder - "in0"/catTokens;
+        input("inPosition") - "position"/visionEncoder;
+        input("inTokenIds") -                embedding - "in1"/catTokens;
         catTokens - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
 
@@ -360,7 +334,7 @@ private:
         if (grid_ != std::make_pair(gridH, gridW))
         {
             grid_ = { gridH, gridW };
-            projector.setGrid(gridH, gridW);
+            visionEncoder.setGrid(gridH, gridW);
             invalidateCommandBuffer();
         }
 

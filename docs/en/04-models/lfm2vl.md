@@ -61,9 +61,9 @@ In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [U
 ### Model architecture
 
 ```cpp
-input("inPatches")  - patchEmbed - encoder - projector - "in0"/catTokens;   // [N, 768] -> [N / 4, D]
-input("inPosition") - "residual"/patchEmbed;                                // the grid's position rows
-input("inTokenIds")                        - embedding - "in1"/catTokens;   // [T_text] -> [T_text, D]
+input("inPatches")  -            visionEncoder - "in0"/catTokens;   // [N, 768] -> [N / 4, D]
+input("inPosition") - "position"/visionEncoder;                    // the grid's position rows
+input("inTokenIds") -                embedding - "in1"/catTokens;   // [T_text] -> [T_text, D]
 catTokens - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
@@ -74,7 +74,16 @@ so a view attends only to its own patches, as HF's padding mask has it. `inPosit
 
 ### NodeGroup
 
-#### Projector
+#### VisionEncoder
+
+The SigLIP2 tower and its connector, in [`groups/vision-encoder.h`](../../../models/experimental/lfm2vl/groups/vision-encoder.h).
+`patchEmbed` is a `Linear` over the patch rows `processing.h` cuts, and takes the position rows as its residual (the `position` slot).
+
+```cpp
+patchEmbed - encoder - connector;   // [N, 768] -> [N, Dv] -> [N, Dv] -> [N / 4, D]
+```
+
+#### Connector
 
 ```cpp
 unshuffle - linear1 - linear2;   // [gh * gw, C] -> [(gh / 2) * (gw / 2), 4C] -> exact GELU -> [.., D]
