@@ -22,12 +22,12 @@ static void bindTokenEmbedding(nb::module_& m)
         .def(
             "set_kv_cache_counter",
             [](vai::node::TokenEmbedding& self, vai::node::CacheManager& cache) {
-                self.setKvCacheCounter(cache.baseCounter());
+                self.setKvCacheCounter(cache.startPos());
             },
             nb::arg("cache"),
-            // The cache owns the count's buffer — pin it to the node.
+            // The cache owns the start position's buffer — pin it to the node.
             nb::keep_alive<1, 2>(),
-            "The count `cache` writes at offsets the `posWeight` rows. Required "
+            "The start position `cache` writes at offsets the `posWeight` rows. Required "
             "before the first forward when pos_table_size > 0.");
 }
 PYVAI_NODE_BINDING(bindTokenEmbedding);

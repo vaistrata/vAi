@@ -2,7 +2,9 @@
 #include "vai/nodes/attention.h"
 #include "vai/nodes/cache-manager.h"
 #include "vai/groups/transformer.h"   // createCausalMask, writeCausalMask
+#include <nanobind/stl/optional.h>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -45,7 +47,9 @@ static void bindAttention(nb::module_& m)
                uint32_t head_dim,
                uint32_t num_kv_heads,
                bool ring_keys,
-               bool causal) {
+               bool causal,
+               std::optional<vai::RopeConfig>
+                   rope) {
                 requireCurrentNet("AttentionNode");
                 // The core's own check divides by the head count.
                 if (num_q_heads == 0 || head_dim == 0)
@@ -53,12 +57,19 @@ static void bindAttention(nb::module_& m)
                 if (num_kv_heads > 0 &&
                     (num_kv_heads > num_q_heads || num_q_heads % num_kv_heads != 0))
                     throw nb::value_error("AttentionNode: num_kv_heads must divide num_q_heads");
+                if (rope)
+                {
+                    if (head_dim % 2 != 0)
+                        throw nb::value_error("AttentionNode: head_dim must be even with rope");
+                    checkRopeConfig(*rope, "AttentionNode", "rope");
+                }
                 new (self) PyAttention(
                     vai::node::Attention::Config{
                         .headDim = head_dim,
                         .numQHeads = num_q_heads,
                         .numKVHeads = num_kv_heads,
                         .ringKeys = ring_keys,
+                        .ropeCfg = rope,
                     },
                     causal ? 1u : 0u);
             },
@@ -67,13 +78,16 @@ static void bindAttention(nb::module_& m)
             nb::arg("num_kv_heads") = 0u,
             nb::arg("ring_keys") = false,
             nb::arg("causal") = true,
+            nb::arg("rope") = nb::none(),
             "Attention over Q [..., Hq, Tq, head_dim] and K / V [..., Hkv, Tk, "
             "head_dim], leading axes a batch, each at whatever dtype arrives; out0 is "
             "token-major [..., Tq, Hq, head_dim]. Every row of K / V is a key, or with "
             "set_key_count() the first count rows (K / V a whole cache, one sequence). "
             "Queries align with the keys at their ends. causal=False lets a query see "
             "the newer tokens of its own forward. ring_keys: the rows keep the last "
-            "positions, p at row p % rows (a sliding window's cache); needs a key count.")
+            "positions, p at row p % rows (a sliding window's cache); needs a key count. "
+            "rope turns Q at the positions its keys sit at (query t at keys - Tq + t), "
+            "unless None.")
         .def(
             "update_causality",
             [](PyAttention& self, uint32_t bits, const std::vector<uint32_t>& block_end) {
@@ -107,12 +121,22 @@ static void bindAttention(nb::module_& m)
             "re-recording; it waits for a forward still in flight.")
         .def(
             "set_key_count",
-            [](PyAttention& self, vai::node::CacheManager& cache) { self.setKeyCount(cache.counter()); },
+            [](PyAttention& self, vai::node::CacheManager& cache) { self.setKeyCount(cache.endPos()); },
             nb::arg("cache"),
-            // The cache owns the count's buffer — pin it to the node.
+            // The cache owns the end_pos buffer — pin it to the node.
             nb::keep_alive<1, 2>(),
-            "Read the count `cache` advances: K / V are its Kc / Vc, the keys its first "
-            "count rows. Required with ring_keys.");
+            "Read the end_pos `cache` writes: K / V are its outK / outV, the keys its first "
+            "count rows. Required with ring_keys.")
+        .def(
+            "set_grid_width",
+            [](PyAttention& self, uint32_t width) {
+                if (width == 0)
+                    throw nb::value_error("AttentionNode: width must be positive");
+                self.setGridWidth(width);
+            },
+            nb::arg("width"),
+            "Set GRID2D's tokens per grid row. Required before its first forward; a new "
+            "width re-records.");
 }
 PYVAI_NODE_BINDING(bindAttention);
 

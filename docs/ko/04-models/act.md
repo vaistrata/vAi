@@ -140,12 +140,12 @@ input - "residual"/mhAttn;  norm1 - "residual"/ffn;
 `EncoderBlock`의 `mhAttn`은 `MultiHeadAttention<Fused>`입니다. Q, K, V를 가중치가 `[3D, D]`인 투영 하나로 계산한 뒤 헤드 축에서 세 조각으로 잘라냅니다.
 
 ```cpp
-projQKV - splitHeads - perQKV - sliceQ - normQ - ropeQ - "Q"/attn;
-perQKV - sliceK - normK - ropeK - "K"/attn;
-perQKV - sliceV                 - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/attn;
+                       perQKV - sliceK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+                       perQKV - sliceV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-ACT는 QK 정규화와 RoPE를 쓰지 않으므로 `normQ`, `normK`, `ropeQ`, `ropeK`는 생기지 않습니다.
+ACT는 QK 정규화, RoPE, KV 캐시를 쓰지 않으므로 `normQ`, `normK`, `cacheMgr`는 생기지 않습니다.
 
 DETR는 Q와 K에만 위치를 더해 `x + pos`를 읽고, V는 `x`를 읽습니다. `(x + pos)Wᵀ + b = xWᵀ + (b + pos·Wᵀ)`이므로, 로더가 `projQKV`의 bias를 `[T, 3D]`의 토큰별 행으로 만들어 Q와 K 부분에 `pos·Wᵀ`를 미리 더해 둡니다. 그래서 투영 하나가 `x`만 읽고 세 값을 모두 만듭니다. KV 캐시와 마스크가 없어 모든 토큰이 서로를 봅니다.
 

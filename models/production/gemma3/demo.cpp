@@ -91,7 +91,6 @@ void setProfileTags(gemma3::Net& net)
         b.mhAttn.projV.setProfileTag(textLin(D, Dkv));
         b.mhAttn.normQ->setProfileTag(textTag("RmsNorm.QK"));
         b.mhAttn.normK->setProfileTag(textTag("RmsNorm.QK"));
-        b.mhAttn.ropeQ->setProfileTag(textTag("Rope"));
         if (b.mhAttn.cacheMgr)
             b.mhAttn.cacheMgr->setProfileTag(textTag("CacheManager"));
 

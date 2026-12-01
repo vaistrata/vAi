@@ -45,10 +45,8 @@ void setProfileTags(gr00t::Net& net)
     {
         b.norm1.setProfileTag("Vision.LayerNorm");
         b.mhAttn.projQKV.setProfileTag(lin("Vision", Dv, 3 * Dv));
-        if (b.mhAttn.ropeQ)
-            b.mhAttn.ropeQ->setProfileTag("Vision.Rope");
-        if (b.mhAttn.ropeK)
-            b.mhAttn.ropeK->setProfileTag("Vision.Rope");
+        if (b.mhAttn.cacheMgr)
+            b.mhAttn.cacheMgr->setProfileTag("Vision.CacheManager");
         b.mhAttn.attn.setProfileTag("Vision.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Vision", Dv, Dv));
         b.norm2.setProfileTag("Vision.LayerNorm");
@@ -88,10 +86,8 @@ void setProfileTags(gr00t::Net& net)
             b.mhAttn.normQ->setProfileTag("Language.RmsNorm.QK");
         if (b.mhAttn.normK)
             b.mhAttn.normK->setProfileTag("Language.RmsNorm.QK");
-        if (b.mhAttn.ropeQ)
-            b.mhAttn.ropeQ->setProfileTag("Language.Rope");
-        if (b.mhAttn.ropeK)
-            b.mhAttn.ropeK->setProfileTag("Language.Rope");
+        if (b.mhAttn.cacheMgr)
+            b.mhAttn.cacheMgr->setProfileTag("Language.CacheManager");
         b.mhAttn.attn.setProfileTag("Language.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Language", Dq, D));
         b.norm2.setProfileTag("Language.RmsNorm");

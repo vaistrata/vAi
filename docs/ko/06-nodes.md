@@ -9,8 +9,8 @@
 | [Activation](#activation) | Applies an element-wise activation. | `activation.comp` |
 | [Add](#add) | element-wise addition for residual connections | `add.comp` |
 | [Argmax](#argmax) | Row-wise argmax / greedy sampling | `argmax.comp` |
-| [Attention](#attention) | causal attention (GQA) over K / V rows, split between five paths | `attention-cm-xe3.comp`, `linear-cm-xe3.comp`, `attention-prep-xe3.comp`, `attention-softmax-xe3.comp`, `attention-fa-intel.comp`, `attention-fa-cm-intel.comp`, `attention-fa-cm.comp`, `attention-fa.comp`, `attention-fa-reduce-intel.comp`, `attention-fa-reduce.comp`, `attention.comp` |
-| [CacheManager](#cachemanager) | a KV cache: K rotated and K / V written at the key count, which the node then advances, in one dispatch | `cache-manager.comp` |
+| [Attention](#attention) | causal attention (GQA) over K / V rows, split between five paths | `attention-cm-xe3.comp`, `linear-cm-xe3.comp`, `attention-prep-xe3.comp`, `attention-softmax-xe3.comp`, `attention-fa-intel.comp`, `attention-fa-cm-intel.comp`, `attention-fa-cm.comp`, `attention-fa.comp`, `attention-fa-reduce-intel.comp`, `attention-fa-reduce.comp`, `attention.comp`, `rope.comp` |
+| [CacheManager](#cachemanager) | K turned by RoPE and K / V written into a KV cache from the start position to the end position, which the node then writes, in one dispatch; without a cache, K turned alone | `cache-manager.comp` |
 | [Concat](#concat) | join inputs along one axis | `concat.comp` |
 | [Convolution](#convolution) | 2D convolution with device-selected direct, implicit, or Winograd plans | `conv-k1s1-gemm-cm.comp`, `conv-k1s1-gemm.comp`, `conv-k3s2-gemm-cm.comp`, `conv-k3s1-implicit-gemm-cm.comp`, `conv-k3s2-implicit-gemm-cm.comp`, `conv-k3s1-implicit-gemm.comp`, `conv-implicit-gemm.comp`, `conv-k7s2-direct.comp`, `conv-k7s2-direct-weight.comp`, `conv-implicit-gemm-cm.comp`, `conv-k3s2-gemm.comp`, `cm-transform.comp`, `conv-k3s1-winograd-filter-transform.comp`, `conv-k3s1-winograd-input.comp`, `conv-k3s1-winograd-output.comp`, `bn-reduce.comp`, `conv-k3s1-winograd-gemm.comp`, `conv-k3s1-winograd-gemm-cm.comp` |
 | [CyclicTableReader](#cyclictablereader) | read successive table rows, wrapping at the end | `cyclic-table-reader.comp` |
@@ -152,8 +152,10 @@ causal attention (GQA) over K / V rows, split between five paths
 | `Q` | input |  |
 | `V` | input |  |
 | `out0` | output |  |
+| `freqs` | persistent |  |
 | `partialML` | temporary |  |
 | `partialO` | temporary |  |
+| `turnedQ` | temporary |  |
 | `xe3L` | temporary |  |
 | `xe3P` | temporary |  |
 | `xe3Q` | temporary |  |
@@ -168,15 +170,22 @@ causal attention (GQA) over K / V rows, split between five paths
 | `numQHeads` | `uint32_t` | — |  |
 | `numKVHeads` | `uint32_t` | `0` | for GQA (Hkv < numQHeads); 0 → Hkv = numQHeads |
 | `ringKeys` | `bool` | `false` | K / V rows keep the last positions, p at row p % rows (a sliding window's) |
+| `ropeCfg` | `std::optional<RopeConfig>` | — | Q's rotation; absent: Q is read as it is |
 
 **동작 및 제약**
 
 Leading axes are more sequences swept in one dispatch; they ride the grid,
 so every count below stays per-sequence.
 
-Q, K, V arrive as three separate buffers (so callers can transform Q/K but
-not V in between — e.g. RoPE). Supports GQA (numKVHeads < numQHeads).
-Q and K / V may differ in dtype (typeI / typeKV).
+Q, K, V arrive as three separate buffers (so callers can transform K but
+not V in between, e.g. CacheManager's RoPE). Supports GQA (numKVHeads <
+numQHeads). Q and K / V may differ in dtype (typeI / typeKV).
+
+Config::ropeCfg turns Q by RoPE here, at the positions its keys sit at: query
+t at keys - Tq + t (Sequential), its grid row and column (Grid2D,
+setGridWidth()), or the rows setPositions() binds (MRoPE). The FA kernels
+turn Q as they stage it; the naive and Xe3 paths, which read Q again per
+key, turn it first in a pass of its own (rope, into turnedQ).
 
 - coopmat FA (attention-fa-cm): subgroup-MMA flash attention,
 fixed 16x64 tile; prefill and GQA-packed decode on cm-capable devices,
@@ -244,31 +253,30 @@ count, which grows under a recording, so the kernel derives that per forward.
 - `vai/shaders/attention-fa-reduce-intel.comp`
 - `vai/shaders/attention-fa-reduce.comp`
 - `vai/shaders/attention.comp`
+- `vai/shaders/rope.comp`
 
 ---
 
 ## CacheManager
 
-a KV cache: K rotated and K / V written at the key count, which the node then advances, in one dispatch
+K turned by RoPE and K / V written into a KV cache from the start position to the end position, which the node then writes, in one dispatch; without a cache, K turned alone
 
 소스: [`vai/nodes/cache-manager.h`](../../vai/nodes/cache-manager.h)
 
 **시그니처**
 
-- 입력: Q [..., Hq, Tq, Dh] passed through to outQ, so the RoPE that produces it runs ahead of this node K / V [Hkv, Tkv, Dh] this forward's keys and values, K unrotated; may stay out, and then nothing is written
-- 파라미터: K_cache / V_cache [Hkv, rows, Dh] at Config::kvCacheDtype
-- 출력: outQ = Q; Kc / Vc = K_cache / V_cache, for Attention's K / V
+- 입력: K / V [..., Hkv, Tkv, Dh] this forward's keys and values, K unrotated
+- 파라미터: K_cache / V_cache [Hkv, rows, Dh] at Config::kvCacheDtype (a cache only)
+- 출력: outK / outV, for Attention's K / V: K_cache / V_cache with a cache; without one K turned and V itself
 
 **슬롯**
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
 | `K` | input |  |
-| `Q` | input |  |
 | `V` | input |  |
-| `Kc` | output |  |
-| `Vc` | output |  |
-| `outQ` | output |  |
+| `outK` | output |  |
+| `outV` | output |  |
 | `K_cache` | persistent |  |
 | `V_cache` | persistent |  |
 | `freqs` | persistent |  |
@@ -279,24 +287,27 @@ a KV cache: K rotated and K / V written at the key count, which the node then ad
 |---|---|---|---|
 | `headDim` | `uint32_t` | — |  |
 | `numKVHeads` | `uint32_t` | — |  |
-| `kvCacheSize` | `uint32_t` | — | rows; a ring rounds them up to Attention::kvRingAlign |
-| `kvCacheDtype` | `vai::Dtype` | — |  |
+| `kvCacheSize` | `uint32_t` | `0` | rows, 0 = no cache; a ring rounds them up to Attention::kvRingAlign |
+| `kvCacheDtype` | `vai::Dtype` | `vai::Dtype::None` | required with a cache |
 | `kvCacheRing` | `bool` | `false` | the rows keep the last positions, p at row p % rows |
 | `ropeCfg` | `std::optional<RopeConfig>` | — | K's rotation; absent: K is written as it is |
 
 **동작 및 제약**
 
-Row t of K turns by RoPE at base + t (Sequential), by the positions
-setPositions() binds (MRoPE), or not at all, and lands with row t of V at
-cache row base + t (ringed: % rows). base is the uint setBaseCounter() binds,
-read at dispatch time; by default the node's own counter. The workgroup that
-finishes last writes counter = base + Tkv: with base == counter the advance,
-with another base (pi0.5's action expert over the prefix) the base stays and
-counter holds the keys the attention reads.
+Row t of K turns by RoPE at startPos + t (Sequential), by its grid row and
+column (Grid2D, setGridWidth()), by the positions setPositions() binds
+(MRoPE), or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
+with row t of V at cache row startPos + t (ringed: % rows). startPos is the
+uint setStartPos() binds, read at dispatch time; by default the node's own
+endPos, where the last forward ended. The workgroup that finishes last writes
+endPos = startPos + Tkv: with the two the same buffer the advance, with
+another start (pi0.5's action expert over the prefix) the start stays and
+endPos holds the keys the attention reads. Without a cache startPos stays 0,
+and any leading axes are more sequences.
 
-Hand counter() to the attention (setKeyCount) and baseCounter() to whatever
-reads this forward's first position before the node runs (RoPE on Q, a
-position table). Rewrite it on the host only after sync().
+Hand endPos() to the attention (setKeyCount) and startPos() to whatever
+reads this forward's first position before the node runs (a position table).
+Rewrite it on the host only after sync().
 
 **커널**
 
@@ -1135,8 +1146,8 @@ Llama3's, dividing only the long wavelengths and interpolating the band between
 the two frequency bounds.
 
 cfg.posType fixes where positions come from:
-Sequential  token tq at posParam + tq, posParam the first token's position, one
-uint setPosParam() binds, read at dispatch time
+Sequential  token tq at startPos + tq, startPos the first token's position, one
+uint setStartPos() binds, read at dispatch time
 Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
 a push constant, so a new width re-records, as a new image size
 does anyway

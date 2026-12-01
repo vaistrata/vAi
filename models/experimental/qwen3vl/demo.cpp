@@ -43,8 +43,8 @@ void setProfileTags(qwen3vl::Net& net)
     {
         b.norm1.setProfileTag("Vision.LayerNorm");
         b.mhAttn.projQKV.setProfileTag(lin("Vision", Dv, 3 * Dv));
-        b.mhAttn.ropeQ->setProfileTag("Vision.Rope");
-        b.mhAttn.ropeK->setProfileTag("Vision.Rope");
+        if (b.mhAttn.cacheMgr)
+            b.mhAttn.cacheMgr->setProfileTag("Vision.CacheManager");
         b.mhAttn.attn.setProfileTag("Vision.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Vision", Dv, Dv));
         b.norm2.setProfileTag("Vision.LayerNorm");
@@ -85,7 +85,6 @@ void setProfileTags(qwen3vl::Net& net)
         b.mhAttn.projV.setProfileTag(lin("Text", D, Dkv));
         b.mhAttn.normQ->setProfileTag("Text.RmsNorm.QK");
         b.mhAttn.normK->setProfileTag("Text.RmsNorm.QK");
-        b.mhAttn.ropeQ->setProfileTag("Text.Rope");
         if (b.mhAttn.cacheMgr)
             b.mhAttn.cacheMgr->setProfileTag("Text.CacheManager");
         b.mhAttn.attn.setProfileTag("Text.Attn");

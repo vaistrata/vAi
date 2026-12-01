@@ -110,6 +110,7 @@ layout(push_constant) uniform PushConstants {
     uint gqaRatio; // > 1: GQA-packed decode (tile rows = the groupSize heads of one KV group)
     uint kCount;   // KV splits (1 = no split; > 1 = two-pass with the reduce kernel)
     float scale;
+    uint gridW;    // Q's RoPE, Grid2D: tokens per grid row
 };
 
 #define CAUSAL_MASK_BINDING 7
@@ -121,6 +122,9 @@ uint keyCount() { return (hasKeyCount != 0u) ? keyCountValue : kvRows; }
 // and reads up to its mask end (exclusive) from there.
 uint keyEnd(uint t) { return uint(max(int(keyCount()) - int(Tq) + int(newTokenEnd(t)), 0)); }
 uint keyPos(uint t) { return uint(max(int(keyCount()) - int(Tq) + int(t), 0)); }
+
+#define ROPE_BINDING_START 8
+#include "common/attention_rope.h"
 
 // O and the split-K partials are both indexed by this row, so the reduce pass
 // writes straight through. With one sequence b is 0 and it is the plain
@@ -370,7 +374,7 @@ void main()
 
     // Copy loops below use the `idx = idx0 + tid` compile-time-trip idiom so
     // [[unroll]] batches the loads (= ggml; measured essential on decode).
-    // Q tile to shared (f16vec4, unscaled; invalid rows / d past Dh zero).
+    // Q tile to shared (f16vec4, unscaled, turned by RoPE; invalid rows / d past Dh zero).
     // NOTE: ggml pre-scales here — vai post-scales S (keeps f16 Q exact,
     // same reasoning as the scalar kernel).
     [[unroll]] for (uint idx0 = 0u; idx0 < wgRows * DH4_PAD; idx0 += wgSize)
@@ -379,8 +383,12 @@ void main()
         if (idx0 + wgSize <= wgRows * DH4_PAD || idx < wgRows * DH4_PAD)
         {
             uint row = idx / DH4_PAD, d = idx % DH4_PAD;
-            s_q[row * Q_STRIDE + d] = (ROW_VALID(row) && d < DH4)
-                ? f16vec4(readQ4((qHeadBase + ROW_HEAD(row)) * Tq * DH4 + ROW_TOK(row) * DH4 + d)) : f16vec4(0.0);
+            uint qRow = (qHeadBase + ROW_HEAD(row)) * Tq * DH4 + ROW_TOK(row) * DH4;
+            vec4 q = vec4(0.0);
+            if (ROW_VALID(row) && d < DH4)
+                q = (ropePosType != ROPE_NONE)
+                    ? ropeQ4(readQ4(qRow + d), readQ4(qRow + ropePartner4(d)), ROW_TOK(row), d) : readQ4(qRow + d);
+            s_q[row * Q_STRIDE + d] = f16vec4(q);
         }
     }
     barrier();   // s_q ready

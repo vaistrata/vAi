@@ -185,7 +185,7 @@ struct Net : public vai::NeuralNet
                 continue;
             (*dec.cacheMgr)["K_cache"] = (*enc.cacheMgr)["K_cache"];
             (*dec.cacheMgr)["V_cache"] = (*enc.cacheMgr)["V_cache"];
-            dec.setBaseCounter(enc.cacheMgr->counter());
+            dec.setStartPos(enc.cacheMgr->endPos());
         }
 
         velocityHead.setODtype(vai::Dtype::Fp32, dtypeKey());

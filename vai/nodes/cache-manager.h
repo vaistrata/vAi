@@ -8,38 +8,42 @@
 namespace vai::node {
 
 /*=============================================================================
-  CacheManager - a KV cache: K rotated and K / V written at the key count, which
-  the node then advances, in one dispatch
-  Input:  Q [..., Hq, Tq, Dh]      passed through to outQ, so the RoPE that
-                                   produces it runs ahead of this node
-          K / V [Hkv, Tkv, Dh]     this forward's keys and values, K unrotated;
-                                   may stay out, and then nothing is written
-  Params: K_cache / V_cache [Hkv, rows, Dh] at Config::kvCacheDtype
-  Output: outQ = Q;  Kc / Vc = K_cache / V_cache, for Attention's K / V
+  CacheManager - K turned by RoPE and K / V written into a KV cache from the
+  start position to the end position, which the node then writes, in one
+  dispatch; without a cache, K turned alone
+  Input:  K / V [..., Hkv, Tkv, Dh]   this forward's keys and values, K unrotated
+  Params: K_cache / V_cache [Hkv, rows, Dh] at Config::kvCacheDtype (a cache only)
+  Output: outK / outV, for Attention's K / V: K_cache / V_cache with a cache;
+          without one K turned and V itself
 
-  Row t of K turns by RoPE at base + t (Sequential), by the positions
-  setPositions() binds (MRoPE), or not at all, and lands with row t of V at
-  cache row base + t (ringed: % rows). base is the uint setBaseCounter() binds,
-  read at dispatch time; by default the node's own counter. The workgroup that
-  finishes last writes counter = base + Tkv: with base == counter the advance,
-  with another base (pi0.5's action expert over the prefix) the base stays and
-  counter holds the keys the attention reads.
+  Row t of K turns by RoPE at startPos + t (Sequential), by its grid row and
+  column (Grid2D, setGridWidth()), by the positions setPositions() binds
+  (MRoPE), or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
+  with row t of V at cache row startPos + t (ringed: % rows). startPos is the
+  uint setStartPos() binds, read at dispatch time; by default the node's own
+  endPos, where the last forward ended. The workgroup that finishes last writes
+  endPos = startPos + Tkv: with the two the same buffer the advance, with
+  another start (pi0.5's action expert over the prefix) the start stays and
+  endPos holds the keys the attention reads. Without a cache startPos stays 0,
+  and any leading axes are more sequences.
 
-  Hand counter() to the attention (setKeyCount) and baseCounter() to whatever
-  reads this forward's first position before the node runs (RoPE on Q, a
-  position table). Rewrite it on the host only after sync().
+  Hand endPos() to the attention (setKeyCount) and startPos() to whatever
+  reads this forward's first position before the node runs (a position table).
+  Rewrite it on the host only after sync().
 =============================================================================*/
 class CacheManager : public vai::Node
 {
     eva::ComputePipeline pipe_;
     eva::DescriptorSet descSet_;
 
-    eva::Buffer count_;       // keys the cache holds after this node, the attention's
-    eva::Buffer base_;        // where this forward writes; count_ unless setBaseCounter()
+    eva::Buffer endPos_;      // keys the cache holds after this node, the attention's
+    eva::Buffer startPos_;    // where this forward writes; endPos_ unless setStartPos()
     eva::Buffer done_;        // workgroups finished, reset by the last one
     eva::Buffer positions_;   // MRoPE (t, h, w) per K row
-    bool borrowedBase_ = false;
+    uint32_t gridWidth_ = 0;   // Grid2D tokens per row
+    bool borrowedStart_ = false;
     uint32_t Tkv_ = 0;
+    uint32_t heads_ = 0;   // KV heads, times the sequences without a cache
 
 public:
     struct PipeParams
@@ -53,8 +57,8 @@ public:
     {
         uint32_t headDim;
         uint32_t numKVHeads;
-        uint32_t kvCacheSize;   // rows; a ring rounds them up to Attention::kvRingAlign
-        vai::Dtype kvCacheDtype;
+        uint32_t kvCacheSize = 0;   // rows, 0 = no cache; a ring rounds them up to Attention::kvRingAlign
+        vai::Dtype kvCacheDtype = vai::Dtype::None;   // required with a cache
         bool kvCacheRing = false;            // the rows keep the last positions, p at row p % rows
         std::optional<RopeConfig> ropeCfg;   // K's rotation; absent: K is written as it is
     } config_;
@@ -63,14 +67,16 @@ public:
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    void setBaseCounter(eva::Buffer buffer)
+    void setStartPos(eva::Buffer buffer)
     {
-        base_ = buffer;
-        borrowedBase_ = true;
+        startPos_ = buffer;
+        borrowedStart_ = true;
     }
     void setPositions(eva::Buffer buffer) { positions_ = buffer; }
-    eva::Buffer counter() const { return count_; }
-    eva::Buffer baseCounter() const { return base_; }
+    // A push constant, as Rope's: a new width re-records, as the new image size behind it does anyway.
+    void setGridWidth(uint32_t width);
+    eva::Buffer endPos() const { return endPos_; }
+    eva::Buffer startPos() const { return startPos_; }
 
 private:
     PipeParams pipeParams_;
@@ -93,25 +99,25 @@ private:
 inline CacheManager::CacheManager(Config config)
 : config_(config)
 {
-    VAI_ASSERT(config_.kvCacheSize > 0 && config_.kvCacheDtype != Dtype::None);
-    VAI_ASSERT(!config_.ropeCfg || config_.ropeCfg->posType != RopePosType::Grid2D);
+    const bool caching = config_.kvCacheSize > 0;
+    VAI_ASSERT(caching ? config_.kvCacheDtype != Dtype::None : config_.ropeCfg.has_value());   // else no work
+    VAI_ASSERT(caching || !config_.kvCacheRing);
     if (config_.kvCacheRing)
         config_.kvCacheSize = ROUNDUP(config_.kvCacheSize, Attention::kvRingAlign);
 
-    addSlot("outQ", NodeSlot::output);
-    addSlot("Kc", NodeSlot::output);
-    addSlot("Vc", NodeSlot::output);
-    addSlot("Q", NodeSlot::input);
+    addSlot("outK", NodeSlot::output);
+    addSlot("outV", NodeSlot::output);
     addSlot("K", NodeSlot::input);
     addSlot("V", NodeSlot::input);
-    addSlot("K_cache", NodeSlot::persistent);
-    addSlot("V_cache", NodeSlot::persistent);
-    // Q carries the node; K / V may stay out of a recording.
-    flags_ |= partialInputs;
 
-    const uint32_t Hkv = config_.numKVHeads;
-    (*this)["K_cache"] = Tensor({ Hkv, config_.kvCacheSize, config_.headDim }, config_.kvCacheDtype);
-    (*this)["V_cache"] = Tensor({ Hkv, config_.kvCacheSize, config_.headDim }, config_.kvCacheDtype);
+    if (caching)
+    {
+        const uint32_t Hkv = config_.numKVHeads;
+        addSlot("K_cache", NodeSlot::persistent);
+        addSlot("V_cache", NodeSlot::persistent);
+        (*this)["K_cache"] = Tensor({ Hkv, config_.kvCacheSize, config_.headDim }, config_.kvCacheDtype);
+        (*this)["V_cache"] = Tensor({ Hkv, config_.kvCacheSize, config_.headDim }, config_.kvCacheDtype);
+    }
     if (config_.ropeCfg)
     {
         addSlot("freqs", NodeSlot::persistent);
@@ -119,55 +125,75 @@ inline CacheManager::CacheManager(Config config)
             Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
     }
 
-    count_ = createCounter(device());
-    base_ = count_;
+    endPos_ = createCounter(device());
+    startPos_ = endPos_;
     done_ = createCounter(device());
+}
+
+inline void CacheManager::setGridWidth(uint32_t width)
+{
+    if (width == gridWidth_)
+        return;
+    gridWidth_ = width;
+    ownedNet_->invalidateCommandBuffer();
 }
 
 inline void CacheManager::prepare()
 {
-    const Tensor& Q = (*this)["Q"];
     const Tensor& K = (*this)["K"];
     const Tensor& V = (*this)["V"];
-    VAI_ASSERT(Q.validShape());
-    VAI_ASSERT(K.validShape() == V.validShape());
+    const bool caching = config_.kvCacheSize > 0;
+    const auto& shape = K.shape();
+    VAI_ASSERT(K.validShape() && V.validShape() && shape.size() >= 3);
+    VAI_ASSERT(shape[shape.size() - 3] == config_.numKVHeads && shape.back() == config_.headDim);
+    VAI_ASSERT(V.shape() == shape && V.dtype() == K.dtype());
+    VAI_ASSERT(!caching || outerSize(shape, 3) == 1u);   // one sequence: one count
+    Tkv_ = shape[shape.size() - 2];
+    heads_ = uint32_t(outerSize(shape, 2));
 
-    (*this)["outQ"] = Q;
-    (*this)["Kc"] = (*this)["K_cache"];
-    (*this)["Vc"] = (*this)["V_cache"];
-
-    Tkv_ = 0u;
-    if (K.validShape())
+    if (config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE)
+        VAI_ASSERT(positions_ && positions_.size() >= uint64_t(Tkv_) * 3 * sizeof(uint32_t));
+    if (config_.ropeCfg && config_.ropeCfg->posType == RopePosType::Grid2D)
     {
-        const auto& shape = K.shape();
-        VAI_ASSERT(shape.size() >= 3 && outerSize(shape, 3) == 1u);   // one sequence: one count
-        VAI_ASSERT(shape[shape.size() - 3] == config_.numKVHeads && shape.back() == config_.headDim);
-        VAI_ASSERT(V.shape() == shape && V.dtype() == K.dtype());
-        Tkv_ = shape[shape.size() - 2];
+        VAI_ASSERT(gridWidth_ > 0 && "CacheManager: setGridWidth() was never called");
+        VAI_ASSERT(
+            Tkv_ % gridWidth_ == 0 && gridWidth_ % config_.ropeCfg->tileSize == 0 &&
+            (Tkv_ / gridWidth_) % config_.ropeCfg->tileSize == 0);
     }
-    VAI_ASSERT(
-        !(config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE) || Tkv_ == 0u ||
-        (positions_ && positions_.size() >= uint64_t(Tkv_) * 3 * sizeof(uint32_t)));
 
-    // A borrowed base is mirrored into the count while the recording is made (the GPU idles then): the
-    // attention, prepared next, reads the count on the host to tune for the keys, as over its own.
-    if (borrowedBase_)
-        *(uint32_t*)count_.map() = *(uint32_t*)base_.map();
+    if (caching)
+    {
+        (*this)["outK"] = (*this)["K_cache"];
+        (*this)["outV"] = (*this)["V_cache"];
+    }
+    else
+    {
+        (*this)["outK"] = Tensor(shape, K.dtype());
+        (*this)["outV"] = V;
+    }
 
-    const PipeParams p = { .iDtype = Tkv_ > 0 ? K.dtype() : config_.kvCacheDtype };
+    // A borrowed start is mirrored into the end while the recording is made (the GPU idles then): the
+    // attention, prepared next, reads the end on the host to tune for the keys, as over its own.
+    if (borrowedStart_)
+        *(uint32_t*)endPos_.map() = *(uint32_t*)startPos_.map();
+
+    const PipeParams p = { .iDtype = K.dtype() };
     if (!pipe_ || p != pipeParams_)
     {
         pipeParams_ = p;
         const uint32_t posType = config_.ropeCfg ? uint32_t(config_.ropeCfg->posType) : 3u;   // 3: no rotation
         const auto section = config_.ropeCfg ? config_.ropeCfg->mropeSection : std::array<uint32_t, 3>{};
+        const uint32_t tileSize = config_.ropeCfg ? config_.ropeCfg->tileSize : 1u;
         // clang-format off
         pipe_ = pipelinePool().request("cache-manager", {
-            eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype),                  // typeI (K / V)
-            eva::constant_id<SPEC_ID_TYPE_O>(config_.kvCacheDtype),      // typeO (cache)
-            eva::constant_id<0>(posType),                                // posType
-            eva::constant_id<1>(section[1]),                             // sectionH
-            eva::constant_id<2>(section[2]),                             // sectionW
-            eva::constant_id<3>(uint32_t(config_.kvCacheRing))           // ring
+            eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype),                                  // typeI (K / V)
+            eva::constant_id<SPEC_ID_TYPE_O>(caching ? config_.kvCacheDtype : p.iDtype), // typeO (outK / outV)
+            eva::constant_id<SPEC_ID_ROPE_POS_TYPE>(posType),
+            eva::constant_id<SPEC_ID_ROPE_SECTION_H>(section[1]),
+            eva::constant_id<SPEC_ID_ROPE_SECTION_W>(section[2]),
+            eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(tileSize),
+            eva::constant_id<0>(uint32_t(config_.kvCacheRing)),                          // ring
+            eva::constant_id<1>(uint32_t(!caching))                                      // ropeOnly
         });
         // clang-format on
         if (!descSet_)
@@ -177,34 +203,32 @@ inline void CacheManager::prepare()
 
 inline void CacheManager::run(eva::CommandBuffer cmdBuff)
 {
-    auto K = Tkv_ > 0 ? (*this)["K"].buffer() : eva::Buffer();
-    auto V = Tkv_ > 0 ? (*this)["V"].buffer() : eva::Buffer();
-    auto Kc = (*this)["K_cache"].buffer();
-    auto Vc = (*this)["V_cache"].buffer();
+    const bool caching = config_.kvCacheSize > 0;
+    auto K = (*this)["K"].buffer();
+    auto V = (*this)["V"].buffer();
+    auto Kc = (*this)["outK"].buffer();
+    auto Vc = caching ? (*this)["V_cache"].buffer() : eva::Buffer();
     auto freqs = config_.ropeCfg ? (*this)["freqs"].buffer() : eva::Buffer();
     const bool mrope = config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE;
 
-    // Rows past the K / V ones zero V (no ring); with no K / V one row still carries the count.
-    const uint32_t zeroRows = config_.kvCacheRing ? 0u : Attention::kvZeroTail;
-    const uint32_t rowsY = std::max(Tkv_ + zeroRows, 1u);
+    // Rows past the K / V ones zero V (a cache, no ring).
+    const uint32_t zeroRows = caching && !config_.kvCacheRing ? Attention::kvZeroTail : 0u;
     struct
     {
-        uint32_t Dh, Tkv, rows, zeroRows;
-    } constants = { config_.headDim, Tkv_, config_.kvCacheSize, zeroRows };
+        uint32_t Dh, Tkv, rows, zeroRows, gridW;
+    } constants = { config_.headDim, Tkv_, caching ? config_.kvCacheSize : Tkv_, zeroRows, gridWidth_ };
 
-    descSet_.write({ K, V, Kc, Vc, freqs, base_, count_, done_, mrope ? positions_ : eva::Buffer() });
-    cmdBuff
-        // The previous forward's readers of the count, and of the cache rows this one writes, are done.
-        .barrier(eva::PIPELINE_STAGE::COMPUTE_SHADER / eva::PIPELINE_STAGE::COMPUTE_SHADER)
-        .bindPipeline(pipe_)
+    descSet_.write({ K, V, Kc, Vc, startPos_, endPos_, done_, freqs, mrope ? positions_ : eva::Buffer() });
+    cmdBuff.bindPipeline(pipe_)
         .bindDescSets({ descSet_ })
         .setPushConstants(0, sizeof(constants), &constants)
-        .dispatch(CEIL_DIV(config_.headDim / 2, 64u), rowsY, config_.numKVHeads)
-        .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / Kc / eva::SYNC_SCOPE::COMPUTE_READ)
-        .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / Vc / eva::SYNC_SCOPE::COMPUTE_READ)
-        .barrier(
-            eva::SYNC_SCOPE::COMPUTE_WRITE / count_ / (eva::PIPELINE_STAGE::COMPUTE_SHADER, eva::ACCESS::UNIFORM_READ))
-        .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / count_ / (eva::PIPELINE_STAGE::HOST, eva::ACCESS::HOST_READ));
+        .dispatch(CEIL_DIV(config_.headDim / 2, 64u), Tkv_ + zeroRows, heads_)
+        .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / Kc / eva::SYNC_SCOPE::COMPUTE_READ);
+    if (caching)
+        cmdBuff.barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / Vc / eva::SYNC_SCOPE::COMPUTE_READ)
+            .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / endPos_ /
+                     (eva::PIPELINE_STAGE::COMPUTE_SHADER, eva::ACCESS::UNIFORM_READ))
+            .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / endPos_ / (eva::PIPELINE_STAGE::HOST, eva::ACCESS::HOST_READ));
 }
 
 }   // namespace vai::node

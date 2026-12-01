@@ -73,7 +73,6 @@ void setProfileTags(paligemma::Net& net)
         b.mhAttn.projQ.setProfileTag(lin("Text", D, Dq));
         b.mhAttn.projK.setProfileTag(lin("Text", D, Dkv));
         b.mhAttn.projV.setProfileTag(lin("Text", D, Dkv));
-        b.mhAttn.ropeQ->setProfileTag("Text.Rope");
         if (b.mhAttn.cacheMgr)
             b.mhAttn.cacheMgr->setProfileTag("Text.CacheManager");
         b.mhAttn.attn.setProfileTag("Text.Attn");

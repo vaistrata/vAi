@@ -67,10 +67,10 @@ struct MultiHeadAttention;
 // Q, K and V are projected apart, so RoPE and the QK norm reach Q and K without
 // touching V.
 //
-// With kvCacheSize the block owns a cacheMgr: it rotates K, writes K / V into the
-// cache and advances its counter, ahead of attn, which reads the whole cache up to
-// that count. ropeQ reads the counter's value before this forward (Q passes
-// through cacheMgr, so ropeQ runs first).
+// RoPE turns K in cacheMgr, once per key, and Q in attn, at the positions its keys
+// sit at. With kvCacheSize cacheMgr also writes K / V into the cache and advances
+// its counter, ahead of attn, which reads the whole cache up to that count.
+// Without a cache it turns K alone and passes V through. Neither: no cacheMgr.
 /////////////////////////////////////////////////////////////////////////////////////////
 template<>
 struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
@@ -87,8 +87,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
     vai::node::Reshape splitQ, splitK, splitV;   // Q: [..., Tq, Hq, Dh],                 K/V: [..., Tq, Hkv, Dh]
     std::optional<vai::node::RmsNorm> normQ, normK;
     vai::node::Permute perQ, perK, perV;   // Q: -> [..., Hq, Tq, Dh],              K/V: -> [..., Hkv, Tq, Dh]
-    std::optional<vai::node::Rope> ropeQ, ropeK;   // ropeK only without a cache: cacheMgr turns K
-    std::optional<vai::node::CacheManager> cacheMgr;
+    std::optional<vai::node::CacheManager> cacheMgr;   // with a cache or RoPE
     vai::node::Attention attn;     //    -> [..., Tq, Hq, Dh]
     vai::node::Reshape mergeOut;   //    -> [..., Tq, Hq*Dh]
     vai::node::Linear projOut;     // [..., Tq, Hq*Dh] -> [..., Tq, D]
@@ -112,6 +111,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
           .numQHeads = Hq,
           .numKVHeads = Hkv,
           .ringKeys = config.kvCacheRing,
+          .ropeCfg = config.ropeCfg,
       })
     , mergeOut({ Hq * Dh }, 2)
     , projOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
@@ -125,7 +125,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
             normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps});
         }
 
-        if (config.kvCacheSize > 0)
+        if (config.kvCacheSize > 0 || config.ropeCfg)
             cacheMgr.emplace(vai::node::CacheManager::Config{
                 .headDim = Dh,
                 .numKVHeads = Hkv,
@@ -135,25 +135,14 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
                 .ropeCfg = config.ropeCfg,
             });
 
-        if (config.ropeCfg)
-        {
-            ropeQ.emplace(vai::node::Rope::Config{.cfg = *config.ropeCfg, .headDim = Dh});
-            if (!cacheMgr)
-                ropeK.emplace(vai::node::Rope::Config{ .cfg = *config.ropeCfg, .headDim = Dh });
-        }
-
         // clang-format off
-        input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/cacheMgr/"outQ" - "Q"/attn;
-        input - projK - splitK - normK - perK - ropeK - "K"/cacheMgr/"Kc"   - "K"/attn;
-        input - projV - splitV         - perV         - "V"/cacheMgr/"Vc"   - "V"/attn - mergeOut - projOut;
+        input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
+        input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
+        input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
         // clang-format on
 
-        if (cacheMgr)
-        {
-            attn.setKeyCount(cacheMgr->counter());
-            if (ropeQ)
-                ropeQ->setPosParam(cacheMgr->baseCounter());
-        }
+        if (cacheMgr && config.kvCacheSize > 0)
+            attn.setKeyCount(cacheMgr->endPos());
 
         if (input)
             defineSlot("in0", input->slot("in0"));
@@ -170,26 +159,29 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
         defineSlot("out0", projOut.slot("out0"));
     }
 
-    // Write at another counter's value (e.g. pi0.5's action expert at the prefix's end) and leave it be:
-    // cacheMgr and ropeQ read it, attn keeps reading cacheMgr's own count.
-    void setBaseCounter(eva::Buffer buffer)
+    // Start at another cache's end (e.g. pi0.5's action expert at the prefix's end) and leave it be:
+    // cacheMgr reads it, attn keeps reading cacheMgr's own endPos, which places Q after it as well.
+    void setStartPos(eva::Buffer buffer)
     {
         VAI_ASSERT(cacheMgr);
         if (cacheMgr)
-            cacheMgr->setBaseCounter(buffer);
-        if (ropeQ)
-            ropeQ->setPosParam(buffer);
+            cacheMgr->setStartPos(buffer);
     }
 
-    // RoPE by the model's per-token positions rather than by the counter (see Rope).
+    // RoPE by the model's per-token positions rather than by the counter (MRoPE).
     void setPositions(eva::Buffer buffer)
     {
-        if (ropeQ)
-            ropeQ->setPositions(buffer);
-        if (ropeK)
-            ropeK->setPositions(buffer);
+        attn.setPositions(buffer);
         if (cacheMgr)
             cacheMgr->setPositions(buffer);
+    }
+
+    // RoPE over a grid this many tokens wide (Grid2D).
+    void setGridWidth(uint32_t width)
+    {
+        attn.setGridWidth(width);
+        if (cacheMgr)
+            cacheMgr->setGridWidth(width);
     }
 };
 
@@ -207,7 +199,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
 // The split has to happen before RoPE and the QK norm, which touch Q and K
 // alone.
 //
-// With kvCacheSize the block owns a cacheMgr, as MultiHeadAttention<Separate> does.
+// RoPE and the cache sit as in MultiHeadAttention<Separate>.
 /////////////////////////////////////////////////////////////////////////////////////////
 template<>
 struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
@@ -224,8 +216,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
     vai::node::Permute perQKV;                 //              -> [..., Hq + 2*Hkv, Tq, Dh]
     vai::node::Slice sliceQ, sliceK, sliceV;   //  Q: [..., Hq, Tq, Dh],  K/V: [..., Hkv, Tq, Dh]
     std::optional<vai::node::RmsNorm> normQ, normK;
-    std::optional<vai::node::Rope> ropeQ, ropeK;   // ropeK only without a cache: cacheMgr turns K
-    std::optional<vai::node::CacheManager> cacheMgr;
+    std::optional<vai::node::CacheManager> cacheMgr;   // with a cache or RoPE
     vai::node::Attention attn;     //              -> [..., Tq, Hq, Dh]
     vai::node::Reshape mergeOut;   //              -> [..., Tq, Hq*Dh]
     vai::node::Linear projOut;     // [..., Tq, Hq*Dh] -> [..., Tq, D]
@@ -246,6 +237,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
           .numQHeads = Hq,
           .numKVHeads = Hkv,
           .ringKeys = config.kvCacheRing,
+          .ropeCfg = config.ropeCfg,
       })
     , mergeOut({ Hq * Dh }, 2)
     , projOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
@@ -260,7 +252,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
             normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps});
         }
 
-        if (config.kvCacheSize > 0)
+        if (config.kvCacheSize > 0 || config.ropeCfg)
             cacheMgr.emplace(vai::node::CacheManager::Config{
                 .headDim = Dh,
                 .numKVHeads = Hkv,
@@ -270,25 +262,14 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
                 .ropeCfg = config.ropeCfg,
             });
 
-        if (config.ropeCfg)
-        {
-            ropeQ.emplace(vai::node::Rope::Config{.cfg = *config.ropeCfg, .headDim = Dh});
-            if (!cacheMgr)
-                ropeK.emplace(vai::node::Rope::Config{ .cfg = *config.ropeCfg, .headDim = Dh });
-        }
-
         // clang-format off
-        projQKV - splitHeads - perQKV - sliceQ - normQ - ropeQ - "Q"/cacheMgr/"outQ" - "Q"/attn;
-                               perQKV - sliceK - normK - ropeK - "K"/cacheMgr/"Kc"   - "K"/attn;
-                               perQKV - sliceV                 - "V"/cacheMgr/"Vc"   - "V"/attn - mergeOut - projOut;
+        projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/attn;
+                               perQKV - sliceK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+                               perQKV - sliceV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
         // clang-format on
 
-        if (cacheMgr)
-        {
-            attn.setKeyCount(cacheMgr->counter());
-            if (ropeQ)
-                ropeQ->setPosParam(cacheMgr->baseCounter());
-        }
+        if (cacheMgr && config.kvCacheSize > 0)
+            attn.setKeyCount(cacheMgr->endPos());
 
         defineSlot("in0", projQKV.slot("in0"));
 
@@ -298,25 +279,28 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
         defineSlot("out0", projOut.slot("out0"));
     }
 
-    // See MultiHeadAttention<Separate>::setBaseCounter.
-    void setBaseCounter(eva::Buffer buffer)
+    // See MultiHeadAttention<Separate>::setStartPos.
+    void setStartPos(eva::Buffer buffer)
     {
         VAI_ASSERT(cacheMgr);
         if (cacheMgr)
-            cacheMgr->setBaseCounter(buffer);
-        if (ropeQ)
-            ropeQ->setPosParam(buffer);
+            cacheMgr->setStartPos(buffer);
     }
 
-    // RoPE by the model's per-token positions rather than by the counter (see Rope).
+    // See MultiHeadAttention<Separate>::setPositions.
     void setPositions(eva::Buffer buffer)
     {
-        if (ropeQ)
-            ropeQ->setPositions(buffer);
-        if (ropeK)
-            ropeK->setPositions(buffer);
+        attn.setPositions(buffer);
         if (cacheMgr)
             cacheMgr->setPositions(buffer);
+    }
+
+    // See MultiHeadAttention<Separate>::setGridWidth.
+    void setGridWidth(uint32_t width)
+    {
+        attn.setGridWidth(width);
+        if (cacheMgr)
+            cacheMgr->setGridWidth(width);
     }
 };
 

@@ -83,6 +83,7 @@ layout(push_constant) uniform PushConstants {
     uint gqaRatio;   // unused: every tile packs its KV group
     uint kCount;     // KV splits (1 = no split; > 1 = two-pass with the reduce kernel)
     float scale;
+    uint gridW;      // Q's RoPE, Grid2D: tokens per grid row
 };
 
 #define CAUSAL_MASK_BINDING 7
@@ -94,6 +95,9 @@ uint keyCount() { return (hasKeyCount != 0u) ? keyCountValue : kvRows; }
 // and reads up to its mask end (exclusive) from there.
 uint keyEnd(uint t) { return uint(max(int(keyCount()) - int(Tq) + int(newTokenEnd(t)), 0)); }
 uint keyPos(uint t) { return uint(max(int(keyCount()) - int(Tq) + int(t), 0)); }
+
+#define ROPE_BINDING_START 8
+#include "common/attention_rope.h"
 
 const uint SG   = 16u;                        // forced subgroup size = rows per tile
 const uint NSG  = wgSize / SG;                // subgroups = S key groups
@@ -220,12 +224,16 @@ void main()
     kvBase = kvHead * kvRows;
     keys   = keyCount();
 
-    // Q tile to shared, pre-scaled; rows past the tile or Tq zero-filled.
+    // Q tile to shared, pre-scaled and turned by RoPE; rows past the tile or Tq zero-filled.
     for (uint i = tid; i < SG * DH4; i += wgSize)
     {
         const uint r = i / DH4, d = i % DH4, t = tok0 + r / groupSize;
         const bool live = r < tileTokens * groupSize && t < Tq;
-        const vec4 q = live ? readQ4(((b * Hq + kvh * groupSize + r % groupSize) * Tq + t) * DH4 + d) * scale : vec4(0.0);
+        const uint qRow = ((b * Hq + kvh * groupSize + r % groupSize) * Tq + t) * DH4;
+        vec4 q = vec4(0.0);
+        if (live)
+            q = scale * ((ropePosType != ROPE_NONE)
+                ? ropeQ4(readQ4(qRow + d), readQ4(qRow + ropePartner4(d)), t, d) : readQ4(qRow + d));
         if (qkAccF32 != 0u) { sQf[(2u * d) * SG + r] = q.xy; sQf[(2u * d + 1u) * SG + r] = q.zw; }
         else                { sQh[(2u * d) * SG + r] = f16vec2(q.xy); sQh[(2u * d + 1u) * SG + r] = f16vec2(q.zw); }
     }

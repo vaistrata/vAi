@@ -67,8 +67,8 @@ namespace vai::node {
   the two frequency bounds.
 
   cfg.posType fixes where positions come from:
-    Sequential  token tq at posParam + tq, posParam the first token's position, one
-                uint setPosParam() binds, read at dispatch time
+    Sequential  token tq at startPos + tq, startPos the first token's position, one
+                uint setStartPos() binds, read at dispatch time
     Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
                 a push constant, so a new width re-records, as a new image size
                 does anyway
@@ -80,7 +80,7 @@ class Rope : public vai::Node
     eva::ComputePipeline pipe;
     eva::DescriptorSet descSet;
 
-    eva::Buffer posParam;
+    eva::Buffer startPos_;
     eva::Buffer positions;
     uint32_t gridWidth_ = 0;
 
@@ -100,7 +100,7 @@ public:
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    void setPosParam(eva::Buffer buffer) { posParam = buffer; }
+    void setStartPos(eva::Buffer buffer) { startPos_ = buffer; }
     void setPositions(eva::Buffer buffer) { positions = buffer; }
     void setGridWidth(uint32_t width);
 
@@ -144,10 +144,10 @@ inline void Rope::prepare()
         pipe = pipelinePool().request("rope", {
             eva::constant_id<SPEC_ID_TYPE_O>(oDtype),   // typeO
             eva::constant_id<SPEC_ID_TYPE_I>(iDtype),           // typeI
-            eva::constant_id<0>((uint32_t) config_.cfg.posType),   // posType
-            eva::constant_id<1>(section[1]),                    // sectionH
-            eva::constant_id<2>(section[2]),                    // sectionW
-            eva::constant_id<3>(config_.cfg.tileSize)           // tileSize
+            eva::constant_id<SPEC_ID_ROPE_POS_TYPE>((uint32_t) config_.cfg.posType),
+            eva::constant_id<SPEC_ID_ROPE_SECTION_H>(section[1]),
+            eva::constant_id<SPEC_ID_ROPE_SECTION_W>(section[2]),
+            eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(config_.cfg.tileSize)
         });
         // clang-format on
         if (!descSet)
@@ -176,14 +176,14 @@ inline void Rope::run(eva::CommandBuffer cmdBuff)
     auto inBuf    = (*this)["in0"].buffer();
     auto freqsBuf = (*this)["freqs"].buffer();
 
-    // Single set: 0 = O(out), 1 = I(in), 2 = freqs, 3 = posParam (uniform), 4 = positions.
+    // Single set: 0 = O(out), 1 = I(in), 2 = startPos (uniform), 3 = freqs, 4 = positions.
     // What the position type does not read stays null.
     const RopePosType posType = config_.cfg.posType;
     descSet.write({
         outBuf,
         inBuf,
+        posType == RopePosType::Sequential ? startPos_ : eva::Buffer(),
         freqsBuf,
-        posType == RopePosType::Sequential ? posParam : eva::Buffer(),
         posType == RopePosType::MRoPE ? positions : eva::Buffer(),
     });
 
@@ -192,7 +192,8 @@ inline void Rope::run(eva::CommandBuffer cmdBuff)
 
     struct {
         uint32_t H, Tq, Dh, gridW;
-    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth_ };
+        int32_t posOffset;
+    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth_, 0 };
 
     cmdBuff
         .bindPipeline(pipe)

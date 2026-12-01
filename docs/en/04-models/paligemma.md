@@ -111,12 +111,12 @@ Instead of a separate `Add`, the last projection of each sublayer accepts the re
 #### MultiHeadAttention
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
+input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-- **`encoder`**: Q, K and V all have 16 heads. It has no RoPE, so `ropeQ` and `ropeK` are not created.
+- **`encoder`**: Q, K and V all have 16 heads. It has neither RoPE nor a KV cache, so `cacheMgr` is not created.
 - **`decoder`**: with GQA, 8 query heads share 1 K/V head. RoPE (base 10,000) applies only to Q and K.
 
 Neither uses QK normalization, so `normQ` and `normK` are not created. Because `projOut` has `acceptResidual = true`, it receives the block residual through `residual` and adds it to the projection result.

@@ -109,6 +109,7 @@ layout(push_constant) uniform PushConstants {
     uint gqaRatio;   // > 1: GQA-packed decode (tile rows = the groupSize heads of one KV group)
     uint kCount;     // KV splits (1 = no split; > 1 = two-pass with the reduce kernel)
     float scale;
+    uint gridW;      // Q's RoPE, Grid2D: tokens per grid row
 };
 
 #define CAUSAL_MASK_BINDING 7
@@ -120,6 +121,9 @@ uint keyCount() { return (hasKeyCount != 0u) ? keyCountValue : kvRows; }
 // and reads up to its mask end (exclusive) from there.
 uint keyEnd(uint t) { return uint(max(int(keyCount()) - int(Tq) + int(newTokenEnd(t)), 0)); }
 uint keyPos(uint t) { return uint(max(int(keyCount()) - int(Tq) + int(t), 0)); }
+
+#define ROPE_BINDING_START 8
+#include "common/attention_rope.h"
 
 // O and the split-K partials are both indexed by this row, so the reduce pass
 // writes straight through. With one sequence b is 0 and it is the plain
@@ -235,17 +239,23 @@ void main()
     const uint kvBase      = kvHead * kvRows * DH4;        // vec4 units
     const uint rowBase     = rowGroup * ROWS_PER_THREAD;   // first row of my row-group (tile-local)
 
-    // Q tile to shared, unscaled; rows past Tq zero-filled. NOTE: ggml
+    // Q tile to shared, unscaled and turned by RoPE; rows past Tq zero-filled. NOTE: ggml
     // pre-scales at staging — vai post-scales the qk sum (keeps f16 Q exact).
     [[unroll]] for (uint idx = tid; idx < wgRows * DH4; idx += wgSize)
     {
         uint row = idx / DH4, d = idx % DH4;
-        if (stagingF16 != 0u)
-            s_q16[row * SHMEM_STRIDE + d] = ROW_VALID(row)
-                ? readQ4h((qHeadBase + ROW_HEAD(row)) * Tq * DH4 + ROW_TOK(row) * DH4 + d) : f16vec4(0.0);
+        uint qRow = (qHeadBase + ROW_HEAD(row)) * Tq * DH4 + ROW_TOK(row) * DH4;
+        if (ropePosType != ROPE_NONE)
+        {
+            vec4 q = ROW_VALID(row)
+                ? ropeQ4(readQ4(qRow + d), readQ4(qRow + ropePartner4(d)), ROW_TOK(row), d) : vec4(0.0);
+            if (stagingF16 != 0u) s_q16[row * SHMEM_STRIDE + d] = f16vec4(q);
+            else s_q32[row * SHMEM_STRIDE + d] = q;
+        }
+        else if (stagingF16 != 0u)
+            s_q16[row * SHMEM_STRIDE + d] = ROW_VALID(row) ? readQ4h(qRow + d) : f16vec4(0.0);
         else
-            s_q32[row * SHMEM_STRIDE + d] = ROW_VALID(row)
-                ? readQ4((qHeadBase + ROW_HEAD(row)) * Tq * DH4 + ROW_TOK(row) * DH4 + d) : vec4(0.0);
+            s_q32[row * SHMEM_STRIDE + d] = ROW_VALID(row) ? readQ4(qRow + d) : vec4(0.0);
     }
     barrier();   // s_q ready
 

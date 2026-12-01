@@ -148,9 +148,9 @@ inline NodeFlow&& operator-(GroupFlow&& inflow, NodeFlow&& outflow)
 // spells a wiring whose stops are configuration, instead of one chain per
 // combination of them.
 //
-//     input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
+//     input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
 //
-// Slot naming works the same ("in1"/stop, stop/"then", "Q"/stop/"outQ"), and an optional may sit
+// Slot naming works the same ("in1"/stop, stop/"then", "K"/stop/"outK"), and an optional may sit
 // anywhere: first, last, or beside another optional.
 //
 // Nodes and groups reach the same representation here, a pair of slots, so the
@@ -164,7 +164,7 @@ struct FlowLink
     NodeSlot* outSlot;   // what the next one connects from
 };
 
-// An optional stop with its slot names ("Q"/stop/"outQ"), resolved once it is linked.
+// An optional stop with its slot names ("K"/stop/"outK"), resolved once it is linked.
 template <typename T>
 struct OptionalFlow
 {

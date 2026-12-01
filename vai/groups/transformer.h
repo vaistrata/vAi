@@ -230,7 +230,7 @@ struct Transformer : public vai::NodeGroup
     {
         const auto& cacheMgr = blocks.front().mhAttn.cacheMgr;
         VAI_ASSERT(cacheMgr);
-        return cacheMgr ? cacheMgr->counter() : eva::Buffer();
+        return cacheMgr ? cacheMgr->endPos() : eva::Buffer();
     }
 
     // Empties every block's cache. Call after sync(): the GPU may still be reading the counts.
@@ -238,7 +238,7 @@ struct Transformer : public vai::NodeGroup
     {
         for (auto& block : blocks)
             if (block.mhAttn.cacheMgr)
-                *(uint32_t*)block.mhAttn.cacheMgr->counter().map() = 0;
+                *(uint32_t*)block.mhAttn.cacheMgr->endPos().map() = 0;
     }
 
     // Closing it drops the last block's FFN and everything past it, finalNorm included.

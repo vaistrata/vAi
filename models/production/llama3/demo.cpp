@@ -42,7 +42,6 @@ void setProfileTags(llama3::Net& net)
         b.mhAttn.projQ.setProfileTag(lin(D, D));
         b.mhAttn.projK.setProfileTag(lin(D, Dkv));
         b.mhAttn.projV.setProfileTag(lin(D, Dkv));
-        b.mhAttn.ropeQ->setProfileTag("Rope");
         if (b.mhAttn.cacheMgr)
             b.mhAttn.cacheMgr->setProfileTag("CacheManager");
         b.mhAttn.attn.setProfileTag("Attn");

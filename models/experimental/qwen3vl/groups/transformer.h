@@ -111,7 +111,7 @@ struct Transformer : public vai::NodeGroup
     {
         for (auto& block : blocks)
             if (block.mhAttn.cacheMgr)
-                *(uint32_t*)block.mhAttn.cacheMgr->counter().map() = 0;
+                *(uint32_t*)block.mhAttn.cacheMgr->endPos().map() = 0;
     }
 
     // positions [T, 3]: each token's (t, h, w).

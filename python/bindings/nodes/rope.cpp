@@ -131,13 +131,13 @@ static void bindRope(nb::module_& m)
                 },
                 ""))
         .def(
-            "set_pos_param",
-            [](vai::node::Rope& self, vai::node::CacheManager& cache) { self.setPosParam(cache.baseCounter()); },
+            "set_start_pos",
+            [](vai::node::Rope& self, vai::node::CacheManager& cache) { self.setStartPos(cache.startPos()); },
             nb::arg("cache"),
-            // The cache owns the count's buffer — pin it to the node.
+            // The cache owns the start position's buffer — pin it to the node.
             nb::keep_alive<1, 2>(),
-            "SEQUENTIAL reads the count `cache` writes at, the first input token's "
-            "position. Required before its first forward.")
+            "SEQUENTIAL reads the start position `cache` writes at, the first input "
+            "token's position. Required before its first forward.")
         .def(
             "set_grid_width",
             [](vai::node::Rope& self, uint32_t width) {
