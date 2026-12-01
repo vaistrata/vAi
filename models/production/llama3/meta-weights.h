@@ -23,9 +23,11 @@ namespace model::production::llama3::meta {
 /////////////////////////////////////////////////////////////////////////////////////////
 inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 {
-    // Weights load at the net's wDefaultDtype, norm coefficients at Fp32.
-    const vai::Dtype wDt = net.config().wDefaultDtype;
+    // Weights load at the net's wDefaultDtype or quantized, norm coefficients at Fp32.
+    const vai::Dtype wDt = vai::dtypeFromQuantType(net.runtimeCfg.languageLinearQuantType, net.config().wDefaultDtype);
     const vai::Dtype normDt = vai::Dtype::Fp32;
+    // The table, which the head shares, stays Qint8 at any quantized width.
+    const vai::Dtype tableDt = vai::isQuantized(wDt) ? vai::Dtype::Qint8 : wDt;
 
     // Each tensor is loaded at the dtype declared by its owning node.
     auto loadLin = [&](auto& lin, const std::string& wKey) {
@@ -35,7 +37,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     auto loadRMSNorm = [&](auto& rn, const std::string& wKey) { rn["scale"] = vai::Tensor(ckpt[wKey], normDt); };
 
     // Token embedding
-    net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], wDt);
+    net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], tableDt);
 
     // Transformer blocks
     for (uint32_t i = 0; i < net.modelCfg.trf.nBlocks; ++i)
