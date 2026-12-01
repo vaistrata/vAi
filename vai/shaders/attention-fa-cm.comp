@@ -113,6 +113,9 @@ layout(push_constant) uniform PushConstants {
     uint gridW;    // Q's RoPE, Grid2D: tokens per grid row
 };
 
+// Accumulator zero from a push constant (DhPush = Dh, so always 0.0): AMD's Windows
+// driver (LLPC) drops a constant-zero coopmat accumulator in the dc / kc loops.
+#define ACC_ZERO ((DhPush == 0xFFFFFFFFu) ? 1.0 : 0.0)
 #define CAUSAL_MASK_BINDING 7
 #include "common/causal_mask.h"
 
@@ -405,7 +408,7 @@ void main()
     coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> oacc[PERSISTENT_O ? OC_PER_SG : 1u];
     if (PERSISTENT_O)
         [[unroll]] for (uint i = 0u; i < OC_PER_SG; ++i)
-            oacc[i] = coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(0.0);
+            oacc[i] = coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
 
     // KV sweep over key positions; position j sits at row rowOf(j).
     {
@@ -490,7 +493,7 @@ void main()
             // the s_s declaration).
             {
                 coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> S =
-                    coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(0.0);
+                    coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
                 [[unroll]] for (uint dc = 0u; dc < DH_CHUNKS; ++dc)
                 {
                     coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> A;
@@ -620,7 +623,7 @@ void main()
                     if (sg < VP_CHUNKS && dc < DH_CHUNKS)
                     {
                         coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> PV =
-                            coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(0.0);
+                            coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
                         [[unroll]] for (uint kc = 0u; kc < KV_CHUNKS; ++kc)
                         {
                             coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> A;
@@ -705,7 +708,7 @@ void main()
                     barrier();
                 }
                 coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> PV =
-                    coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(0.0);
+                    coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
                 [[unroll]] for (uint kc = 0u; kc < KV_CHUNKS; ++kc)
                 {
                     coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> A;
