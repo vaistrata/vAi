@@ -4,12 +4,11 @@
                HuggingFace's Lfm2VlImageProcessor (transformers 5, which the
                checkpoints were saved with) and of the prompt layout
                Lfm2VlProcessor puts around an image.
-               Its resizes are bit-exact with the torchvision calls it makes.
-
-  The resizes live here rather than in ImageProcessor: NaFlex resizes to any
-  width and height, a multiple of 32 each, and the 3B resamples bicubic, where
-  ImageProcessor resizes to a square, bilinear. Decoding the file is
-  ImageProcessor's.
+               ImageProcessor decodes and resizes the image, in the
+               torchvision uint8 modes HF's processor runs, so the pixels are
+               bit-exact with its; this file cuts the result into views and
+               patches. Its one resize of its own is the position table's
+               (resizeGrid), a float grid of the tower's width.
 =============================================================================*/
 
 #ifndef EXPERIMENTAL_LFM2VL_PROCESSING_H
@@ -54,13 +53,12 @@ struct ProcessorConfig
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
-// Resampling - torch's antialiased bilinear and bicubic
+// Position-table resampling - torch's antialiased bilinear, in float
 //
-// One output sample is a filter-weighted mean of the source samples under it:
-// a tent (bilinear) or Keys' cubic with a = -0.5 (bicubic). The filter widens
-// with the shrink factor, so a shrink averages every source sample it covers;
-// growing, it is plain half-pixel interpolation. Rows and columns resample
-// separately, the columns first.
+// One output sample is a tent-weighted mean of the source samples under it.
+// The tent widens with the shrink factor, so a shrink averages every source
+// sample it covers; growing, it is plain half-pixel interpolation. Rows and
+// columns resample separately, the columns first.
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ResampleTaps
 {
@@ -68,24 +66,10 @@ struct ResampleTaps
     std::vector<double> weights;   // one per source sample from `first`, summing to 1
 };
 
-inline double resampleFilter(Resample mode, double x)
-{
-    x = std::abs(x);
-    if (mode == Resample::Bilinear)
-        return std::max(0.0, 1.0 - x);
-    constexpr double a = -0.5;
-    if (x < 1.0)
-        return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0;
-    if (x < 2.0)
-        return (((x - 5.0) * x + 8.0) * x - 4.0) * a;
-    return 0.0;
-}
-
-inline std::vector<ResampleTaps> resampleTaps(uint32_t src, uint32_t dst, Resample mode = Resample::Bilinear)
+inline std::vector<ResampleTaps> resampleTaps(uint32_t src, uint32_t dst)
 {
     const double scale = double(src) / dst;
-    const double radius = mode == Resample::Bilinear ? 1.0 : 2.0;   // the filter's half width
-    const double support = radius * std::max(1.0, scale);
+    const double support = std::max(1.0, scale);   // the tent's half width, widened
     const double invScale = scale >= 1.0 ? 1.0 / scale : 1.0;
 
     std::vector<ResampleTaps> taps(dst);
@@ -100,7 +84,7 @@ inline std::vector<ResampleTaps> resampleTaps(uint32_t src, uint32_t dst, Resamp
         double sum = 0.0;
         for (int64_t j = first; j < last; ++j)
         {
-            const double w = resampleFilter(mode, (j - center + 0.5) * invScale);
+            const double w = std::max(0.0, 1.0 - std::abs((j - center + 0.5) * invScale));
             taps[i].weights.push_back(w);
             sum += w;
         }
@@ -148,114 +132,6 @@ inline std::vector<float> resizeGrid(
 }
 
 
-// An RGB [H, W, 3] uint8 image resized, the way torch resamples uint8: each
-// pass's weights are fixed-point at the widest precision whose largest weight
-// still fits an int16 (rounded away from zero, as bicubic has negative lobes),
-// and each pass clamps back to a byte. An axis whose size does not change is
-// not resampled at all.
-inline std::vector<uint8_t> resizeImage(
-    const std::vector<uint8_t>& rgb, uint32_t srcW, uint32_t srcH, uint32_t dstW, uint32_t dstH,
-    Resample mode = Resample::Bilinear)
-{
-    struct FixedTaps
-    {
-        uint32_t first;
-        std::vector<int32_t> weights;
-    };
-    struct FixedPass
-    {
-        std::vector<FixedTaps> taps;
-        uint32_t precision;
-    };
-
-    auto fixedPass = [mode](uint32_t src, uint32_t dst) {
-        const auto taps = resampleTaps(src, dst, mode);
-        double wMax = 0.0;
-        for (const auto& t : taps)
-            for (double w : t.weights)
-                wMax = std::max(wMax, w);
-
-        FixedPass pass;
-        for (pass.precision = 0; pass.precision < 22; ++pass.precision)
-            // NOLINTNEXTLINE(bugprone-incorrect-roundings): truncating 0.5 + x, as PIL's precision search does
-            if (int32_t(0.5 + wMax * double(1 << (pass.precision + 1))) >= (1 << 15))
-                break;
-
-        for (const auto& t : taps)
-        {
-            FixedTaps& f = pass.taps.emplace_back(FixedTaps{ t.first, {} });
-            for (double w : t.weights)
-            {
-                const double v = w * double(1 << pass.precision);
-                f.weights.push_back(int32_t(v < 0.0 ? v - 0.5 : v + 0.5));
-            }
-        }
-        return pass;
-    };
-
-    // The weights sum to 2^precision <= 2^22, so a byte-weighted sum fits int32.
-    auto toByte = [](int32_t acc, uint32_t precision) {
-        return uint8_t(std::clamp<int32_t>(acc >> precision, 0, 255));
-    };
-
-    // Columns: per output pixel, its taps along the source row.
-    std::vector<uint8_t> wide;   // [srcH, dstW, 3]
-    if (dstW != srcW)
-    {
-        const FixedPass pass = fixedPass(srcW, dstW);
-        const int32_t half = int32_t(1) << (pass.precision - 1);
-        wide.resize(size_t(srcH) * dstW * 3);
-        for (uint32_t y = 0; y < srcH; ++y)
-        {
-            const uint8_t* row = rgb.data() + size_t(y) * srcW * 3;
-            uint8_t* o = wide.data() + size_t(y) * dstW * 3;
-            for (uint32_t x = 0; x < dstW; ++x)
-            {
-                const FixedTaps& t = pass.taps[x];
-                const uint8_t* s = row + size_t(t.first) * 3;
-                int32_t r = half, g = half, b = half;
-                for (size_t j = 0; j < t.weights.size(); ++j, s += 3)
-                {
-                    r += s[0] * t.weights[j];
-                    g += s[1] * t.weights[j];
-                    b += s[2] * t.weights[j];
-                }
-                o[x * 3 + 0] = toByte(r, pass.precision);
-                o[x * 3 + 1] = toByte(g, pass.precision);
-                o[x * 3 + 2] = toByte(b, pass.precision);
-            }
-        }
-    }
-    const std::vector<uint8_t>& src = dstW != srcW ? wide : rgb;
-
-    if (dstH == srcH)
-        return src;
-
-    // Rows: per output row, a weighted sum of whole source rows.
-    const FixedPass pass = fixedPass(srcH, dstH);
-    const int32_t half = int32_t(1) << (pass.precision - 1);
-    const size_t rowLen = size_t(dstW) * 3;
-    std::vector<uint8_t> out(dstH * rowLen);
-    std::vector<int32_t> acc(rowLen);
-    for (uint32_t y = 0; y < dstH; ++y)
-    {
-        const FixedTaps& t = pass.taps[y];
-        std::fill(acc.begin(), acc.end(), half);
-        for (size_t j = 0; j < t.weights.size(); ++j)
-        {
-            const uint8_t* s = src.data() + (t.first + j) * rowLen;
-            const int32_t w = t.weights[j];
-            for (size_t k = 0; k < rowLen; ++k)
-                acc[k] += s[k] * w;
-        }
-        uint8_t* o = out.data() + y * rowLen;
-        for (size_t k = 0; k < rowLen; ++k)
-            o[k] = toByte(acc[k], pass.precision);
-    }
-    return out;
-}
-
-
 /////////////////////////////////////////////////////////////////////////////////////////
 // ImageView - one image the vision tower takes: the whole picture, a tile, or
 // the thumbnail that follows the tiles
@@ -275,6 +151,19 @@ struct ImageView
 
 
 namespace detail {
+
+// The RGB image resized to w x h and scaled to [-1, 1], [h, w, 3] floats: the
+// torchvision uint8 resize Lfm2VlImageProcessor runs, as ImageProcessor's
+// antialias Int16 modes reproduce it.
+inline std::vector<float> resize(
+    const std::vector<uint8_t>& rgb, uint32_t srcW, uint32_t srcH, uint32_t w, uint32_t h, Resample resample)
+{
+    const vai::utils::Resize mode =
+        resample == Resample::Bicubic
+            ? vai::utils::Resize::BicubicAntialiasInt16
+            : vai::utils::Resize::BilinearAntialiasInt16;
+    return vai::utils::ImageProcessor(rgb.data(), srcW, srcH).resize(w, h, mode).normalize(-1.0f, 1.0f);
+}
 
 // Python's round(): halves go to the even neighbour.
 inline uint32_t roundByFactor(uint32_t n, uint32_t factor)
@@ -353,20 +242,16 @@ inline void tileGrid(const ProcessorConfig& cfg, uint32_t h, uint32_t w, uint32_
     }
 }
 
-// An [h, w, 3] region of bytes, rows `stride` pixels apart, to [h/P, w/P, P*P*3]
-// floats in [-1, 1], (ph, pw, c) per row.
-inline ImageView toPatches(const uint8_t* rgb, size_t stride, uint32_t h, uint32_t w, uint32_t P, std::string marker)
+// An [h, w, 3] region of pixels, rows `stride` pixels apart, to [h/P, w/P, P*P*3],
+// (ph, pw, c) per row.
+inline ImageView toPatches(const float* rgb, size_t stride, uint32_t h, uint32_t w, uint32_t P, std::string marker)
 {
     ImageView view{ h / P, w / P, std::vector<float>(size_t(h) * w * 3), std::move(marker) };
     float* o = view.patches.data();
     for (uint32_t gy = 0; gy < view.gridH; ++gy)
         for (uint32_t gx = 0; gx < view.gridW; ++gx)
             for (uint32_t ph = 0; ph < P; ++ph)
-            {
-                const uint8_t* s = rgb + (size_t(gy * P + ph) * stride + size_t(gx) * P) * 3;
-                for (uint32_t k = 0; k < P * 3; ++k)
-                    *o++ = (float(s[k]) - 127.5f) / 127.5f;
-            }
+                o = std::copy_n(rgb + (size_t(gy * P + ph) * stride + size_t(gx) * P) * 3, P * 3, o);
     return view;
 }
 
@@ -399,7 +284,8 @@ inline std::vector<ImageView> processImage(
     std::vector<ImageView> views;
     if (!(splitting && detail::isTooLarge(cfg, height, width)))
     {
-        views.push_back(detail::toPatches(resizeImage(rgb, width, height, w, h, cfg.resample).data(), w, h, w, P, ""));
+        views.push_back(
+            detail::toPatches(detail::resize(rgb, width, height, w, h, cfg.resample).data(), w, h, w, P, ""));
         return views;
     }
 
@@ -407,7 +293,7 @@ inline std::vector<ImageView> processImage(
     detail::tileGrid(cfg, height, width, cols, rows);
 
     const uint32_t T = cfg.tileSize, W = T * cols;
-    const std::vector<uint8_t> grid = resizeImage(rgb, width, height, W, T * rows, cfg.resample);
+    const std::vector<float> grid = detail::resize(rgb, width, height, W, T * rows, cfg.resample);
     for (uint32_t r = 0; r < rows; ++r)
         for (uint32_t c = 0; c < cols; ++c)
         {
@@ -422,7 +308,7 @@ inline std::vector<ImageView> processImage(
 
     if (cfg.useThumbnail)
         views.push_back(detail::toPatches(
-            resizeImage(rgb, width, height, w, h, cfg.resample).data(), w, h, w, P, "<|img_thumbnail|>"));
+            detail::resize(rgb, width, height, w, h, cfg.resample).data(), w, h, w, P, "<|img_thumbnail|>"));
     return views;
 }
 
