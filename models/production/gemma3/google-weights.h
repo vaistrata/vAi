@@ -33,7 +33,10 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 {
     // Weights load at the net's wDefaultDtype, norm coefficients at Fp32.
     const vai::Dtype wDt = net.config().wDefaultDtype;
+    const vai::Dtype langDt = vai::dtypeFromQuantType(net.runtimeCfg.languageLinearQuantType, wDt);
     const vai::Dtype normDt = vai::Dtype::Fp32;
+    // The table, which the head shares, stays Qint8 at any quantized width.
+    const vai::Dtype tableDt = vai::isQuantized(langDt) ? vai::Dtype::Qint8 : langDt;
 
     const bool hasVision = net.modelCfg.vision.has_value();
 
@@ -51,7 +54,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     };
     // Gemma's projections carry no bias: the "bias" slot stays empty.
     auto loadLinNoBias = [&](auto& lin, const std::string& prefix) {
-        lin["weight"] = vai::Tensor(ckpt[prefix + ".weight"], wDt);
+        lin["weight"] = vai::Tensor(ckpt[prefix + ".weight"], langDt);
     };
     auto loadLayerNorm = [&](auto& ln, const std::string& prefix) {
         ln["scale"] = vai::Tensor(ckpt[prefix + ".weight"], normDt);
@@ -124,7 +127,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
     // Token embedding
     {
-        net.embedding["weight"] = vai::Tensor(ckpt[textRoot + "embed_tokens.weight"], wDt);
+        net.embedding["weight"] = vai::Tensor(ckpt[textRoot + "embed_tokens.weight"], tableDt);
     }
 
     // Decoder blocks
@@ -155,7 +158,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         // checkpoint tensors are stacked row-wise: gate first, then up/value.
         {
             block.ffn.gateValue["weight"] =
-                vai::concat({ ckpt[prefix + "mlp.gate_proj.weight"], ckpt[prefix + "mlp.up_proj.weight"] }, wDt);
+                vai::concat({ ckpt[prefix + "mlp.gate_proj.weight"], ckpt[prefix + "mlp.up_proj.weight"] }, langDt);
         }
         loadLinNoBias(block.ffn.out, prefix + "mlp.down_proj");
     }
