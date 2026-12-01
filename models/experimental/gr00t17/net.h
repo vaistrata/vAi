@@ -204,14 +204,14 @@ struct Net : public vai::NeuralNet
 
         input("inState") - stateEncoder - output("outStateFeatures");
 
-        input("inActions") -                                       "residual"/velocityHead;
-        input("inActions") - actionEncoder -                 "in1"/catStateActions;
-        input("inStateFeatures") -                           "in0"/catStateActions;
+        input("inStateFeatures") -           "in0"/catStateActions;
+        input("inActions") - actionEncoder - "in1"/catStateActions;
+        input("inActions") -                            "residual"/velocityHead;
         catStateActions - actionDiT - actionRows - actionDecoder - velocityHead - output("outActions");
 
         input("inActions") - stepTable;
         stepTable - ditCond -   "cond"/actionDiT;
-        stepTable - timeBias -  "timeBias"/actionEncoder;
+        stepTable - timeBias -   "timeBias"/actionEncoder;
         stepTable - positions - "positions"/actionEncoder;
         // clang-format on
 

@@ -36,10 +36,10 @@ class CacheManager : public vai::Node
     eva::ComputePipeline pipe_;
     eva::DescriptorSet descSet_;
 
-    eva::Buffer endPos_;      // keys the cache holds after this node, the attention's
-    eva::Buffer startPos_;    // where this forward writes; endPos_ unless setStartPos()
-    eva::Buffer done_;        // workgroups finished, reset by the last one
-    eva::Buffer positions_;   // MRoPE (t, h, w) per K row
+    eva::Buffer endPos_;       // keys the cache holds after this node, the attention's
+    eva::Buffer startPos_;     // where this forward writes; endPos_ unless setStartPos()
+    eva::Buffer done_;         // workgroups finished, reset by the last one
+    eva::Buffer positions_;    // MRoPE (t, h, w) per K row
     uint32_t gridWidth_ = 0;   // Grid2D tokens per row
     bool borrowedStart_ = false;
     uint32_t Tkv_ = 0;
@@ -59,8 +59,8 @@ public:
         uint32_t numKVHeads;
         uint32_t kvCacheSize = 0;   // rows, 0 = no cache; a ring rounds them up to Attention::kvRingAlign
         vai::Dtype kvCacheDtype = vai::Dtype::None;   // required with a cache
-        bool kvCacheRing = false;            // the rows keep the last positions, p at row p % rows
-        std::optional<RopeConfig> ropeCfg;   // K's rotation; absent: K is written as it is
+        bool kvCacheRing = false;                     // the rows keep the last positions, p at row p % rows
+        std::optional<RopeConfig> ropeCfg;            // K's rotation; absent: K is written as it is
     } config_;
 
     CacheManager(Config config);

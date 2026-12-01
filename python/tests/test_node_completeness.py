@@ -38,7 +38,6 @@ UNTESTED = frozenset(
         "TokenEmbeddingNode",
         "CyclicTableReaderNode",
         "RopeNode",
-        "AttentionNode",
         "TopKSamplingNode",
     }
 )
