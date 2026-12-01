@@ -58,8 +58,8 @@ Tensor c = a.reshape({M * N});   // Shape만 변경한 새로운 Tensor 생성
 
 `Tensor`는 데이터의 구조와 메모리 접근 범위를 관리하기 위해 **Shape, Dtype, Offset**을 사용합니다.
 
-- **Shape (`shape_`)**: Tensor의 차원과 각 차원의 크기를 나타냅니다. `numElements()`는 전체 원소 수를 계산하며, `numBytes()`는 원소 수에 Dtype별 원소 크기를 곱하여 데이터의 전체 바이트 크기를 반환합니다.
-- **Dtype (`dtype_`)**: Tensor에 저장되는 데이터의 타입을 나타냅니다. `TensorData` 생성 시 설정되며 이후 변경할 수 없습니다. 현재 지원하는 데이터 타입은 `Dtype::Fp32`와 `Dtype::Fp16`입니다.
+- **Shape (`shape_`)**: Tensor의 차원과 각 차원의 크기를 나타냅니다. `numElements()`는 전체 원소 수를 계산하며, `numBytes()`는 원소 수에 Dtype별 원소 크기를 곱하여 데이터의 전체 바이트 크기를 반환합니다. [양자화 Dtype](#13-양자화-dtype)에서는 `numBytes()`가 scale의 크기도 포함합니다.
+- **Dtype (`dtype_`)**: Tensor에 저장되는 데이터의 타입을 나타냅니다. `TensorData` 생성 시 설정되며 이후 변경할 수 없습니다. 현재 지원하는 데이터 타입은 `Dtype::Fp32`와 `Dtype::Fp16`이며, [양자화 가중치](#13-양자화-dtype)에는 `Dtype::Qint8`과 `Dtype::Qint4`를 사용합니다.
 - **Offset (`baseOffset_`)**: Tensor가 공유 데이터 저장소에서 접근할 시작 위치를 나타냅니다. Offset은 바이트가 아닌 **원소(Element) 단위**로 관리합니다. 실제 바이트 위치는 `byteOffset()`에서 Offset과 원소 크기를 곱하여 계산합니다.
 
 `baseOffset_`은 하나의 Device 버퍼에서 특정 데이터 구간을 참조할 때 사용합니다. 이를 통해 별도의 메모리를 할당하거나 데이터를 복사하지 않고 기존 버퍼의 일부를 사용할 수 있습니다.
@@ -104,6 +104,27 @@ flowchart TD
 ```
 
 GPU 버퍼의 할당, 반환 및 재사용 조건에 대한 자세한 내용은 [Tensor 메모리 생명주기](#8-대표적인-tensor-흐름-및-생명주기)를 참조하십시오.
+
+### 1.3 양자화 Dtype
+
+`Dtype::Qint8`과 `Dtype::Qint4`는 가중치를 양자화된 형태로 저장합니다. 양자화 Tensor의 Shape는 `[N, K]`이며, `K`는 32(`quantizeBlock`)의 배수여야 합니다. 하나의 버퍼에 모든 원소의 quant가 먼저 저장되고, 그 뒤에 행 방향으로 원소 32개 블록마다 Fp16 scale이 하나씩 저장됩니다. 원소의 값은 quant에 해당 블록의 scale을 곱한 값입니다.
+
+| Dtype | Quant | 원소 32개 블록당 바이트 |
+|---|---|---|
+| `Dtype::Qint8` | 부호 있는 8비트 정수 | 34 |
+| `Dtype::Qint4` | 4비트 정수 | 18 |
+
+양자화 Dtype에는 고정된 원소 크기가 없습니다. `bytesPerElement()`는 0을 반환하며, `numBytes()`는 scale을 포함하는 `tensorBytes()`를 통해 크기를 계산합니다.
+
+양자화 Tensor는 float 데이터로부터 생성하며, 생성한 이후에는 그대로 사용합니다.
+
+- **로드**: `Tensor(SafetensorRef, Dtype)`와, `SafetensorRef`를 받는 `concat()`, `slice()` 함수는 Safetensors 파일의 float 텐서를 읽으면서 양자화합니다. 파일의 텐서를 구간별로 읽으므로 float 데이터 전체를 메모리에 보유하지 않습니다.
+- **값 설정**: `setFloats()`는 이미 메모리에 있는 Fp32 값을 양자화합니다.
+- **유한하지 않은 값**: NaN과 무한대는 양자화할 수 없으므로, 이러한 값을 로드하거나 설정하면 `std::runtime_error`가 발생합니다.
+
+**양자화 Tensor는 원소를 이동하거나 다르게 해석하는 연산을 지원하지 않습니다.** `reshape()`, `view()`, `permute()`, `split()`, 멤버 `concat()`, `setData<T>()`는 양자화 Tensor를 받지 않으며, 양자화 Tensor를 다시 float Dtype으로 변환하지 않습니다.
+
+양자화 Dtype은 가중치를 위한 것입니다. [`Linear`](../06-nodes.md#linear)와 [`TokenEmbedding`](../06-nodes.md#tokenembedding)은 `weight` Slot의 양자화 Tensor를 읽습니다. 넷의 `wDefaultDtype`과 `oDefaultDtype`은 float Dtype이어야 합니다.
 
 ## 2. 상태
 
@@ -170,9 +191,15 @@ Tensor half(parser["fc.weight"], Dtype::Fp16); // Fp16으로 변환하여 생성
 
 BF16은 Tensor의 독립적인 Dtype으로 사용하지 않습니다. 목표 Dtype을 지정하지 않으면 Fp32로 변환하여 로드합니다.
 
+목표 Dtype을 `Dtype::Qint8` 또는 `Dtype::Qint4`로 지정하면 로드 과정에서 데이터를 양자화합니다. 파일의 텐서는 `[N, K]`이고 `K`가 32의 배수여야 합니다. 자세한 내용은 [양자화 Dtype](#13-양자화-dtype)을 참조하십시오.
+
+```cpp
+Tensor q(parser["fc.weight"], Dtype::Qint8);   // Qint8로 양자화하여 생성
+```
+
 로드한 Tensor는 Host 메모리에 데이터를 보유하며, Device 버퍼는 아직 할당되지 않습니다.
 
-가중치를 사용할 때는 연산 Node가 요구하는 Shape를 확인해야 합니다. 파일에 저장된 데이터의 Shape가 연산에 필요한 구조와 다르면 `permute()`, `reshape()` 등의 연산으로 조정할 수 있습니다. 가중치의 Dtype은 Tensor가 정하고, Node는 Slot에 들어온 Tensor의 Dtype을 읽습니다. 제공 모델의 로더는 가중치를 넷의 `wDefaultDtype`으로, 정규화 계수를 Fp32로 로드합니다.
+가중치를 사용할 때는 연산 Node가 요구하는 Shape를 확인해야 합니다. 파일에 저장된 데이터의 Shape가 연산에 필요한 구조와 다르면 `permute()`, `reshape()` 등의 연산으로 조정할 수 있습니다. 가중치의 Dtype은 Tensor가 정하고, Node는 Slot에 들어온 Tensor의 Dtype을 읽습니다. 제공 모델의 로더는 가중치를 넷의 `wDefaultDtype`으로, 정규화 계수를 Fp32로 로드합니다. [Llama 3](../04-models/llama3.md#runtimeconfig)와 [Gemma 3](../04-models/gemma3.md#runtimeconfig)는 언어 모델의 Linear 가중치를 양자화 Dtype으로 로드할 수도 있습니다.
 
 ```cpp
 // weightDtype은 가중치를 로드할 Dtype (예: net.config().wDefaultDtype)
@@ -353,6 +380,8 @@ Host → Device 전송 과정에서는 CPU 메모리 복사와 GPU 데이터 전
 | `Tensor::permute()` | 축 순서 변경 및 데이터 재배열 | 새로운 Host 데이터 생성 |
 | `Tensor::split()` | 첫 번째 축을 기준으로 Tensor 분할 | 분할된 구간마다 새로운 Host 데이터 생성 |
 | `Tensor::concat()` | 첫 번째 축을 기준으로 여러 Tensor 결합 | 새로운 Host 데이터 생성 |
+
+이 연산들은 float Dtype의 Tensor에 사용합니다. [양자화 Tensor](#13-양자화-dtype)는 이 연산들을 지원하지 않습니다.
 
 ### 6.1 데이터 공유 연산
 

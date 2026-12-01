@@ -58,8 +58,8 @@ Changes to data in a shared `TensorData` are visible through all Tensors that re
 
 `Tensor` uses **Shape, Dtype, and Offset** to manage data structure and memory access ranges.
 
-- **Shape (`shape_`)**: Describes the Tensor's dimensions and their sizes. `numElements()` computes the total element count, and `numBytes()` multiplies it by the element size for the Dtype to return the total data size in bytes.
-- **Dtype (`dtype_`)**: Describes the type of data stored in the Tensor. It is set when `TensorData` is created and cannot be changed afterward. The currently supported data types are `Dtype::Fp32` and `Dtype::Fp16`.
+- **Shape (`shape_`)**: Describes the Tensor's dimensions and their sizes. `numElements()` computes the total element count, and `numBytes()` multiplies it by the element size for the Dtype to return the total data size in bytes. For a [quantized Dtype](#13-quantized-dtypes), `numBytes()` also counts the scales.
+- **Dtype (`dtype_`)**: Describes the type of data stored in the Tensor. It is set when `TensorData` is created and cannot be changed afterward. The currently supported data types are `Dtype::Fp32` and `Dtype::Fp16`, and `Dtype::Qint8` and `Dtype::Qint4` for [quantized weights](#13-quantized-dtypes).
 - **Offset (`baseOffset_`)**: Specifies where the Tensor starts accessing the shared data storage. It is measured in **elements, not bytes**. `byteOffset()` computes the byte position by multiplying the Offset by the element size.
 
 `baseOffset_` is used to reference a specific range within one Device buffer. It allows part of an existing buffer to be used without allocating separate memory or copying data.
@@ -104,6 +104,27 @@ flowchart TD
 ```
 
 For GPU buffer allocation, return, and reuse conditions, see [Tensor memory lifecycle](#8-typical-tensor-flows-and-lifecycles).
+
+### 1.3 Quantized Dtypes
+
+`Dtype::Qint8` and `Dtype::Qint4` store a weight in quantized form. A quantized Tensor has the Shape `[N, K]`, with `K` a multiple of 32 (`quantizeBlock`). One buffer holds the quant of every element, followed by one Fp16 scale for each block of 32 elements along a row. An element's value is its quant multiplied by its block's scale.
+
+| Dtype | Quant | Bytes per block of 32 elements |
+|---|---|---|
+| `Dtype::Qint8` | Signed 8-bit integer | 34 |
+| `Dtype::Qint4` | 4-bit integer | 18 |
+
+A quantized Dtype has no fixed element size. `bytesPerElement()` returns 0 for it, and `numBytes()` computes the size through `tensorBytes()`, which includes the scales.
+
+A quantized Tensor is created from float data and then used as it is.
+
+- **Loading**: `Tensor(SafetensorRef, Dtype)` and the `concat()` and `slice()` functions that take `SafetensorRef`s quantize a float tensor of a Safetensors file as they read it. The file's tensor is read part by part, so the float data is never held in memory as a whole.
+- **Setting values**: `setFloats()` quantizes Fp32 values that are already in memory.
+- **Non-finite values**: A NaN or an infinity cannot be quantized, so loading or setting one throws `std::runtime_error`.
+
+**A quantized Tensor does not support operations that move or reinterpret its elements.** `reshape()`, `view()`, `permute()`, `split()`, the member `concat()`, and `setData<T>()` do not accept a quantized Tensor, and a quantized Tensor is not converted back to a float Dtype.
+
+The quantized Dtypes are for weights. [`Linear`](../06-nodes.md#linear) and [`TokenEmbedding`](../06-nodes.md#tokenembedding) read a quantized Tensor in their `weight` slot. A net's `wDefaultDtype` and `oDefaultDtype` must remain float Dtypes.
 
 ## 2. State
 
@@ -170,9 +191,15 @@ The supported data types are:
 
 BF16 is not a separate Tensor Dtype. Without a target Dtype, it is converted to Fp32 during loading.
 
+A target of `Dtype::Qint8` or `Dtype::Qint4` quantizes the data during loading. The file's tensor must be `[N, K]` with `K` a multiple of 32. See [Quantized Dtypes](#13-quantized-dtypes).
+
+```cpp
+Tensor q(parser["fc.weight"], Dtype::Qint8);   // Quantize to Qint8 during construction
+```
+
 The loaded Tensor holds data in Host memory; no Device buffer has been allocated yet.
 
-When using weights, check the Shape required by the operation Node. If the file's data Shape differs from the required structure, it can be adjusted with operations such as `permute()` and `reshape()`. A weight's Dtype is set by its Tensor, and the Node reads the Dtype of the Tensor in the slot. The loaders of the provided models load weights at the net's `wDefaultDtype` and normalization coefficients at Fp32.
+When using weights, check the Shape required by the operation Node. If the file's data Shape differs from the required structure, it can be adjusted with operations such as `permute()` and `reshape()`. A weight's Dtype is set by its Tensor, and the Node reads the Dtype of the Tensor in the slot. The loaders of the provided models load weights at the net's `wDefaultDtype` and normalization coefficients at Fp32. [Llama 3](../04-models/llama3.md#runtimeconfig) and [Gemma 3](../04-models/gemma3.md#runtimeconfig) can load the Linear weights of the language model as a quantized Dtype instead.
 
 ```cpp
 // weightDtype is the Dtype to load the weight at (e.g. net.config().wDefaultDtype)
@@ -353,6 +380,8 @@ Each operation either shares the existing `TensorData` or creates new Host data 
 | `Tensor::permute()` | Change axis order and rearrange data | Creates new Host data |
 | `Tensor::split()` | Split a Tensor along the first axis | Creates new Host data for each segment |
 | `Tensor::concat()` | Join multiple Tensors along the first axis | Creates new Host data |
+
+These operations apply to Tensors with a float Dtype. A [quantized Tensor](#13-quantized-dtypes) does not support them.
 
 ### 6.1 Data sharing operations
 

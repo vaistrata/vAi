@@ -38,15 +38,25 @@ All sizes use `headDim` 256. 270M and 1B are text-only, with `maxTrainedContext`
 
 ### RuntimeConfig
 
-This determines the dtype and the amount of KV cache to allocate, and the unit in which a prompt is fed. If `maxRuntimeContext` is omitted, it uses `maxTrainedContext`; specifying a value allocates only that amount to save memory. The demo and the chat example reduce it to 4,096.
+This determines the dtype and the amount of KV cache to allocate, the unit in which a prompt is fed, and whether the language model's weights are quantized as they are loaded. If `maxRuntimeContext` is omitted, it uses `maxTrainedContext`; specifying a value allocates only that amount to save memory. The demo and the chat example reduce it to 4,096.
 
 | Field | Default |
 |---|---|
 | `kvCacheDtype` | `Dtype::Fp16` |
 | `maxRuntimeContext` | `uint32_t(-1)`: up to `maxTrainedContext` |
 | `prefillChunk` | `512` (`0`: `slidingWindow`) |
+| `languageLinearQuantType` | `QuantType::None`: weights are loaded at `wDefaultDtype` |
 
 A prompt is fed in chunks of `prefillChunk` tokens. A chunk never splits an image, so with `vision` set, `prefillChunk` must be at least 256, the number of tokens one image takes.
+
+Setting `languageLinearQuantType` to `QuantType::Qint8` or `QuantType::Qint4` makes the loader quantize the language model's Linear weights as it reads the checkpoint (see [Quantized Dtypes](../03-usage/tensor.md#13-quantized-dtypes)). The checkpoint is the same float file, so no separately quantized file is needed. The weight of `embedding`, which `lmHead` shares, is loaded as Qint8 with either value, and each norm's parameters remain Fp32. `visionEncoder` and `projector` keep `wDefaultDtype`.
+
+```cpp
+gemma3::Net net({ .device = device }, modelCfg, {
+    .maxRuntimeContext    = 4096,
+    .languageLinearQuantType = QuantType::Qint4,
+});
+```
 
 ## vAi graph
 

@@ -36,13 +36,23 @@ Both sizes use `vocabSize` 128,256 and `maxTrainedContext` 131,072. They also sh
 
 ### RuntimeConfig
 
-This determines the dtype and the amount of KV cache to allocate, and the unit in which a prompt is fed. If `maxRuntimeContext` is omitted, it uses `maxTrainedContext`; specifying a value allocates only that amount to save memory. Allocating the full trained context of 131,072 requires too much memory, so the demo and benchmarks reduce it to 4,096 (the same value as `n_ctx` in the llama.cpp benchmark).
+This determines the dtype and the amount of KV cache to allocate, the unit in which a prompt is fed, and whether the weights are quantized as they are loaded. If `maxRuntimeContext` is omitted, it uses `maxTrainedContext`; specifying a value allocates only that amount to save memory. Allocating the full trained context of 131,072 requires too much memory, so the demo and benchmarks reduce it to 4,096 (the same value as `n_ctx` in the llama.cpp benchmark).
 
 | Field | Default |
 |---|---|
 | `kvCacheDtype` | `Dtype::Fp16` |
 | `maxRuntimeContext` | `uint32_t(-1)`: up to `maxTrainedContext` |
 | `prefillChunk` | `0`: the whole prompt in one pass |
+| `languageLinearQuantType` | `QuantType::None`: weights are loaded at `wDefaultDtype` |
+
+Setting `languageLinearQuantType` to `QuantType::Qint8` or `QuantType::Qint4` makes the loader quantize the Linear weights as it reads the checkpoint (see [Quantized Dtypes](../03-usage/tensor.md#13-quantized-dtypes)). The checkpoint is the same float file, so no separately quantized file is needed. The weight of `embedding`, which `lmHead` shares, is loaded as Qint8 with either value, and each `RmsNorm`'s scale remains Fp32.
+
+```cpp
+llama3::Net net({ .device = device }, modelCfg, {
+    .maxRuntimeContext    = 4096,
+    .languageLinearQuantType = QuantType::Qint4,
+});
+```
 
 ## vAi graph
 
