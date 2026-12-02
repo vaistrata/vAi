@@ -214,12 +214,20 @@ struct Decoder : public vai::NodeGroup
         defineSlot("out0", finalNorm.slot("out0"));
     }
 
+    // The conv blocks' count of the tokens ahead of a forward, which the caller writes.
+    // Each attention block's cache advances a count of its own.
     void setKvCacheCounter(eva::Buffer buffer)
     {
-        for (auto& block : attnBlocks)
-            block.mhAttn.setKvCacheCounter(buffer);
         for (auto& block : convBlocks)
             block.setKvCacheCounter(buffer);
+    }
+
+    // Empties every attention block's cache. Call after sync(): the GPU may still be reading the counts.
+    void resetCache()
+    {
+        for (auto& block : attnBlocks)
+            if (block.mhAttn.cacheMgr)
+                *(uint32_t*)block.mhAttn.cacheMgr->endPos().map() = 0;
     }
 
     void setCausalMask(eva::Buffer buffer)

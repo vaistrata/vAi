@@ -65,7 +65,7 @@ void setProfileTags(lfm2vl::Net& net)
     const uint32_t Dkv = trf.numKVHeads * trf.headDim;
     const uint32_t Dff = trf.ffnHiddenDim;
 
-    // The QK norm and RoPE nodes are optional members of the attention block.
+    // The QK norm and cache manager nodes are optional members of the attention block.
     auto tagOptional = [](auto& node, const char* tag) {
         if (node)
             node->setProfileTag(tag);
@@ -78,8 +78,7 @@ void setProfileTags(lfm2vl::Net& net)
         b.mhAttn.projV.setProfileTag(lin("Text", D, Dkv));
         tagOptional(b.mhAttn.normQ, "Text.QKNorm");
         tagOptional(b.mhAttn.normK, "Text.QKNorm");
-        tagOptional(b.mhAttn.ropeQ, "Text.Rope");
-        tagOptional(b.mhAttn.ropeK, "Text.Rope");
+        tagOptional(b.mhAttn.cacheMgr, "Text.CacheManager");
         b.mhAttn.attn.setProfileTag("Text.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Text", Dq, D));
         b.norm2.setProfileTag("Text.RmsNorm");

@@ -16,7 +16,6 @@
 #include "vai/nodes/token-embedding.h"
 #include "vai/nodes/topk-sampling.h"
 #include <algorithm>
-#include <cstdlib>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -88,7 +87,7 @@ struct Net : public vai::NeuralNet
 
     vai::node::TopKSampling topkSampling;
 
-    eva::Buffer kvCacheCounter;
+    eva::Buffer kvCacheCounter;   // the tokens ahead of a forward, the conv blocks'; the host writes it
     eva::Buffer causalMask;   // the decoder's, causal throughout; the SigLIP2 encoder takes none
 
     std::vector<float> posTable;   // [posTableSide^2, Dv], the checkpoint's; loadWeights fills it
@@ -124,7 +123,17 @@ struct Net : public vai::NeuralNet
         catTokens - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
 
-        kvCacheCounter = vai::createKvCacheCounter(device());
+        // A conv block reads the count of the tokens ahead of a forward (0: a sequence
+        // starts), and every one of them has to read the same count. The attention
+        // blocks' caches advance their own on the GPU while the forward runs, so a conv
+        // block behind one would read a count past this forward's tokens and miss the
+        // start: the host keeps this one and writes it ahead of each forward.
+        kvCacheCounter = device().createBuffer({
+            .size = sizeof(uint32_t),
+            .usage = eva::BUFFER_USAGE::UNIFORM_BUFFER,
+            .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT,
+        });
+        *(uint32_t*)kvCacheCounter.map() = 0;
         decoder.setKvCacheCounter(kvCacheCounter);
 
         causalMask = vai::createCausalMask(device(), 1);
@@ -215,9 +224,10 @@ struct Net : public vai::NeuralNet
 
     void resetCache()
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
+        sync();   // The GPU may still be reading kvCacheCounter and the caches' counts.
         tokensSoFar_ = 0;
         *(uint32_t*)kvCacheCounter.map() = 0;
+        decoder.resetCache();
     }
 
 private:
@@ -294,9 +304,6 @@ private:
         tokensSoFar_ += rows;
 
         decoder.setGateOpen(nextTokenId != nullptr);
-
-        if (nextTokenId)
-            topkSampling.setUniform((float)std::rand() / ((float)RAND_MAX + 1.0f));
 
         vai::TensorRefDict outputs;
         if (nextTokenId)
