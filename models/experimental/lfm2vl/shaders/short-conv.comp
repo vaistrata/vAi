@@ -1,0 +1,118 @@
+/*=============================================================================
+ short-conv.comp: LFM2 gated short convolution (kernel L), fused.
+     Bx[t, c] = B[t, c] * x[t, c]
+     O[t, c]  = C[t, c] * sum_{k=0..L-1} w[c, k] * Bx[t - (L-1) + k, c]
+   where B, C, x are the three column blocks of the in_proj output, and Bx at
+   a position < 0 reads the carried conv state (the previous L-1 tokens). Tap
+   order matches HF Conv1d(groups=C) / ggml_ssm_conv (w[0] = oldest).
+
+ Layout
+  - I (in0) [T, 3C] = in_proj output, columns [B | C | x]; O (out0) [T, C].
+    fp32 or fp16 each (typeI / typeO), through same-binding aliases.
+  - STATE [C, L-1] fp32, persistent: Bx of the last L-1 tokens of the stream,
+    so chunked prefill and decode continue across forwards.
+  - w (weight [C, L]) fp32 or fp16 (typeW).
+  - kvCacheCount == 0 marks a sequence start: the carried state is ignored
+    (read as zero), so a reset only zeroes the counter, never this buffer. A
+    null counter binding reads as 0, so a node without one starts afresh on
+    every forward.
+
+ Threads: x = channel (adjacent lanes read adjacent columns, coalesced), y =
+ a tile of tileT tokens walked serially with the last L-1 Bx kept in
+ registers. Only tile 0 reads the old state and only tile 0 writes the new
+ one, after its own reads, so no workgroup can see a half-updated state.
+
+ Bindings: O=0, I=1, STATE=2, W=3, kvCacheCount=4.
+ Dispatch (host): dispatch(ceil(C / 64), ceil(T / tileT)).
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "common/spec_constants.h"
+
+layout(constant_id = 0)              const uint convLen = 3u;          // L (= conv_L_cache)
+layout(constant_id = 1)              const uint tileT   = 32u;         // tokens per workgroup row
+layout(constant_id = SPEC_ID_TYPE_O) const uint typeO   = DTYPE_F32;
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI   = DTYPE_F32;
+layout(constant_id = SPEC_ID_TYPE_W) const uint typeW   = DTYPE_F32;
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float     bufferO_f32[]; };   // out [T, C]
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F16 { float16_t bufferO_f16[]; };
+layout(set = 0, binding = 1) restrict readonly  buffer I_BUF_F32 { float     bufferI_f32[]; };   // in  [T, 3C]
+layout(set = 0, binding = 1) restrict readonly  buffer I_BUF_F16 { float16_t bufferI_f16[]; };
+layout(set = 0, binding = 2) restrict           buffer STATE_BUF { float     bufferState[]; };   // state [C, L-1]
+layout(set = 0, binding = 3) restrict readonly  buffer W_BUF_F32 { float     bufferW_f32[]; };   // weight [C, L]
+layout(set = 0, binding = 3) restrict readonly  buffer W_BUF_F16 { float16_t bufferW_f16[]; };
+layout(set = 0, binding = 4) uniform UB { uint kvCacheCount; };   // 0 = sequence start
+
+layout(push_constant) uniform PushConstants {
+    uint T;   // tokens in this forward
+    uint C;   // channels (= hidden size)
+};
+
+const uint MAX_L = 9u;   // the node asserts convLen <= MAX_L
+
+float readI(uint i) { return typeI == DTYPE_F32 ? bufferI_f32[i] : float(bufferI_f16[i]); }
+float readW(uint i) { return typeW == DTYPE_F32 ? bufferW_f32[i] : float(bufferW_f16[i]); }
+void writeO(uint i, float v)
+{
+    if (typeO == DTYPE_F32) bufferO_f32[i] = v;
+    else                    bufferO_f16[i] = float16_t(v);
+}
+
+// Bx at stream position t (t >= 0, inside this forward).
+float bx(uint t, uint c) { return readI(t * 3u * C + c) * readI(t * 3u * C + 2u * C + c); }
+
+void main()
+{
+    const uint c = gl_GlobalInvocationID.x;
+    if (c >= C) return;
+
+    const uint Lm1 = convLen - 1u;
+    const uint t0 = gl_WorkGroupID.y * tileT;
+    const uint t1 = min(t0 + tileT, T);
+    const bool fresh = kvCacheCount == 0u;
+
+    float w[MAX_L];
+    for (uint k = 0u; k < convLen; ++k)
+        w[k] = readW(c * convLen + k);
+
+    // win[j] = Bx at position t0 - Lm1 + j, the L-1 tokens ahead of the tile.
+    float win[MAX_L];
+    float oldState[MAX_L];
+    for (uint j = 0u; j < Lm1; ++j)
+    {
+        oldState[j] = fresh ? 0.0 : bufferState[c * Lm1 + j];
+        const int p = int(t0) - int(Lm1) + int(j);
+        win[j] = (p >= 0) ? bx(uint(p), c) : oldState[uint(int(Lm1) + p)];
+    }
+
+    for (uint t = t0; t < t1; ++t)
+    {
+        const float cur = bx(t, c);
+        float acc = 0.0;   // oldest tap first, as Conv1d sums
+        for (uint k = 0u; k < Lm1; ++k)
+            acc += w[k] * win[k];
+        acc += w[Lm1] * cur;
+        writeO(t * C + c, readI(t * 3u * C + C + c) * acc);
+
+        for (uint k = 0u; k + 1u < Lm1; ++k)
+            win[k] = win[k + 1u];
+        if (Lm1 > 0u)
+            win[Lm1 - 1u] = cur;
+    }
+
+    // New carried state = Bx of the stream's last L-1 tokens; tile 0 only.
+    if (gl_WorkGroupID.y == 0u)
+    {
+        for (uint j = 0u; j < Lm1; ++j)
+        {
+            const int p = int(T) - int(Lm1) + int(j);
+            bufferState[c * Lm1 + j] = (p >= 0) ? bx(uint(p), c)
+                                                : oldState[uint(int(Lm1) + p)];   // T < L-1
+        }
+    }
+}

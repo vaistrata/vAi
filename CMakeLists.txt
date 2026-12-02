@@ -139,6 +139,9 @@ if(VAI_BUILD_BENCH)
     add_subdirectory(benchmarks/llama3)
     add_subdirectory(benchmarks/gemma3)
 
+    # VLM benchmarks
+    add_subdirectory(benchmarks/lfm2vl)
+
     # VLA benchmarks
     add_subdirectory(benchmarks/pi05)
 
