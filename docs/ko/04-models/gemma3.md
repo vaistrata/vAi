@@ -20,7 +20,7 @@ gemma3::Net net({
 
 ### NeuralNetConfig
 
-Gemma 3는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터만 fp32로 읽습니다.
+Gemma 3는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터만 fp32로 읽습니다. 잔차 스트림에 놓인 노드(`embedding`, 블록마다 `mhAttn.projOut`, `norm2`, `ffn.out`, `norm4`, 마지막 블록의 `lastRow`)의 출력은 `oDefaultDtype`과 상관없이 fp32로 고정합니다. 스트림의 값이 fp16 범위(65504)를 넘기 때문입니다.
 세부사항은 [신경망](../03-usage/neural-net.md) 참조.
 
 ### ModelConfig

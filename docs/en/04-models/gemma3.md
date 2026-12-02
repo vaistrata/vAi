@@ -20,7 +20,7 @@ gemma3::Net net({
 
 ### NeuralNetConfig
 
-Gemma 3 uses the defaults; the loader reads each norm's parameters at fp32.
+Gemma 3 uses the defaults; the loader reads each norm's parameters at fp32. The outputs of the nodes on the residual stream (`embedding`, each block's `mhAttn.projOut`, `norm2`, `ffn.out` and `norm4`, and the last block's `lastRow`) are pinned to fp32 regardless of `oDefaultDtype`: the stream's values pass the fp16 range (65504).
 For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
