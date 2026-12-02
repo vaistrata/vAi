@@ -166,16 +166,18 @@ struct Transformer : public vai::NodeGroup
         defineSlot("out0", finalNorm.slot("out0"));
     }
 
-    void setKvCacheCounter(eva::Buffer buffer)
+    // Empties every block's cache. Call after sync(): the GPU may still be reading the counts.
+    void resetCache()
     {
         for (auto& block : blocks)
-            block.mhAttn.setKvCacheCounter(buffer);
+            if (block.mhAttn.cacheMgr)
+                *(uint32_t*)block.mhAttn.cacheMgr->endPos().map() = 0;
     }
 
     void setCausalMask(eva::Buffer globalMask, eva::Buffer localMask)
     {
         for (auto& block : blocks)
-            block.mhAttn.attn.setCausalMask(block.mhAttn.attn.config_.kvCacheRing ? localMask : globalMask);
+            block.mhAttn.attn.setCausalMask(block.mhAttn.attn.config_.ringKeys ? localMask : globalMask);
     }
 
     // Closing it drops the last block's FFN and everything past it, finalNorm included.

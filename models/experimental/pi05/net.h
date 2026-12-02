@@ -36,8 +36,6 @@ struct PrefillNet : public vai::NeuralNet
     vai::node::Concat catCamsPrompt;
     LanguageEncoder languageEncoder;
 
-    eva::Buffer kvCacheCounter;
-
     PrefillNet(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg)
     : NeuralNet(netCfg)
     , patchEmbed({
@@ -70,8 +68,6 @@ struct PrefillNet : public vai::NeuralNet
         // clang-format on
 
         languageEncoder.setGateOpen(false);
-        kvCacheCounter = vai::createKvCacheCounter(device());
-        languageEncoder.setKvCacheCounter(kvCacheCounter);
     }
 
     uint32_t prefixLength_ = 0;
@@ -82,10 +78,10 @@ struct PrefillNet : public vai::NeuralNet
         const uint32_t cameras = images.shape()[0];
         VAI_ASSERT(cameras >= 1 && cameras <= modelCfg.maxCameras);
         VAI_ASSERT(promptTokenIds.shape()[0] <= modelCfg.maxPromptTokens);
-        sync();   // The GPU may still be reading kvCacheCounter.
+        sync();   // The GPU may still be reading the caches' counts.
 
         prefixLength_ = cameras * modelCfg.visionTrf.numPatches() + promptTokenIds.shape()[0];
-        *(uint32_t*)kvCacheCounter.map() = 0;
+        languageEncoder.resetCache();
 
         (*this)({ { "inImages", images }, { "inPromptTokens", promptTokenIds } }, {}, false);
     }
@@ -101,8 +97,6 @@ struct DecodeNet : public vai::NeuralNet
     vai::node::CyclicTableReader condTable;
     group::ActionDecoder actionDecoder;
     vai::node::Linear velocityHead;
-
-    eva::Buffer kvCacheCounter;
 
     DecodeNet(
         const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg,
@@ -131,16 +125,19 @@ struct DecodeNet : public vai::NeuralNet
         input("inActions") - condTable - "cond"/actionDecoder;
         // clang-format on
 
-        kvCacheCounter = vai::createKvCacheCounter(device());
-        actionDecoder.setKvCacheCounter(kvCacheCounter);
-
-        // The prefill's cache, shared across the two nets: whichever runs first binds it.
+        // The prefill's cache, shared across the two nets: whichever runs first binds it. The expert writes
+        // its tokens after the prefix, every step at the same rows: it reads where to start from the
+        // prefix's count and leaves that count be.
         for (uint32_t i = 0; i < modelCfg.languageTrf.nBlocks; ++i)
         {
-            auto& encAttn = prefillNet.languageEncoder.blocks[i].mhAttn.attn;
-            auto& decAttn = actionDecoder.blocks[i].mhAttn.attn;
-            decAttn["K_cache"] = encAttn["K_cache"];
-            decAttn["V_cache"] = encAttn["V_cache"];
+            auto& enc = prefillNet.languageEncoder.blocks[i].mhAttn;
+            auto& dec = actionDecoder.blocks[i].mhAttn;
+            VAI_ASSERT(enc.cacheMgr && dec.cacheMgr);
+            if (!enc.cacheMgr || !dec.cacheMgr)
+                continue;
+            (*dec.cacheMgr)["K_cache"] = (*enc.cacheMgr)["K_cache"];
+            (*dec.cacheMgr)["V_cache"] = (*enc.cacheMgr)["V_cache"];
+            dec.setStartPos(enc.cacheMgr->endPos());
         }
 
         velocityHead.setODtype(vai::Dtype::Fp32, dtypeKey());
@@ -148,12 +145,11 @@ struct DecodeNet : public vai::NeuralNet
 
     // Input: action [actionChunk, actionDim], initialized with noise.
     // Output: denoised actions in the same GPU tensor.
-    void decode(vai::Tensor* action, uint32_t prefixLength, uint32_t denoiseSteps)
+    void decode(vai::Tensor* action, uint32_t denoiseSteps)
     {
         VAI_ASSERT(action);
 
-        sync();   // The GPU may still be reading kvCacheCounter.
-        *(uint32_t*)kvCacheCounter.map() = prefixLength;
+        sync();   // The GPU may still be reading condTable's counter.
         condTable.rewind();
 
         for (uint32_t step = 0; step < denoiseSteps; ++step)
@@ -204,7 +200,7 @@ struct Net
             decodeNet.invalidateCommandBuffer();
     }
 
-    void decode(vai::Tensor* action) { decodeNet.decode(action, prefillNet.prefixLength_, runtimeCfg.denoiseSteps); }
+    void decode(vai::Tensor* action) { decodeNet.decode(action, runtimeCfg.denoiseSteps); }
 
     // Input: images and promptTokenIds as prefill() takes them, action as decode() takes it.
     // Output: the action chunk in the same GPU tensor.

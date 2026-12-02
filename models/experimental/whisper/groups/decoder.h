@@ -98,8 +98,8 @@ struct DecoderLayer : public vai::NodeGroup
 // Input:  in0 [T] token ids; crossK<i> / crossV<i> [H, audioContext, Dh]
 // Output: out0 [1] next token id
 //
-// The caller owns the KV-cache counter and the causal mask and hands them over with
-// setKvCacheCounter() / setCausalMask().
+// Each self-attention's cache advances its own count, which the position table reads.
+// The caller owns the causal mask and hands it over with setCausalMask().
 /////////////////////////////////////////////////////////////////////////////////////////
 struct Decoder : public vai::NodeGroup
 {
@@ -148,13 +148,17 @@ struct Decoder : public vai::NodeGroup
             defineSlot("crossV" + std::to_string(i), layers[i].slot("crossV"));
         }
         defineSlot("out0", argmax.slot("out0"));
+
+        if (const auto& cacheMgr = layers.front().selfAttn.cacheMgr)
+            embedding.setKvCacheCounter(cacheMgr->endPos());
     }
 
-    void setKvCacheCounter(eva::Buffer buffer)
+    // Empties every layer's cache. Call after sync(): the GPU may still be reading the counts.
+    void resetCache()
     {
-        embedding.setKvCacheCounter(buffer);
         for (auto& layer : layers)
-            layer.selfAttn.setKvCacheCounter(buffer);
+            if (layer.selfAttn.cacheMgr)
+                *(uint32_t*)layer.selfAttn.cacheMgr->endPos().map() = 0;
     }
 
     void setCausalMask(eva::Buffer buffer)

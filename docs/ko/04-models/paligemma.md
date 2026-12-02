@@ -111,12 +111,12 @@ input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 #### MultiHeadAttention
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
+input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-- **`encoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE가 없어 `ropeQ`, `ropeK`가 생기지 않습니다.
+- **`encoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE도 KV 캐시도 없어 `cacheMgr`가 생기지 않습니다.
 - **`decoder`**: GQA로 쿼리 8개 헤드가 K/V 1개 헤드를 공유합니다. RoPE(base 10,000)는 Q와 K에만 적용됩니다.
 
 두 경우 모두 QK 정규화를 쓰지 않으므로 `normQ`, `normK`는 생기지 않습니다. `projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.

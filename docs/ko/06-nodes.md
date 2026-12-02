@@ -1,6 +1,6 @@
 # 제공 노드들
 
-빌트인 노드 29종. 개념은 [노드(Node)](03-usage/node.md)를, 새 노드를 만드는 법은 [커스텀 노드와 커널](contributing/nodes.md)을 참조하세요.
+빌트인 노드 30종. 개념은 [노드(Node)](03-usage/node.md)를, 새 노드를 만드는 법은 [커스텀 노드와 커널](contributing/nodes.md)을 참조하세요.
 
 ## 목록
 
@@ -9,7 +9,8 @@
 | [Activation](#activation) | Applies an element-wise activation. | `activation.comp` |
 | [Add](#add) | element-wise addition for residual connections | `add.comp` |
 | [Argmax](#argmax) | Row-wise argmax / greedy sampling | `argmax.comp` |
-| [Attention](#attention) | fused KV cache append + causal attention (GQA), split between five paths | `attention-cm-xe3.comp`, `attention-append-xe3.comp`, `linear-cm-xe3.comp`, `attention-prep-xe3.comp`, `attention-softmax-xe3.comp`, `attention-fa-intel.comp`, `attention-fa-cm-intel.comp`, `attention-fa-cm.comp`, `attention-fa.comp`, `attention-fa-reduce-intel.comp`, `attention-fa-reduce.comp`, `attention.comp` |
+| [Attention](#attention) | causal attention (GQA) over K / V rows, split between five paths | `attention-cm-xe3.comp`, `linear-cm-xe3.comp`, `attention-prep-xe3.comp`, `attention-softmax-xe3.comp`, `attention-fa-intel.comp`, `attention-fa-cm-intel.comp`, `attention-fa-cm.comp`, `attention-fa.comp`, `attention-fa-reduce-intel.comp`, `attention-fa-reduce.comp`, `attention.comp`, `rope.comp` |
+| [CacheManager](#cachemanager) | K turned by RoPE and K / V written into a KV cache from the start position to the end position, which the node then writes, in one dispatch; without a cache, K turned alone | `cache-manager.comp` |
 | [Concat](#concat) | join inputs along one axis | `concat.comp` |
 | [Convolution](#convolution) | 2D convolution with device-selected direct, implicit, or Winograd plans | `conv-k1s1-gemm-cm.comp`, `conv-k1s1-gemm.comp`, `conv-k3s2-gemm-cm.comp`, `conv-k3s1-implicit-gemm-cm.comp`, `conv-k3s2-implicit-gemm-cm.comp`, `conv-k3s1-implicit-gemm.comp`, `conv-implicit-gemm.comp`, `conv-k7s2-direct.comp`, `conv-k7s2-direct-weight.comp`, `conv-implicit-gemm-cm.comp`, `conv-k3s2-gemm.comp`, `cm-transform.comp`, `conv-k3s1-winograd-filter-transform.comp`, `conv-k3s1-winograd-input.comp`, `conv-k3s1-winograd-output.comp`, `bn-reduce.comp`, `conv-k3s1-winograd-gemm.comp`, `conv-k3s1-winograd-gemm-cm.comp` |
 | [CyclicTableReader](#cyclictablereader) | read successive table rows, wrapping at the end | `cyclic-table-reader.comp` |
@@ -134,13 +135,13 @@ in0[m, :]. Output elements are raw uint32 values, not fp32 numeric values.
 
 ## Attention
 
-fused KV cache append + causal attention (GQA), split between five paths
+causal attention (GQA) over K / V rows, split between five paths
 
 소스: [`vai/nodes/attention.h`](../../vai/nodes/attention.h)
 
 **시그니처**
 
-- 입력: Q [..., Hq, Tq, headDim], K / V [..., Hkv, Tkv, headDim]
+- 입력: Q [..., Hq, Tq, headDim], K / V [..., Hkv, kvRows, headDim]
 - 출력: out0 attention [..., Tq, Hq, headDim]
 
 **슬롯**
@@ -151,10 +152,10 @@ fused KV cache append + causal attention (GQA), split between five paths
 | `Q` | input |  |
 | `V` | input |  |
 | `out0` | output |  |
-| `K_cache` | persistent |  |
-| `V_cache` | persistent |  |
+| `freqs` | persistent |  |
 | `partialML` | temporary |  |
 | `partialO` | temporary |  |
+| `turnedQ` | temporary |  |
 | `xe3L` | temporary |  |
 | `xe3P` | temporary |  |
 | `xe3Q` | temporary |  |
@@ -168,20 +169,23 @@ fused KV cache append + causal attention (GQA), split between five paths
 | `headDim` | `uint32_t` | — |  |
 | `numQHeads` | `uint32_t` | — |  |
 | `numKVHeads` | `uint32_t` | `0` | for GQA (Hkv < numQHeads); 0 → Hkv = numQHeads |
-| `kvCacheSize` | `uint32_t` | `0` | tokens the cache holds; 0 = no cache at all |
-| `kvCacheDtype` | `vai::Dtype` | `vai::Dtype::None` | K / V cache; required when kvCacheSize > 0 |
-| `kvCacheRing` | `bool` | `false` | the cache keeps the last kvCacheSize positions, rounded up to kvRingAlign |
+| `ringKeys` | `bool` | `false` | K / V rows keep the last positions, p at row p % rows (a sliding window's) |
+| `ropeCfg` | `std::optional<RopeConfig>` | — | Q's rotation; absent: Q is read as it is |
 
 **동작 및 제약**
 
 Leading axes are more sequences swept in one dispatch; they ride the grid,
 so every count below stays per-sequence.
 
-Q, K, V arrive as three separate buffers (so callers can transform Q/K but
-not V in between — e.g. RoPE). Supports GQA (numKVHeads < numQHeads).
-Q and the K / V inputs may differ in dtype (typeI / typeKV): a net may
-feed K / V in the cache dtype (llama3 / gemma3 do). On Intel K / V must
-come in Q's dtype (asserted).
+Q, K, V arrive as three separate buffers (so callers can transform K but
+not V in between, e.g. CacheManager's RoPE). Supports GQA (numKVHeads <
+numQHeads). Q and K / V may differ in dtype (typeI / typeKV).
+
+Config::ropeCfg turns Q by RoPE here, at the positions its keys sit at: query
+t at keys - Tq + t (Sequential), its grid row and column (Grid2D,
+setGridWidth()), or the rows setPositions() binds (MRoPE). The FA kernels
+turn Q as they stage it; the naive and Xe3 paths, which read Q again per
+key, turn it first in a pass of its own (rope, into turnedQ).
 
 - coopmat FA (attention-fa-cm): subgroup-MMA flash attention,
 fixed 16x64 tile; prefill and GQA-packed decode on cm-capable devices,
@@ -195,13 +199,13 @@ group's heads, subgroup-broadcast products.
 devices degrade instead of crashing. See supportsFlashAttention().
 - Xe3 on the fork's 2D block loads (ANV_CMAT_BLOCK2D=1), fp16 throughout.
 Grids of 256 8-row tiles or more run in one pass (attention-cm-xe3):
-Q K^T, the online softmax and P V stay in a subgroup's registers, after
-attention-append-xe3 puts the new K / V in the cache. Smaller grids run
-three passes: the two products on the Linear kernel (linear-cm-xe3) with
-attention-softmax-xe3 between them, after attention-prep-xe3 appends and
-lays V out. With a cache: one sequence and one KV head, no ring. Without
-one: any. Under 64 rows a KV head, and everything else on Xe3, keep the
-kernels below. See prepare().
+Q K^T, the online softmax and P V stay in a subgroup's registers; its
+whole key tiles read V rows past the keys, which the writer zeroes
+(kvZeroTail rows). Smaller grids run three passes: the two products on the Linear
+kernel (linear-cm-xe3) with attention-softmax-xe3 between them, after
+attention-prep-xe3 lays V out. With a key count: one sequence and one KV
+head, no ring. Without one: any. Under 64 rows a KV head, and everything
+else on Xe3, keep the kernels below. See prepare().
 
 Intel's coopmat tiles (Xe2, and Xe3 for the grids the Intel kernel leaves)
 run attention-fa-cm-intel, the kernel Intel was verified with, under the
@@ -209,49 +213,36 @@ tuning it was verified with; the other vendors' tuning moved
 attention-fa-cm on.
 
 The path and tuning are selected per (shape, device) in prepare(); a tuning
-change re-requests the pipeline from the pool. Every path leaves the KV
-cache in the identical state (fused append), so the graph meaning does not
-depend on which one runs.
+change re-requests the pipeline from the pool.
+
+The node does not know whether K / V are a cache. Its keys are the rows of
+K / V: all of them, or with setKeyCount() the first keyCount, a uint the
+GPU writes (CacheManager does) and the kernels read at dispatch time, so
+K / V can be a whole cache whose shape never changes while the count grows.
+Queries and keys align at their ends: query t sits at key keys - Tq + t and
+reaches the keys up to its own mask end from there (Tq queries on Tk keys,
+e.g. a decoder over its encoder's output).
 
 The mask's span bounds a query to its last span keys, a sliding window
-(e.g. Gemma3's local blocks). A ring cache (kvCacheRing) then keeps only the
-last kvCacheSize positions, position p at row p % kvCacheSize; the counter
-keeps counting positions. A dispatch overwrites the rows of its Tkv oldest
-positions, so kvCacheSize >= span + Tkv - 1 keeps every query's span whole.
-The node rounds a ring up to kvRingAlign, so no key tile wraps it.
-
-kvCacheSize = 0 is orthogonal to both: it drops the cache itself, so a
-dispatch attends its own tokens and nothing else (an encoder, e.g. SigLIP).
-Nothing is allocated and no counter is wired — the cache and counter
-descriptors go null, and the 0 a null counter reads back is the whole trick.
-
-Tkv may differ from Tq: queries and keys align at their ends, so query t
-reaches the keys up to its own mask end shifted by Tkv - Tq (e.g. a decoder
-over its encoder's output, Tq queries on Tkv keys).
-With a cache, K / V may stay unwired (Tkv = 0): the dispatch attends the
-cache alone and appends nothing, and the model keeps the counter at the
-rows held (prepare() asserts it is not 0, except on Intel: an empty cache
-leaves no key).
+(e.g. Gemma3's local blocks). With ringKeys the rows keep the last
+positions, position p at row p % rows; the count keeps counting positions.
+The writer holds rows to a multiple of kvRingAlign, so no key tile wraps it.
 
 No mask (setCausalMask never called) binds the mask null: every query
 attends every key it reaches.
 
-Split-K: when the grid would underfill the GPU, the keys a tile reaches (the
-cache and the new rows) are cut into kCount spans accumulating partials
-(partialO/partialML) that a second pass (attention-fa-reduce;
-attention-fa-reduce-intel on Intel or without subgroup arithmetic) folds with
-the online-softmax merge.
+Split-K: when the grid would underfill the GPU, the keys a tile reaches are
+cut into kCount spans accumulating partials (partialO/partialML) that a
+second pass (attention-fa-reduce; attention-fa-reduce-intel on Intel or
+without subgroup arithmetic) folds with the online-softmax merge.
 kCount is the dispatch grid, so it holds for the whole recording: the
-vendor's tuner takes it from the grid's occupancy, the cache capacity and
-the keys prepare() sees. Where the spans fall follows the cache, which grows
-under a recording, so the kernel derives that from kvCacheCount per forward.
-The coopmat kernel's appendBeforeSweep cuts the cache alone and leaves the
-new token to the last split.
+vendor's tuner takes it from the grid's occupancy, the rows a key count
+reaches and the keys prepare() sees. Where the spans fall follows the key
+count, which grows under a recording, so the kernel derives that per forward.
 
 **커널**
 
 - `vai/shaders/attention-cm-xe3.comp`
-- `vai/shaders/attention-append-xe3.comp`
 - `vai/shaders/linear-cm-xe3.comp`
 - `vai/shaders/attention-prep-xe3.comp`
 - `vai/shaders/attention-softmax-xe3.comp`
@@ -262,6 +253,65 @@ new token to the last split.
 - `vai/shaders/attention-fa-reduce-intel.comp`
 - `vai/shaders/attention-fa-reduce.comp`
 - `vai/shaders/attention.comp`
+- `vai/shaders/rope.comp`
+
+---
+
+## CacheManager
+
+K turned by RoPE and K / V written into a KV cache from the start position to the end position, which the node then writes, in one dispatch; without a cache, K turned alone
+
+소스: [`vai/nodes/cache-manager.h`](../../vai/nodes/cache-manager.h)
+
+**시그니처**
+
+- 입력: K / V [..., Hkv, Tkv, Dh] this forward's keys and values, K unrotated
+- 파라미터: K_cache / V_cache [Hkv, rows, Dh] at Config::kvCacheDtype (a cache only)
+- 출력: outK / outV, for Attention's K / V: K_cache / V_cache with a cache; without one K turned and V itself
+
+**슬롯**
+
+| 슬롯 | 종류 | 비고 |
+|---|---|---|
+| `K` | input |  |
+| `V` | input |  |
+| `outK` | output |  |
+| `outV` | output |  |
+| `K_cache` | persistent |  |
+| `V_cache` | persistent |  |
+| `freqs` | persistent |  |
+
+**Config**
+
+| 필드 | 타입 | 기본값 | 설명 |
+|---|---|---|---|
+| `headDim` | `uint32_t` | — |  |
+| `numKVHeads` | `uint32_t` | — |  |
+| `kvCacheSize` | `uint32_t` | `0` | rows, 0 = no cache; a ring rounds them up to Attention::kvRingAlign |
+| `kvCacheDtype` | `vai::Dtype` | `vai::Dtype::None` | required with a cache |
+| `kvCacheRing` | `bool` | `false` | the rows keep the last positions, p at row p % rows |
+| `ropeCfg` | `std::optional<RopeConfig>` | — | K's rotation; absent: K is written as it is |
+
+**동작 및 제약**
+
+Row t of K turns by RoPE at startPos + t (Sequential), by its grid row and
+column (Grid2D, setGridWidth()), by the positions setPositions() binds
+(MRoPE), or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
+with row t of V at cache row startPos + t (ringed: % rows). startPos is the
+uint setStartPos() binds, read at dispatch time; by default the node's own
+endPos, where the last forward ended. The workgroup that finishes last writes
+endPos = startPos + Tkv: with the two the same buffer the advance, with
+another start (pi0.5's action expert over the prefix) the start stays and
+endPos holds the keys the attention reads. Without a cache startPos stays 0,
+and any leading axes are more sequences.
+
+Hand endPos() to the attention (setKeyCount) and startPos() to whatever
+reads this forward's first position before the node runs (a position table).
+Rewrite it on the host only after sync().
+
+**커널**
+
+- `vai/shaders/cache-manager.comp`
 
 ---
 
@@ -1095,10 +1145,12 @@ alone, any other divides every one, and a nonzero originalMaxPos makes it
 Llama3's, dividing only the long wavelengths and interpolating the band between
 the two frequency bounds.
 
-cfg.posType fixes where positions come from. setPosParam() binds one uint, read
-at dispatch time, whose meaning the type gives:
-Sequential  token tq at posParam + tq, posParam the first token's position
-Grid2D      tokens are a raster grid posParam wide, row and column from tq
+cfg.posType fixes where positions come from:
+Sequential  token tq at startPos + tq, startPos the first token's position, one
+uint setStartPos() binds, read at dispatch time
+Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
+a push constant, so a new width re-records, as a new image size
+does anyway
 MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
 rope.comp picks the pair's axis from the sections
 
@@ -1257,6 +1309,7 @@ row-wise top-k sampling, one kernel run as two passes
 |---|---|---|---|
 | `k` | `uint32_t` | `40` |  |
 | `temperature` | `float` | `1.0f` |  |
+| `seed` | `uint32_t` | `0` | picks the sequence of uniforms the draws hash to |
 
 **동작 및 제약**
 
@@ -1264,8 +1317,9 @@ Every axis ahead of N is a row, the way a Linear takes its leading axes, and the
 come back on the output where they went in.
 
 Keeps the k largest logits of each row, applies a temperature softmax over
-them, and samples by inverse CDF with a host-provided uniform refreshed
-every forward (setUniform()).
+them, and samples by inverse CDF with a uniform the kernel hashes from the
+seed and a draw counter it advances, so a forward needs no host write. The
+same seed from rewind() gives the same draws.
 
 Two dispatches of one kernel: G workgroups each select the top-k of one
 ceil(N/G)-logit slice — exact while the slice stays register-resident — then

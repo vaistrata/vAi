@@ -83,12 +83,12 @@ The final projection in each sublayer accepts the residual through `acceptResidu
 Q, K, and V are computed with a single `{D, 3D}` projection, then split into three slices along the head axis.
 
 ```cpp
-projQKV - splitHeads - perQKV - sliceQ - normQ - ropeQ - "Q"/attn;
-perQKV - sliceK - normK - ropeK - "K"/attn;
-perQKV - sliceV                 - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/attn;
+                       perQKV - sliceK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+                       perQKV - sliceV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-`normQ`, `normK`, `ropeQ`, and `ropeK` are `optional` members too. GPT-2 uses neither QK normalization nor RoPE, so none of the four is created.
+`normQ` and `normK` are `optional` members too. GPT-2 uses no QK normalization, so neither is created.
 
 With `acceptResidual = true`, `projOut` receives the block's residual through `residual` and adds it to the projection result.
 

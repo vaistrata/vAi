@@ -1,5 +1,5 @@
 #include "python/bindings/nodes/bind-node.h"
-#include "python/bindings/nodes/kvcache-counter.h"
+#include "vai/nodes/cache-manager.h"
 #include "vai/nodes/rope.h"
 #include <nanobind/stl/array.h>
 #include <array>
@@ -131,13 +131,23 @@ static void bindRope(nb::module_& m)
                 },
                 ""))
         .def(
-            "set_pos_param",
-            [](vai::node::Rope& self, KVCacheCounter& pos_param) { self.setPosParam(pos_param.buf); },
-            nb::arg("pos_param"),
-            // The position source owns its buffer — pin it to the node.
+            "set_start_pos",
+            [](vai::node::Rope& self, vai::node::CacheManager& cache) { self.setStartPos(cache.startPos()); },
+            nb::arg("cache"),
+            // The cache owns the start position's buffer — pin it to the node.
             nb::keep_alive<1, 2>(),
-            "Bind the uint the position type reads: the first input token's position, "
-            "or the grid width under AXIAL2D. Required before the first forward.");
+            "SEQUENTIAL reads the start position `cache` writes at, the first input "
+            "token's position. Required before its first forward.")
+        .def(
+            "set_grid_width",
+            [](vai::node::Rope& self, uint32_t width) {
+                if (width == 0)
+                    throw nb::value_error("RopeNode: width must be positive");
+                self.setGridWidth(width);
+            },
+            nb::arg("width"),
+            "Set GRID2D's tokens per grid row. Required before its first forward; a new "
+            "width re-records.");
 }
 PYVAI_NODE_BINDING(bindRope);
 

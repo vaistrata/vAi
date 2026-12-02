@@ -15,16 +15,16 @@
 
  Q [B, Hq, Tq, Dh] fp16, row m = (group g, head, token); a group is one KV head
  of one sequence with the groupSize query heads that share it, and its rows go
- 8 to a subgroup. Keys: the group's rows of the cache, [Tmax, Dh] each, which
- hold this dispatch's K / V already (attention-append-xe3), or without a cache
- the K / V inputs, [Tkv, Dh] each. The key range of a row is attention.comp's:
- the cache whole, the new keys up to the mask's end, a span from below.
+ 8 to a subgroup. Keys: the group's rows of K / V, [kvRows, Dh] each, all of
+ them or with hasKeyCount the first keyCount. The key range of a row is
+ attention.comp's: the keys up to the mask's end, a span from below.
  O [B, Tq, Hq, Dh].
 
  Edges: a head dim that is not whole 16s zeroes the columns of Q past it; key
  tiles past the keys feed only masked columns of S and zero columns of P (K /
- V rows read there are another group's, zeroed tail rows of the cache, or past
- the buffer, which reads zeros); rows past a group's are not stored.
+ V rows read there are another group's, V rows the writer zeroed past the
+ keys, or past the buffer, which reads zeros); rows past a group's are not
+ stored.
 
  Key spans (kSpans > 1), for grids whose rows alone leave the GPU idle: a
  workgroup is one 8-row tile, its kSpans subgroups each sweep a span of the
@@ -54,7 +54,7 @@ layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
 layout(constant_id = 0) const uint wgSize = 64;      // 16 x the subgroups of a workgroup
 layout(constant_id = 1) const uint DT = 16;          // Dh / 16 up: dh steps of S, and O tiles
 layout(constant_id = 2) const uint BKT = 3;          // 16-key tiles a block
-layout(constant_id = 3) const uint kvCaching = 1;    // 0: the counter binding is null, the keys are the inputs
+layout(constant_id = 3) const uint hasKeyCount = 0;  // 1: the keys are the first keyCount rows
 layout(constant_id = 4) const uint kSpans = 1;       // > 1: the workgroup's subgroups split one tile's keys (wgSize = 16 * kSpans)
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;
 
@@ -63,15 +63,14 @@ layout(set = 0, binding = 0) writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
 layout(set = 0, binding = 1) readonly buffer Q_BUF { float16_t bQ[]; };
 layout(set = 0, binding = 2) readonly buffer K_BUF { float16_t bK[]; };
 layout(set = 0, binding = 3) readonly buffer V_BUF { float16_t bV[]; };
-layout(set = 0, binding = 4) uniform UB { uint kvCacheCount; };
+layout(set = 0, binding = 4) uniform UB { uint keyCountValue; };   // hasKeyCount only
 
 layout(push_constant) uniform PushConstants {
     uint Dh;
     uint Hq;
     uint groupSize;   // Hq / Hkv
     uint Tq;
-    uint Tkv;
-    uint keyRows;     // key rows of a group in K / V: Tmax with a cache, else Tkv
+    uint kvRows;      // K / V rows of a group
     uint groups;      // sequences x KV heads
     float scale;
     uint gridX;       // workgroups along x, so the y fold can be undone
@@ -81,6 +80,8 @@ layout(push_constant) uniform PushConstants {
 #include "common/causal_mask.h"
 
 void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+
+uint keyCount() { return (hasKeyCount != 0u) ? keyCountValue : kvRows; }
 
 const uint TM = 8, TN = 16, TK = 16;
 const float SLACK = 8.0;   // exp(8) = 2981, well inside fp16
@@ -102,17 +103,17 @@ void main()
     const uint tile = (kSpans > 1u) ? wg : wg * (wgSize / 16u) + gl_SubgroupID;
     const uint g = tile / groupTiles, row0 = (tile % groupTiles) * TM;   // rows row0 .. of group g
     if (g >= groups) return;
-    const uint m0 = g * groupRows + row0, key0 = g * keyRows;
+    const uint m0 = g * groupRows + row0, key0 = g * kvRows;
 
-    // attention.comp's key range of every row: [first, last).
-    const uint cached = (kvCaching != 0u) ? kvCacheCount : 0u;
+    // attention.comp's key range of every row: [first, last), queries and keys aligned at their ends.
+    const uint keys = keyCount();
     uint first[TM], last[TM];
     uint kBegin = 0xFFFFFFFFu, kEnd = 0u;
     [[unroll]] for (uint r = 0; r < TM; r++)
     {
         const uint t = (row0 + r) % Tq;
-        first[r] = keyStart(cached + uint(max(int(t + Tkv) - int(Tq), 0)));
-        last[r] = (row0 + r < groupRows) ? cached + uint(max(int(newTokenEnd(t) + Tkv) - int(Tq), 0)) : 0u;
+        first[r] = keyStart(uint(max(int(keys) - int(Tq) + int(t), 0)));
+        last[r] = (row0 + r < groupRows) ? uint(max(int(keys) - int(Tq) + int(newTokenEnd(t)), 0)) : 0u;
         if (last[r] > first[r])
         {
             kBegin = min(kBegin, first[r]);

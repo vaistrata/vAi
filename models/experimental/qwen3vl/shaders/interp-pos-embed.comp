@@ -8,7 +8,7 @@
    fast_pos_embed_interpolate).
  - n runs in tileSize x tileSize tiles, raster within a tile and across tiles,
    as Rope's POS_GRID2D reads it; tileSize 1 is plain raster order.
- - gridW (Gw) is a uniform the model writes, read at dispatch time; Gh = N / Gw.
+ - gridW (Gw) is a push constant; Gh = N / Gw.
  - O (typeO) and T (typeW) are fp32 or fp16 through same-binding buffer
    aliases; the sample is fp32.
  - Dispatch (host): dispatch2(D, rows), x one element of a row, y one patch row.
@@ -29,14 +29,13 @@ layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 1) readonly buffer T_BUF_F32 { float bT_f32[]; };   // T [S * S, D]
 layout(set = 0, binding = 1) readonly buffer T_BUF_F16 { float16_t bT_f16[]; };
-//////////////////////////////////////////////////////////////////////////////
-layout(set = 0, binding = 2) uniform GridWidth { uint gridW; };
 
 layout(push_constant) uniform PushConstants {
-    uint D;      // embedding width
-    uint N;      // patches per image, Gh * Gw
-    uint rows;   // patch rows of O, B * N
-    uint S;      // table side
+    uint D;       // embedding width
+    uint N;       // patches per image, Gh * Gw
+    uint rows;    // patch rows of O, B * N
+    uint S;       // table side
+    uint gridW;   // patches per grid row, Gw
 };
 
 float readO(uint i)          { return (typeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }

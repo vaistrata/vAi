@@ -83,12 +83,12 @@ input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 Q, K, V를 `{D, 3D}` 투영 하나로 계산한 뒤 헤드 축에서 세 조각으로 잘라냅니다.
 
 ```cpp
-projQKV - splitHeads - perQKV - sliceQ - normQ - ropeQ - "Q"/attn;
-perQKV - sliceK - normK - ropeK - "K"/attn;
-perQKV - sliceV                 - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/attn;
+                       perQKV - sliceK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+                       perQKV - sliceV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-`normQ`, `normK`, `ropeQ`, `ropeK`도 `optional` 멤버입니다. GPT-2는 QK 정규화와 RoPE를 쓰지 않으므로 이 넷은 생기지 않습니다.
+`normQ`, `normK`도 `optional` 멤버입니다. GPT-2는 QK 정규화를 쓰지 않으므로 둘 다 생기지 않습니다.
 
 `projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
 

@@ -83,7 +83,6 @@ struct Net : public vai::NeuralNet
     vai::node::Linear lmHead;
     vai::node::TopKSampling topkSampling;
 
-    eva::Buffer kvCacheCounter;
     eva::Buffer causalMask;
     eva::Buffer localMask;   // causalMask spanning the sliding window, the local blocks'
     eva::Buffer imageIndex;   // the image tokens' rows in this chunk
@@ -94,11 +93,6 @@ struct Net : public vai::NeuralNet
     , runtimeCfg(runtimeCfg)
     , maxRuntimeContext(std::min(runtimeCfg.maxRuntimeContext, modelCfg.maxTrainedContext))
     , prefillChunk(runtimeCfg.prefillChunk ? runtimeCfg.prefillChunk : modelCfg.trf.slidingWindow)
-    , visionEncoder(
-          modelCfg.hasVision()
-              ? std::make_optional<group::VisionEncoder>(
-                    group::VisionEncoder::Config{ .base = {}, .outDim = modelCfg.trf.embedDim })
-              : std::nullopt)
     , embedding({
           .vocabSize = modelCfg.vocabSize,
           .embedDim = modelCfg.trf.embedDim,
@@ -115,6 +109,10 @@ struct Net : public vai::NeuralNet
         this->runtimeCfg.maxRuntimeContext = maxRuntimeContext;
         this->runtimeCfg.prefillChunk = prefillChunk;
 
+        // Built in place: a moved group keeps pointing at the slots it left behind.
+        if (modelCfg.hasVision())
+            visionEncoder.emplace(group::VisionEncoder::Config{ .base = {}, .outDim = modelCfg.trf.embedDim });
+
         // A chunk holds its images whole.
         VAI_ASSERT(!visionEncoder || prefillChunk >= visionEncoder->tokensPerImage);
 
@@ -123,9 +121,6 @@ struct Net : public vai::NeuralNet
         input("inImages") - visionEncoder - "in1"/imageCopy;
         imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
-
-        kvCacheCounter = vai::createKvCacheCounter(device());
-        decoder.setKvCacheCounter(kvCacheCounter);
 
         causalMask = vai::createCausalMask(device(), 1);
         localMask = vai::createCausalMask(device(), 1, {}, modelCfg.trf.slidingWindow);
@@ -141,8 +136,6 @@ struct Net : public vai::NeuralNet
             imageCopy.setIndex(imageIndex);
         }
     }
-
-    uint32_t tokensSoFar_ = 0;
 
     // Input: images [B, C, S, S]; empty for text only. promptTokenIds [T].
     // Output: nextTokenId [1], the first generated token.
@@ -259,7 +252,7 @@ struct Net : public vai::NeuralNet
             const uint32_t firstImage = image;
             for (; image < imageCount && imageStarts[image] < end; ++image)
                 chunkStarts.push_back(imageStarts[image] - off);
-            const uint32_t chunkImageCount = image - firstImage;
+            const uint32_t chunkImageCount = chunkStarts.size();
 
             vai::Tensor chunkImages;
             if (chunkImageCount == imageCount)
@@ -295,23 +288,15 @@ struct Net : public vai::NeuralNet
 
     void resetCache()
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
-        tokensSoFar_ = 0;
-        *(uint32_t*)kvCacheCounter.map() = 0;
+        sync();   // The GPU may still be reading the caches' counts.
+        decoder.resetCache();
     }
 
 private:
+    // The caches advance their counts on the GPU, one forward after another.
     void step(const vai::Tensor& inImages, const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
-
-        *(uint32_t*)kvCacheCounter.map() = tokensSoFar_;
-        tokensSoFar_ += inTokenIds.shape()[0];
-
         decoder.setGateOpen(nextTokenId != nullptr);
-
-        if (nextTokenId)
-            topkSampling.setUniform((float)std::rand() / ((float)RAND_MAX + 1.0f));
 
         vai::TensorRefDict outputs;
         if (nextTokenId)

@@ -1,7 +1,6 @@
 from ._pyvai import (
     init_vai_engine,
     get_vai_device,
-    seed,
     Device,
     Dtype,
     Tensor,
@@ -15,7 +14,6 @@ from ._pyvai import (
     ResidualOrder,
     RopePosType,
     RopeConfig,
-    KVCacheCounter,
     NeuralNet,
     Tokenizer,
     ImageProcessor,
@@ -38,7 +36,6 @@ __version__: str = "v0.0.0"
 __all__ = [
     "init_vai_engine",
     "get_vai_device",
-    "seed",
     "Device",
     "Dtype",
     "float32",
@@ -54,7 +51,6 @@ __all__ = [
     "ResidualOrder",
     "RopePosType",
     "RopeConfig",
-    "KVCacheCounter",
     "NeuralNet",
     "Tokenizer",
     "ImageProcessor",

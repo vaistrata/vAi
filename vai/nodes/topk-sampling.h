@@ -16,8 +16,9 @@ namespace vai::node {
   come back on the output where they went in.
 
   Keeps the k largest logits of each row, applies a temperature softmax over
-  them, and samples by inverse CDF with a host-provided uniform refreshed
-  every forward (setUniform()).
+  them, and samples by inverse CDF with a uniform the kernel hashes from the
+  seed and a draw counter it advances, so a forward needs no host write. The
+  same seed from rewind() gives the same draws.
 
   Two dispatches of one kernel: G workgroups each select the top-k of one
   ceil(N/G)-logit slice — exact while the slice stays register-resident — then
@@ -34,7 +35,7 @@ class TopKSampling : public vai::Node
 {
     eva::ComputePipeline pipe;
     eva::DescriptorSet descSet;
-    eva::Buffer randomBuffer;   // host-visible uniform [0,1), refreshed per forward
+    eva::Buffer randomState_;   // host-visible { seed, draws taken since rewind() }
 
 public:
     // wgSize threads hold perThread logits each in registers, so a pass-1
@@ -54,6 +55,7 @@ public:
     struct Config {
         uint32_t k = 40;
         float temperature = 1.0f;
+        uint32_t seed = 0;   // picks the sequence of uniforms the draws hash to
     } config_;
 
     TopKSampling();
@@ -61,8 +63,8 @@ public:
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    // Set the uniform random used for this forward's sampling (call before run()).
-    void setUniform(float u) { *(float*)randomBuffer.map() = u; }
+    // Start the draws over from the seed. The GPU must not be sampling (sync() first).
+    void rewind() { ((uint32_t*)randomState_.map())[1] = 0; }
 
     // Kernel caps (topk-sampling.comp L_MAX / K_MAX). perThread may only be
     // swept DOWN: the register budget is charged for L_MAX whatever perThread
@@ -142,12 +144,14 @@ inline TopKSampling::TopKSampling(Config config)
 
     VAI_ASSERT(config_.k >= 1 && config_.k <= maxK);
 
-    randomBuffer = device().createBuffer({
-        .size = sizeof(float),
-        .usage = eva::BUFFER_USAGE::UNIFORM_BUFFER,
-        .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT
+    randomState_ = device().createBuffer({
+        .size = 2 * sizeof(uint32_t),
+        .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
+        .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT,
     });
-    *(float*)randomBuffer.map() = 0.0f;
+    uint32_t* state = (uint32_t*)randomState_.map();
+    state[0] = config_.seed;
+    state[1] = 0;
 }
 
 inline void TopKSampling::prepare()
@@ -210,7 +214,7 @@ inline void TopKSampling::run(eva::CommandBuffer cmdBuff)
     bool split = pipeParams.numGroups > 1;
     auto candBuf = split ? (*this)["cands"].buffer() : outBuf;
 
-    descSet.write({ inBuf, outBuf, randomBuffer, candBuf });
+    descSet.write({ inBuf, outBuf, randomState_, candBuf });
 
     // K is the clamped k, as in prepare(): pass 2 sees N = G*k candidates, and
     // an unclamped k > N would only spend extra rounds on empty-slice sentinels.

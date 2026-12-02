@@ -3,6 +3,53 @@
 
 #include "common.h"
 
+namespace vai {
+
+// The angular frequency of each of the headDim / 2 rotated pairs, fp32 whatever the activations are: it
+// is tiny and the angles are precision critical. Grid2D runs the frequencies of headDim / 2 once per axis;
+// rope.comp splits the pairs between row and column itself. Rope and CacheManager build theirs here.
+inline std::vector<float> ropeFrequencies(const RopeConfig& cfg, uint32_t headDim)
+{
+    const auto& section = cfg.mropeSection;
+    const uint32_t halfDh = headDim / 2;
+    VAI_ASSERT(headDim >= 2 && headDim % 2 == 0);
+    VAI_ASSERT(cfg.posType != RopePosType::Grid2D || halfDh % 2 == 0);
+    VAI_ASSERT(cfg.posType != RopePosType::MRoPE || section[0] + section[1] + section[2] == halfDh);
+
+    const uint32_t span = (cfg.posType == RopePosType::Grid2D) ? halfDh / 2 : halfDh;
+    std::vector<float> freqData(halfDh);
+    const float PI = 3.14159265358979323846f;
+    const float log2Base = std::log2f(cfg.base);
+    for (uint32_t d = 0; d < halfDh; ++d)
+    {
+        float freq = std::exp2f(-(float(d % span) / float(span)) * log2Base);
+
+        if (cfg.originalMaxPos > 0)
+        {
+            float wavelength = 2.0f * PI / freq;
+
+            // 0 at the low-frequency end, 1 at the high-frequency end.
+            float t = std::fmax(
+                0.0f,
+                std::fmin(
+                    1.0f,
+                    (float(cfg.originalMaxPos) / wavelength - cfg.lowFreqFactor) /
+                        (cfg.highFreqFactor - cfg.lowFreqFactor)));
+
+            freq = (freq / cfg.factor) * (1.0f - t) + freq * t;
+        }
+        else
+        {
+            freq /= cfg.factor;
+        }
+
+        freqData[d] = freq;
+    }
+    return freqData;
+}
+
+}   // namespace vai
+
 namespace vai::node {
 
 /*=============================================================================
@@ -19,10 +66,12 @@ namespace vai::node {
   Llama3's, dividing only the long wavelengths and interpolating the band between
   the two frequency bounds.
 
-  cfg.posType fixes where positions come from. setPosParam() binds one uint, read
-  at dispatch time, whose meaning the type gives:
-    Sequential  token tq at posParam + tq, posParam the first token's position
-    Grid2D      tokens are a raster grid posParam wide, row and column from tq
+  cfg.posType fixes where positions come from:
+    Sequential  token tq at startPos + tq, startPos the first token's position, one
+                uint setStartPos() binds, read at dispatch time
+    Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
+                a push constant, so a new width re-records, as a new image size
+                does anyway
     MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
                 rope.comp picks the pair's axis from the sections
 =============================================================================*/
@@ -31,8 +80,9 @@ class Rope : public vai::Node
     eva::ComputePipeline pipe;
     eva::DescriptorSet descSet;
 
-    eva::Buffer posParam;
+    eva::Buffer startPos_;
     eva::Buffer positions;
+    uint32_t gridWidth_ = 0;
 
 public:
     struct PipeParams {
@@ -50,8 +100,9 @@ public:
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    void setPosParam(eva::Buffer buffer) { posParam = buffer; }
+    void setStartPos(eva::Buffer buffer) { startPos_ = buffer; }
     void setPositions(eva::Buffer buffer) { positions = buffer; }
+    void setGridWidth(uint32_t width);
 
 private:
     PipeParams pipeParams;
@@ -65,49 +116,16 @@ inline Rope::Rope(Config config)
     addSlot("in0", NodeSlot::input);
     addSlot("freqs", NodeSlot::persistent);
 
-    const RopeConfig& cfg = config_.cfg;
-    const auto& section = cfg.mropeSection;
-    const uint32_t halfDh = config_.headDim / 2;
-    VAI_ASSERT(config_.headDim >= 2 && config_.headDim % 2 == 0);
-    VAI_ASSERT(cfg.posType != RopePosType::Grid2D || halfDh % 2 == 0);
-    VAI_ASSERT(cfg.posType != RopePosType::MRoPE || section[0] + section[1] + section[2] == halfDh);
+    (*this)["freqs"] =
+        Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(config_.cfg, config_.headDim));
+}
 
-    // freqs depends only on the config, so it is built once here. Kept fp32 whatever
-    // the activations are: it is tiny and the angles are precision critical.
-    // Grid2D runs the frequencies of headDim / 2 once per axis; rope.comp splits the
-    // pairs between row and column itself.
-    const uint32_t span = (cfg.posType == RopePosType::Grid2D) ? halfDh / 2 : halfDh;
-    std::vector<float> freqData(halfDh);
-    {
-        const float PI = 3.14159265358979323846f;
-        const float log2Base = std::log2f(cfg.base);
-        for (uint32_t d = 0; d < halfDh; ++d)
-        {
-            float freq = std::exp2f(-(float(d % span) / float(span)) * log2Base);
-
-            if (cfg.originalMaxPos > 0)
-            {
-                float wavelength = 2.0f * PI / freq;
-
-                // 0 at the low-frequency end, 1 at the high-frequency end.
-                float t = std::fmax(
-                    0.0f,
-                    std::fmin(
-                        1.0f,
-                        (float(cfg.originalMaxPos) / wavelength - cfg.lowFreqFactor) /
-                            (cfg.highFreqFactor - cfg.lowFreqFactor)));
-
-                freq = (freq / cfg.factor) * (1.0f - t) + freq * t;
-            }
-            else
-            {
-                freq /= cfg.factor;
-            }
-
-            freqData[d] = freq;
-        }
-    }
-    (*this)["freqs"] = Tensor({ halfDh }, Dtype::Fp32).setFloats(std::move(freqData));
+inline void Rope::setGridWidth(uint32_t width)
+{
+    if (width == gridWidth_)
+        return;
+    gridWidth_ = width;
+    ownedNet_->invalidateCommandBuffer();
 }
 
 inline void Rope::prepare()
@@ -126,10 +144,10 @@ inline void Rope::prepare()
         pipe = pipelinePool().request("rope", {
             eva::constant_id<SPEC_ID_TYPE_O>(oDtype),   // typeO
             eva::constant_id<SPEC_ID_TYPE_I>(iDtype),           // typeI
-            eva::constant_id<0>((uint32_t) config_.cfg.posType),   // posType
-            eva::constant_id<1>(section[1]),                    // sectionH
-            eva::constant_id<2>(section[2]),                    // sectionW
-            eva::constant_id<3>(config_.cfg.tileSize)           // tileSize
+            eva::constant_id<SPEC_ID_ROPE_POS_TYPE>((uint32_t) config_.cfg.posType),
+            eva::constant_id<SPEC_ID_ROPE_SECTION_H>(section[1]),
+            eva::constant_id<SPEC_ID_ROPE_SECTION_W>(section[2]),
+            eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(config_.cfg.tileSize)
         });
         // clang-format on
         if (!descSet)
@@ -144,10 +162,9 @@ inline void Rope::prepare()
         VAI_ASSERT(positions && positions.size() >= uint64_t(Tq) * 3 * sizeof(uint32_t));
     if (config_.cfg.posType == RopePosType::Grid2D)
     {
-        VAI_ASSERT(posParam && "Rope: setPosParam() was never called");
-        const uint32_t gridW = *(uint32_t*)posParam.map();
         const uint32_t T = config_.cfg.tileSize;
-        VAI_ASSERT(gridW > 0 && Tq % gridW == 0 && gridW % T == 0 && (Tq / gridW) % T == 0);
+        VAI_ASSERT(gridWidth_ > 0 && "Rope: setGridWidth() was never called");
+        VAI_ASSERT(Tq % gridWidth_ == 0 && gridWidth_ % T == 0 && (Tq / gridWidth_) % T == 0);
     }
 
     (*this)["out0"] = Tensor(inTen.shape(), oDtype);
@@ -159,23 +176,24 @@ inline void Rope::run(eva::CommandBuffer cmdBuff)
     auto inBuf    = (*this)["in0"].buffer();
     auto freqsBuf = (*this)["freqs"].buffer();
 
-    // Single set: 0 = O(out), 1 = I(in), 2 = freqs, 3 = posParam (uniform), 4 = positions.
+    // Single set: 0 = O(out), 1 = I(in), 2 = startPos (uniform), 3 = freqs, 4 = positions.
     // What the position type does not read stays null.
-    const bool mrope = config_.cfg.posType == RopePosType::MRoPE;
+    const RopePosType posType = config_.cfg.posType;
     descSet.write({
         outBuf,
         inBuf,
+        posType == RopePosType::Sequential ? startPos_ : eva::Buffer(),
         freqsBuf,
-        mrope ? eva::Buffer() : posParam,
-        mrope ? positions : eva::Buffer(),
+        posType == RopePosType::MRoPE ? positions : eva::Buffer(),
     });
 
     const auto& shape = (*this)["in0"].shape();
     uint32_t H = outerSize(shape, 2);
 
     struct {
-        uint32_t H, Tq, Dh;
-    } constants = { H, shape[shape.size() - 2], shape.back() };
+        uint32_t H, Tq, Dh, gridW;
+        int32_t posOffset;
+    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth_, 0 };
 
     cmdBuff
         .bindPipeline(pipe)

@@ -1,6 +1,5 @@
 #include "python/bindings/module.h"
 #include "python/bindings/nodes/bind-node.h"
-#include "python/bindings/nodes/kvcache-counter.h"
 #include "vai/nodes/common.h"
 #include <algorithm>
 
@@ -26,7 +25,7 @@ void bindRegisteredNodes(nb::module_& m, const std::string& modelName)
 
 void bindNodes(nb::module_& m)
 {
-    // vai::ActType, ResidualOrder and KVCacheCounter are argument types of nodes below:
+    // vai::ActType and ResidualOrder are argument types of nodes below:
     // register them first.
     nb::enum_<vai::ActType>(m, "ActType")
         .value("NONE", vai::ActType::None)
@@ -42,8 +41,6 @@ void bindNodes(nb::module_& m)
         .value("BEFORE_ACTIVATION",
                vai::ResidualOrder::BeforeActivation,
                "activation(x + residual), an add ahead of the activation.");
-
-    bindKVCacheCounter(m);
 
     // Every python/bindings/nodes/<node>.cpp that ends in PYVAI_NODE_BINDING.
     bindRegisteredNodes(m, "");

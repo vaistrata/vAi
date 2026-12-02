@@ -140,12 +140,12 @@ Instead of a separate `Add`, the last projections of `mhAttn` and `ffn` accept t
 `EncoderBlock`'s `mhAttn` is `MultiHeadAttention<Fused>`. It computes Q, K and V with a single projection whose weight is `[3D, D]`, then cuts them into three pieces along the head axis.
 
 ```cpp
-projQKV - splitHeads - perQKV - sliceQ - normQ - ropeQ - "Q"/attn;
-perQKV - sliceK - normK - ropeK - "K"/attn;
-perQKV - sliceV                 - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/attn;
+                       perQKV - sliceK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+                       perQKV - sliceV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-ACT uses neither QK normalization nor RoPE, so `normQ`, `normK`, `ropeQ` and `ropeK` are not created.
+ACT uses neither QK normalization, RoPE nor a KV cache, so `normQ`, `normK` and `cacheMgr` are not created.
 
 DETR adds the position to Q and K only, which read `x + pos`, while V reads `x`. Since `(x + pos)Wᵀ + b = xWᵀ + (b + pos·Wᵀ)`, the loader makes `projQKV`'s bias a `[T, 3D]` matrix of per-token rows with `pos·Wᵀ` already added to the Q and K parts. One projection then reads `x` alone and produces all three. There is no KV cache and no mask, so every token attends to every other.
 

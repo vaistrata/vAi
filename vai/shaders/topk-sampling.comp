@@ -4,7 +4,8 @@
 
   - I    shape : [M, N]   (typeI logits)
   - out  shape : [M]      (one raw uint32 sampled index per row)
-  - u    : host uniform in [0, 1), shared by all rows (M == 1 in practice)
+  - u    : uniform in [0, 1), hashed from (seed, draw): each sampled row takes the
+           next draw off the counter, so no host write is needed per forward
   - cand shape : [M, G*K] uvec2 (valueBits, index) pass-1 candidates
 
  One kernel run as two passes (host: TopKSamplingNode). Splitting the read
@@ -59,7 +60,7 @@ const uint K_MAX = 128u;          // upper bound on k
 layout(set = 0, binding = 0) readonly buffer I_BUF_F32 { float bI_f32[]; };
 layout(set = 0, binding = 0) readonly buffer I_BUF_F16 { float16_t bI_f16[]; };
 layout(set = 0, binding = 1) writeonly buffer OUT_IDX  { uint  outIdx[];  };
-layout(set = 0, binding = 2) uniform Rand              { float u; };
+layout(set = 0, binding = 2) buffer RAND_STATE        { uint seed; uint draws; };
 layout(set = 0, binding = 3) buffer CAND               { uvec2 cand[]; };
 
 layout(push_constant) uniform PushConstants {
@@ -69,6 +70,14 @@ layout(push_constant) uniform PushConstants {
     float temperature;
     uint  srcCands;   // 0: read logits (binding 0), 1: read candidates (binding 3)
 };
+
+// PCG's output permutation over one LCG step: a well-mixed uint from any uint.
+uint pcgHash(uint v)
+{
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
 
 shared float sVal[wgSize];    // reduction scratch (sgReduce: first gl_NumSubgroups slots)
 shared uint  sIdx[wgSize];
@@ -236,6 +245,9 @@ void main()
     // ---------------------------------------------------------------------
     if (tid == 0u)
     {
+        uint draw = atomicAdd(draws, 1u);
+        float u = float(pcgHash(seed ^ pcgHash(draw)) >> 8u) * (1.0 / 16777216.0);   // 24 bits in [0, 1)
+
         float invT = 1.0 / max(temperature, 1e-6);
         float m    = topV[0];   // max logit (numerical stability)
 

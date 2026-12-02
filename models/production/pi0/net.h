@@ -91,7 +91,6 @@ struct Net : public vai::NeuralNet
     vai::node::Slice sliceActions;
     vai::node::Linear velocityHead;
 
-    eva::Buffer kvCacheCounter;
     eva::Buffer actionMask;
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
@@ -171,19 +170,22 @@ struct Net : public vai::NeuralNet
         // clang-format on
 
         languageEncoder.setGateOpen(false);
-        kvCacheCounter = vai::createKvCacheCounter(device());
-        languageEncoder.setKvCacheCounter(kvCacheCounter);
-        actionDecoder.setKvCacheCounter(kvCacheCounter);
 
         actionMask = vai::createCausalMask(device(), 0, { 1 });
         actionDecoder.setCausalMask(actionMask);
 
+        // The expert writes its tokens after the prefix into the prefix's cache, every step at the same
+        // rows: it reads where to start from the prefix's count and leaves that count be.
         for (uint32_t i = 0; i < modelCfg.languageTrf.nBlocks; ++i)
         {
-            auto& encAttn = languageEncoder.blocks[i].mhAttn.attn;
-            auto& decAttn = actionDecoder.blocks[i].mhAttn.attn;
-            decAttn["K_cache"] = encAttn["K_cache"];
-            decAttn["V_cache"] = encAttn["V_cache"];
+            auto& enc = languageEncoder.blocks[i].mhAttn;
+            auto& dec = actionDecoder.blocks[i].mhAttn;
+            VAI_ASSERT(enc.cacheMgr && dec.cacheMgr);
+            if (!enc.cacheMgr || !dec.cacheMgr)
+                continue;
+            (*dec.cacheMgr)["K_cache"] = (*enc.cacheMgr)["K_cache"];
+            (*dec.cacheMgr)["V_cache"] = (*enc.cacheMgr)["V_cache"];
+            dec.setStartPos(enc.cacheMgr->endPos());
         }
 
         velocityHead.setODtype(vai::Dtype::Fp32, dtypeKey());
@@ -198,10 +200,10 @@ struct Net : public vai::NeuralNet
         const uint32_t cameras = images.shape()[0];
         VAI_ASSERT(cameras >= 1 && cameras <= modelCfg.maxCameras);
         VAI_ASSERT(promptTokenIds.shape()[0] <= modelCfg.maxPromptTokens);
-        sync();   // The GPU may still be reading kvCacheCounter.
+        sync();   // The GPU may still be reading the caches' counts.
 
         prefixLength_ = cameras * modelCfg.visionTrf.numPatches() + promptTokenIds.shape()[0];
-        *(uint32_t*)kvCacheCounter.map() = 0;
+        languageEncoder.resetCache();
         stepTimeBias.rewind();
 
         (*this)({ { "inImages", images }, { "inPromptTokens", promptTokenIds }, { "inState", state } },
@@ -214,9 +216,6 @@ struct Net : public vai::NeuralNet
     void decode(vai::Tensor* action)
     {
         VAI_ASSERT(action);
-
-        sync();   // The GPU may still be reading kvCacheCounter.
-        *(uint32_t*)kvCacheCounter.map() = prefixLength_;
 
         for (uint32_t step = 0; step < runtimeCfg.denoiseSteps; ++step)
             (*this)({ { "inStateToken", stateToken_ }, { "inActions", *action } }, { { "outActions", action } }, false);
