@@ -80,6 +80,7 @@ Size presets and weight loaders are covered in the [model list](docs/en/04-model
 | LFM2.5-VL | Text generation from image and text input (experimental) | [demo.cpp](models/experimental/lfm2vl/demo.cpp) |
 | π0 | Action chunks from images, instructions and state | [demo.cpp](models/production/pi0/demo.cpp) |
 | π0.5 | Action chunks from images, instructions and state | [demo.cpp](models/production/pi05/demo.cpp) |
+| ACT | Action chunks from images and state | [demo.cpp](models/production/act/demo.cpp) |
 | Whisper | Speech recognition (transcription) | [demo.cpp](models/experimental/whisper/demo.cpp) |
 
 ## Build
