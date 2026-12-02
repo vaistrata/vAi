@@ -18,9 +18,10 @@ namespace model::experimental::lfm2vl::node {
 //
 // The state is carried in its own buffer and updated in place each forward, so
 // a chunked prefill and single-token decode continue seamlessly. The KV-cache
-// counter marks where a sequence starts: at a count of 0 the stored state is
-// ignored (read as zero), so a reset zeroes the counter and never has to touch
-// this buffer. Without a counter every forward starts a sequence.
+// counter holds the tokens ahead of this forward and marks where a sequence
+// starts: at a count of 0 the stored state is ignored (read as zero), so a
+// reset zeroes the counter and never has to touch this buffer. Without a
+// counter every forward starts a sequence.
 /////////////////////////////////////////////////////////////////////////////////////////
 class ShortConv : public vai::Node
 {
@@ -51,7 +52,9 @@ public:
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    // Shared with the net's KV cache: count 0 marks a sequence start.
+    // The tokens ahead of this forward, 0 at a sequence start: a count the host writes
+    // before the forward. A CacheManager's endPos will not do, as a cache ahead of this
+    // node has already advanced it by the time the node runs.
     void setKvCacheCounter(eva::Buffer buffer) { kvCacheCounter_ = buffer; }
 
 private:
