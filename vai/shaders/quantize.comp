@@ -6,11 +6,13 @@
                          (quantize_io.h), as a quantized weight is laid out
 
  A block is 32 consecutive elements of a row (K % 32 == 0, so a block never
- crosses rows). Eight threads share a block, a vec4 each: the block's absmax
- comes from a clustered subgroup max, d = absmax / 127, and each quant is
- roundEven(x * (1 / d)). Quants are packed with shifts and masks, so the
- pipeline needs no shaderInt8.
- - Subgroup size >= 8 (host): a block's eight threads are one cluster.
+ crosses rows). Eight threads share a block, a vec4 each: every thread leaves
+ the absmax of its vec4 in shared memory and, past the barrier, takes the
+ block's absmax from its block's eight entries; d = absmax / 127, and each
+ quant is roundEven(x * (1 / d)). Quants are packed with shifts and masks, so
+ the pipeline needs no shaderInt8.
+ - No subgroup operation: a block's threads are told by gl_LocalInvocationID
+   alone, whatever the device's subgroups are.
  - 128 threads = 16 blocks per workgroup; dispatch (ceil(numBlocks / 16), 1, 1).
    A count past the X-grid limit folds into z (as linear-slab) and main()
    re-linearizes.
@@ -18,8 +20,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_16bit_storage : require
-#extension GL_KHR_shader_subgroup_basic : require
-#extension GL_KHR_shader_subgroup_clustered : require
 #include "common/spec_constants.h"
 #include "common/quantize_io.h"
 
@@ -45,6 +45,8 @@ int pack4(vec4 q)
     return (c.x & 0xFF) | ((c.y & 0xFF) << 8) | ((c.z & 0xFF) << 16) | (c.w << 24);
 }
 
+shared float laneMax[128];   // each thread's absmax over its vec4 (one per local_size_x)
+
 void main()
 {
     // x + numWG.x * z re-linearizes the z-split grid (identity when gz == 1).
@@ -52,14 +54,21 @@ void main()
     const uint tid   = gl_LocalInvocationID.x;
     const uint block = wg * (gl_WorkGroupSize.x / 8u) + tid / 8u;
     const uint lane  = tid & 7u;
+    const bool live  = block < numBlocks;
 
-    // A block's eight threads leave together, so the clusters below stay whole.
-    if (block >= numBlocks)
+    // Every thread reaches the barrier: a block past the end leaves zeros.
+    vec4 x = vec4(0.0);
+    if (live)
+        x = readI4(block * 8u + lane);
+    const vec4 a = abs(x);
+    laneMax[tid] = max(max(a.x, a.y), max(a.z, a.w));
+    barrier();
+    if (!live)
         return;
 
-    const vec4 x = readI4(block * 8u + lane);
-    const vec4 a = abs(x);
-    const float amax = subgroupClusteredMax(max(max(a.x, a.y), max(a.z, a.w)), 8);
+    const uint t0 = tid - lane;   // the block's first thread
+    const float amax = max(max(max(laneMax[t0     ], laneMax[t0 + 1u]), max(laneMax[t0 + 2u], laneMax[t0 + 3u])),
+                           max(max(laneMax[t0 + 4u], laneMax[t0 + 5u]), max(laneMax[t0 + 6u], laneMax[t0 + 7u])));
     // precise: d and 1 / d stay as written. Folded into 127 / amax, a quant near a
     // tie would depend on the driver.
     precise float d  = amax / 127.0;

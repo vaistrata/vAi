@@ -3099,9 +3099,9 @@ inline uint32_t otherLinearSlabWgSize(uint32_t K, uint32_t N, uint32_t sgSize, e
 // Quantized weights: the integer kernels' rule and the slab's wgN
 /////////////////////////////////////////////////////////////////////////////////////////
 
-// Whether a quantized W takes the integer kernels; quantize.comp needs a subgroup size >= 8.
-// It also needs the clustered subgroup operations, which eva does not expose: taken as supported.
-// TODO (eva): the clustered-operations query.
+// Whether a quantized W takes the integer kernels: the packed 4x8 dot product has to be accelerated.
+// The subgroup bound is where the integer kernels have been run (linear-slab-q sums through pinned
+// subgroups); under it the float kernels take a quantized W.
 inline bool useIntegerDot(eva::Device device, Dtype quantDtype, uint32_t M, uint32_t K)
 {
     VAI_ASSERT(isQuantized(quantDtype));
