@@ -1,7 +1,6 @@
 #ifndef PRODUCTION_GEMMA3_GROUPS_VISION_ENCODER_H
 #define PRODUCTION_GEMMA3_GROUPS_VISION_ENCODER_H
 
-#include "models/common.h"
 #include "vai/groups/patch-embedding.h"
 #include "vai/groups/transformer.h"
 #include "vai/nodes/linear.h"
@@ -9,16 +8,6 @@
 #include "vai/nodes/reshape.h"
 #include "vai/nodes/rms-norm.h"
 
-namespace model::production::gemma3 {
-
-struct VisionConfig
-{
-    static constexpr VisionTransformerConfig trf = common::so400m14(896);
-    static constexpr uint32_t mergeSize = 4;
-    static_assert(trf.patchesPerSide() % mergeSize == 0);
-};
-
-}   // namespace model::production::gemma3
 namespace model::production::gemma3::group {
 
 using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic>;
@@ -42,16 +31,18 @@ struct Connector : public vai::NodeGroup
 
     struct Config
     {
-        VisionConfig base;
-        uint32_t outDim;   // the decoder's width
+        vai::TransformerConfig base;
+        uint32_t patchesPerSide;   // G
+        uint32_t mergeSize;        // each mergeSize x mergeSize block of patches pools to one token
+        uint32_t outDim;           // the decoder's width
     };
 
     Connector(Config config)
-    : toGrid({ -1, config.base.trf.patchesPerSide(), config.base.trf.patchesPerSide(), config.base.trf.embedDim })
-    , pool({ .kernelSize = config.base.mergeSize, .stride = config.base.mergeSize, .channelsLast = true })
-    , toTokens({ -1, config.base.trf.embedDim })
-    , tokenNorm({ .eps = config.base.trf.normEps })
-    , projector({ .inDim = config.base.trf.embedDim, .outDim = config.outDim })
+    : toGrid({ -1, config.patchesPerSide, config.patchesPerSide, config.base.embedDim })
+    , pool({ .kernelSize = config.mergeSize, .stride = config.mergeSize, .channelsLast = true })
+    , toTokens({ -1, config.base.embedDim })
+    , tokenNorm({ .eps = config.base.normEps })
+    , projector({ .inDim = config.base.embedDim, .outDim = config.outDim })
     {
         // clang-format off
         toGrid - pool - toTokens - tokenNorm - projector;
@@ -72,8 +63,11 @@ struct VisionEncoder : public vai::NodeGroup
 {
     struct Config
     {
-        VisionConfig base;
-        uint32_t outDim;   // the decoder's width
+        vai::TransformerConfig base;
+        uint32_t patchSize;
+        uint32_t patchesPerSide;   // G
+        uint32_t mergeSize;        // each mergeSize x mergeSize block of patches pools to one token
+        uint32_t outDim;           // the decoder's width
     };
 
     const uint32_t patchesPerSide;
@@ -85,16 +79,17 @@ struct VisionEncoder : public vai::NodeGroup
     Connector connector;                     //              -> [B * tokensPerImage, outDim]
 
     VisionEncoder(Config config)
-    : patchesPerSide(config.base.trf.patchesPerSide())
-    , tokensPerSide(patchesPerSide / config.base.mergeSize)
+    : patchesPerSide(config.patchesPerSide)
+    , tokensPerSide(patchesPerSide / config.mergeSize)
     , tokensPerImage(tokensPerSide * tokensPerSide)
-    , patchEmbed({
-          .imageChannels = config.base.trf.imageChannels,
-          .patchSize = config.base.trf.patchSize,
-          .embedDim = config.base.trf.embedDim,
+    , patchEmbed({ .patchSize = config.patchSize, .embedDim = config.base.embedDim })
+    , encoder({ .base = config.base })
+    , connector({
+          .base = config.base,
+          .patchesPerSide = config.patchesPerSide,
+          .mergeSize = config.mergeSize,
+          .outDim = config.outDim,
       })
-    , encoder({ .base = config.base.trf })
-    , connector({ .base = config.base, .outDim = config.outDim })
     {
         // clang-format off
         patchEmbed - encoder - connector;

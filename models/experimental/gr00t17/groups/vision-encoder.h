@@ -2,9 +2,9 @@
 #define EXPERIMENTAL_GR00T17_GROUPS_VISION_ENCODER_H
 
 #include "../nodes/interp-pos-embed.h"
-#include "models/common.h"
 #include "vai/groups/feed-forward.h"
 #include "vai/groups/patch-embedding.h"
+#include "vai/groups/transformer.h"
 #include "vai/nodes/layer-norm.h"
 #include "vai/nodes/reshape.h"
 #include <array>
@@ -12,47 +12,6 @@
 #include <string>
 #include <vector>
 
-namespace model::experimental::gr00t17 {
-
-struct VisionConfig
-{
-    VisionTransformerConfig trf;
-    std::array<uint32_t, 3> deepstack;   // the blocks whose outputs feed decoder blocks 0, 1 and 2
-    static constexpr uint32_t mergeSize = 2;
-    static constexpr uint32_t patchesPerToken = mergeSize * mergeSize;
-};
-
-// Qwen3-VL's vision model: a ViT with 16 heads, 16 x 16 patches and the axial 2D
-// RoPE at every size, and its DeepStack taps. The image size is the run's, so the
-// weights pin none.
-constexpr VisionConfig vm(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim, std::array<uint32_t, 3> deepstack)
-{
-    return {
-        .trf = {
-            vai::TransformerConfig{
-                .nBlocks = nBlocks,
-                .embedDim = embedDim,
-                .headDim = embedDim / 16,
-                .numQHeads = 16,
-                .numKVHeads = 16,
-                .ffnHiddenDim = ffnHiddenDim,
-                .ffnActType = vai::ActType::GeluTanh,
-                .normEps = 1e-6f,
-                .ropeCfg = vai::RopeConfig{
-                    .posType = vai::RopePosType::Grid2D,
-                    .base = 10000.0f,
-                    .tileSize = VisionConfig::mergeSize,
-                },
-            },
-            0,    // imageSize
-            3,    // imageChannels
-            16,   // patchSize
-        },
-        .deepstack = deepstack,
-    };
-}
-
-}   // namespace model::experimental::gr00t17
 namespace model::experimental::gr00t17::group {
 
 // The checkpoint stacks Q, K and V into one weight, hence the Fused layout.
@@ -78,22 +37,23 @@ struct Connector : public vai::NodeGroup
 
     struct Config
     {
-        VisionConfig base;
-        uint32_t outDim;   // the decoder's width
-        bool normTokens;   // a DeepStack connector's: normalize the regrouped row
+        vai::TransformerConfig base;
+        uint32_t mergeSize;   // each mergeSize x mergeSize tile of patches joins to one token
+        uint32_t outDim;      // the decoder's width
+        bool normTokens;      // a DeepStack connector's: normalize the regrouped row
     };
 
     Connector(Config config)
-    : toTokens({ -1, int64_t(config.base.patchesPerToken) * config.base.trf.embedDim })
+    : toTokens({ -1, int64_t(config.mergeSize * config.mergeSize) * config.base.embedDim })
     , projector({
-          .inDim = config.base.patchesPerToken * config.base.trf.embedDim,
-          .hiddenDim = config.base.patchesPerToken * config.base.trf.embedDim,
+          .inDim = config.mergeSize * config.mergeSize * config.base.embedDim,
+          .hiddenDim = config.mergeSize * config.mergeSize * config.base.embedDim,
           .outDim = config.outDim,
           .actType = vai::ActType::Gelu,
       })
     {
         if (config.normTokens)
-            tokenNorm.emplace(vai::node::LayerNorm::Config{ .eps = config.base.trf.normEps });
+            tokenNorm.emplace(vai::node::LayerNorm::Config{ .eps = config.base.normEps });
 
         // clang-format off
         toTokens - tokenNorm - projector;
@@ -120,8 +80,11 @@ struct VisionEncoder : public vai::NodeGroup
 {
     struct Config
     {
-        VisionConfig base;
-        uint32_t outDim;
+        vai::TransformerConfig base;
+        uint32_t patchSize;
+        uint32_t mergeSize;                  // each mergeSize x mergeSize tile of patches joins to one token
+        std::array<uint32_t, 3> deepstack;   // the blocks whose outputs feed decoder blocks 0, 1 and 2
+        uint32_t outDim;                     // the decoder's width
     };
 
     vai::group::PatchEmbedding patchEmbed;   // [B, C, H, W] -> [B, Gh * Gw, D]
@@ -132,19 +95,21 @@ struct VisionEncoder : public vai::NodeGroup
 
     VisionEncoder(Config config)
     : patchEmbed({
-          .imageChannels = config.base.trf.imageChannels,
-          .patchSize = config.base.trf.patchSize,
-          .embedDim = config.base.trf.embedDim,
-          .tileSize = config.base.mergeSize,
+          .patchSize = config.patchSize,
+          .embedDim = config.base.embedDim,
+          .tileSize = config.mergeSize,
       })
-    , posEmbed({ .tileSize = config.base.mergeSize })
-    , encoder({ .base = config.base.trf })
-    , connector({ .base = config.base, .outDim = config.outDim, .normTokens = false })
+    , posEmbed({ .tileSize = config.mergeSize })
+    , encoder({ .base = config.base })
+    , connector({ .base = config.base, .mergeSize = config.mergeSize, .outDim = config.outDim, .normTokens = false })
     {
-        deepConnectors.reserve(config.base.deepstack.size());
-        for (size_t j = 0; j < config.base.deepstack.size(); ++j)
+        VAI_ASSERT(config.base.ropeCfg && config.base.ropeCfg->tileSize == config.mergeSize);
+
+        deepConnectors.reserve(config.deepstack.size());
+        for (size_t j = 0; j < config.deepstack.size(); ++j)
             deepConnectors.emplace_back(Connector::Config{
                 .base = config.base,
+                .mergeSize = config.mergeSize,
                 .outDim = config.outDim,
                 .normTokens = true,
             });
@@ -152,7 +117,7 @@ struct VisionEncoder : public vai::NodeGroup
         // clang-format off
         patchEmbed - posEmbed - encoder - connector;
         for (size_t j = 0; j < deepConnectors.size(); ++j)
-            encoder.blocks[config.base.deepstack[j]] - deepConnectors[j];
+            encoder.blocks[config.deepstack[j]] - deepConnectors[j];
         // clang-format on
 
         defineSlot("in0", patchEmbed.slot("in0"));

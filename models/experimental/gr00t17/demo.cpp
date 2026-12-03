@@ -35,10 +35,10 @@ void setProfileTags(gr00t::Net& net)
 
     // Vision tower
     const auto& modelCfg = net.modelCfg;
-    const auto& vitCfg = modelCfg.vision.trf;
+    const auto& vitCfg = modelCfg.vision;
     const uint32_t Dv = vitCfg.embedDim;
     const uint32_t Dvff = vitCfg.ffnHiddenDim;
-    const uint32_t D = modelCfg.languageTrf.embedDim;
+    const uint32_t D = modelCfg.language.embedDim;
 
     auto& vision = net.visionEncoder;
     for (auto& b : vision.encoder.blocks)
@@ -54,8 +54,7 @@ void setProfileTags(gr00t::Net& net)
         b.ffn.fc2.setProfileTag(lin("Vision", Dvff, Dv));
     }
     vision.patchEmbed.perPatches.setProfileTag("Vision.Permute");
-    vision.patchEmbed.project.setProfileTag(
-        lin("Vision", vitCfg.imageChannels * vitCfg.patchSize * vitCfg.patchSize, Dv));
+    vision.patchEmbed.project.setProfileTag(lin("Vision", vision.patchEmbed.K, Dv));
     vision.posEmbed.setProfileTag("Vision.PosEmbed");
 
     vision.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
@@ -71,7 +70,7 @@ void setProfileTags(gr00t::Net& net)
     net.imageCopy.setProfileTag("Vision.IndexCopy");
 
     // Language tower
-    const auto& langCfg = modelCfg.languageTrf;
+    const auto& langCfg = modelCfg.language;
     const uint32_t Dq = langCfg.numQHeads * langCfg.headDim;     // Q projection
     const uint32_t Dkv = langCfg.numKVHeads * langCfg.headDim;   // K/V projection
     const uint32_t Dff = langCfg.ffnHiddenDim;
@@ -101,8 +100,8 @@ void setProfileTags(gr00t::Net& net)
     net.languageEncoder.finalNorm.setProfileTag("Language.RmsNorm");
 
     // The action head's pass over the backbone tokens, and what the prefill leaves the steps
-    const uint32_t Dvl = modelCfg.vlTrf.embedDim;
-    const uint32_t Dvlff = modelCfg.vlTrf.ffnHiddenDim;
+    const uint32_t Dvl = modelCfg.context.embedDim;
+    const uint32_t Dvlff = modelCfg.context.ffnHiddenDim;
     net.vlSelfAttention.norm.setProfileTag("VL.LayerNorm");
     for (auto& b : net.vlSelfAttention.blocks)
     {
@@ -119,8 +118,8 @@ void setProfileTags(gr00t::Net& net)
     net.imageTokens.setProfileTag("VL.IndexSelect");
     net.textTokens.setProfileTag("VL.IndexSelect");
 
-    const uint32_t Da = modelCfg.actionTrf.embedDim;
-    const uint32_t Daff = modelCfg.actionTrf.ffnHiddenDim;
+    const uint32_t Da = modelCfg.action.embedDim;
+    const uint32_t Daff = modelCfg.action.ffnHiddenDim;
     for (auto& kv : net.crossKv)
     {
         kv.projK.setProfileTag(lin("VL", Dvl, Da));
@@ -170,7 +169,7 @@ void setProfileTags(gr00t::Net& net)
 int main()
 {
     // Construct model
-    auto modelCfg = gr00t::ModelConfig::_3B();
+    constexpr auto modelCfg = gr00t::ModelConfig::get("oxe_droid_relative_eef_relative_joint");
     printf("Loading GR00T-N1.7-%s model...\n", modelCfg.variant);
     // clang-format off
     gr00t::Net net({
@@ -191,9 +190,10 @@ int main()
     // Load tokenizer
     utils::Tokenizer tokenizer(VAI_DATA_DIR "/tokenizers/qwen3vl/tokenizer.json");
 
-    // Frames in time order, the views of one moment together. The embodiment
-    // (oxe_droid_relative_eef_relative_joint) reads its two views 15 steps back and
-    // now; this demo has one moment, so both moments show it.
+    // Frames in time order, the views of one moment together. The embodiment reads its
+    // two views 15 steps back and now; this demo has one moment, so both moments show it.
+    static_assert(modelCfg.embodiment.frameCount() == 4, "This demo expects 4 frames in the embodiment");
+    const gr00t::Embodiment& emb = modelCfg.embodiment;
     const std::vector<std::string> imagePaths = {
         VAI_DATA_DIR "/images/cam_high.jpg",
         VAI_DATA_DIR "/images/cam_left_wrist.jpg",
@@ -201,12 +201,12 @@ int main()
         VAI_DATA_DIR "/images/cam_left_wrist.jpg",
     };
     const uint32_t B = (uint32_t)imagePaths.size();
-    const uint32_t C = modelCfg.vision.trf.imageChannels;
+    const uint32_t C = 3;
 
     // Preprocess the frames and stack them into [B, C, H, W]
     for (uint32_t k = 0; k < B; ++k)
         printf("Loading image %u: %s\n", k, imagePaths[k].c_str());
-    gr00t::Frames frames = gr00t::loadFrames(imagePaths);
+    gr00t::Frames frames = gr00t::loadFrames(imagePaths, emb);
     const uint32_t tokensPerImage = (frames.width / 32) * (frames.height / 32);
 
     // The state is the robot's normalized state, padded to stateDim.
@@ -216,9 +216,9 @@ int main()
 
     // Prepare prompt and encode it to token ids
     std::string task = "Take the shoe with patterned bottom from the table and place it on the mat";
-    printf("\nTask: \"%s\"\n", task.c_str());
-    std::string prompt =
-        gr00t::expandImagePlaceholders(gr00t::chatPrompt(gr00t::formalizeLanguage(task), B), tokensPerImage);
+    printf("\nEmbodiment: %s\nTask: \"%s\"\n", emb.name, task.c_str());
+    std::string prompt = gr00t::expandImagePlaceholders(
+        gr00t::chatPrompt(gr00t::formalizeLanguage(task), emb.frameCount()), tokensPerImage);
     std::vector<int> ids = tokenizer.encode(prompt);
     const uint32_t promptLength = (uint32_t)ids.size();
 
@@ -227,8 +227,8 @@ int main()
     Tensor promptTokenIds = Tensor({ promptLength }).setData(ids.data());
     Tensor inState = Tensor({ 1, modelCfg.stateDim }).setFloats(std::move(states));
     Tensor nextAction =
-        Tensor({ modelCfg.actionHorizon, modelCfg.actionDim })
-            .setFloats(std::vector<float>(size_t(modelCfg.actionHorizon) * modelCfg.actionDim));
+        Tensor({ modelCfg.actionChunk, modelCfg.actionDim })
+            .setFloats(std::vector<float>(size_t(modelCfg.actionChunk) * modelCfg.actionDim));
 
     // Warm-up.
     {
@@ -256,7 +256,7 @@ int main()
     net.printProfile();
 
     // Denoise — Euler from noise at t = 0 up to the action chunk at t = 1.
-    nextAction.setFloats(gr00t::sampleNoise(size_t(modelCfg.actionHorizon) * modelCfg.actionDim, 0));
+    nextAction.setFloats(gr00t::sampleNoise(size_t(modelCfg.actionChunk) * modelCfg.actionDim, 0));
     {
         const uint32_t steps = net.runtimeCfg.denoiseSteps;
 
@@ -266,7 +266,7 @@ int main()
             "▶ Denoise {} steps over a {}-step chunk in {}ms \n"
             "────────────────────────────────────────",
             steps,
-            modelCfg.actionHorizon);
+            modelCfg.actionChunk);
 
         net.decode(&nextAction);
 
@@ -276,8 +276,8 @@ int main()
     net.printProfile();
 
     // Print the chunk — the first few steps and dims, still normalized.
-    printf("\n=== Action chunk (%u steps x %u dims) ===\n", modelCfg.actionHorizon, modelCfg.actionDim);
-    const uint32_t showSteps = std::min(modelCfg.actionHorizon, 5u);
+    printf("\n=== Action chunk (%u steps x %u dims) ===\n", modelCfg.actionChunk, modelCfg.actionDim);
+    const uint32_t showSteps = std::min(modelCfg.actionChunk, 5u);
     const uint32_t showDims = std::min(modelCfg.actionDim, 8u);
     const float* a = nextAction.getData<float>();
     for (uint32_t s = 0; s < showSteps; ++s)

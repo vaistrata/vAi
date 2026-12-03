@@ -18,7 +18,11 @@ namespace lfm2vl = model::experimental::lfm2vl;
 
 
 // --size names a folder under data/ckpts/lfm2vl/liquid/ and picks its config with it.
-constexpr const char* modelSizes[] = { "450M", "1.6B", "3B" };
+constexpr lfm2vl::ModelConfig modelSizes[] = {
+    lfm2vl::ModelConfig::_450M(),
+    lfm2vl::ModelConfig::_1_6B(),
+    lfm2vl::ModelConfig::_3B(),
+};
 
 
 void usage(const char* argv0)
@@ -28,9 +32,9 @@ void usage(const char* argv0)
     fprintf(
         stderr,
         "  --size      checkpoint folder under data/ckpts/lfm2vl/liquid/ (default: %s), one of:",
-        modelSizes[0]);
-    for (const char* s : modelSizes)
-        fprintf(stderr, " %s", s);
+        modelSizes[0].variant);
+    for (const lfm2vl::ModelConfig& s : modelSizes)
+        fprintf(stderr, " %s", s.variant);
     fprintf(stderr, "\n");
     fprintf(
         stderr,
@@ -53,7 +57,7 @@ int main(int argc, char** argv)
 
     // N takes the first N tokens of llmParagraph in bench-inputs.h, after the image.
     bool showText = false;
-    const char* sizeName = modelSizes[0];
+    const char* sizeName = modelSizes[0].variant;
     std::string imagePath;
 
     std::vector<int> lengths;
@@ -90,11 +94,11 @@ int main(int argc, char** argv)
     if (lengths.empty())
         lengths = { 128, 256, 512, 1024, 2048 };
 
-    const char* size = nullptr;
-    for (const char* s : modelSizes)
-        if (!strcmp(s, sizeName))
+    const lfm2vl::ModelConfig* size = nullptr;
+    for (const lfm2vl::ModelConfig& s : modelSizes)
+        if (!strcmp(s.variant, sizeName))
         {
-            size = s;
+            size = &s;
             break;
         }
     if (!size)
@@ -111,7 +115,7 @@ int main(int argc, char** argv)
     srand(seed);
 
     // Load model
-    const auto modelCfg = lfm2vl::ModelConfig::get(size);
+    const auto modelCfg = *size;
     printf("model: lfm2vl %s\n", modelCfg.variant);
 
     // clang-format off
@@ -142,13 +146,13 @@ int main(int argc, char** argv)
     {
         const uint32_t rowSize = uint32_t(view.patches.size()) / (view.gridH * view.gridW);
         inViews.push_back(Tensor({ view.gridH, view.gridW, rowSize }).setFloats(view.patches));
-        imageTokens += view.numTokens(modelCfg.vision.downsample);
+        imageTokens += view.numTokens(modelCfg.mergeSize);
     }
     printf("image: %ux%u, %zu view(s), %u image tokens\n", width, height, views.size(), imageTokens);
 
     // The prompt: the template around the image, then the first N text tokens.
     const std::vector<int> head =
-        tokenizer.encode(std::string(lfm2vlUserPrefix) + lfm2vl::imagePrompt(views, modelCfg.vision.downsample));
+        tokenizer.encode(std::string(lfm2vlUserPrefix) + lfm2vl::imagePrompt(views, modelCfg.mergeSize));
     const std::vector<int> tail = tokenizer.encode(lfm2vlAssistantSuffix);
     const std::vector<int> paragraphTokens = tokenizer.encode(llmParagraph);
     auto makePrompt = [&](int nText) {

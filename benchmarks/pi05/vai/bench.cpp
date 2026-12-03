@@ -91,13 +91,11 @@ int main(int argc, char** argv)
     printf("device: vendorID 0x%04x, deviceID 0x%04x\n", device.vendorID(), device.deviceID());
 
     // Load model. The chunk and the step count are the configuration's, not the checkpoint's.
-    pi05::ModelConfig modelCfg = pi05::ModelConfig::_3B();
-    modelCfg.actionChunk = config.actionChunk;
+    pi05::ModelConfig modelCfg = pi05::ModelConfig::get();
     printf("model: pi0.5 %s\n", modelCfg.variant);
     fflush(stdout);
-    if (modelCfg.actionDim != common::Pi05Model::actionDim ||
-        modelCfg.visionTrf.imageSize != common::Pi05Model::imageSize ||
-        modelCfg.visionTrf.imageChannels != common::Pi05Model::imageChannels || config.cameras > modelCfg.maxCameras)
+    if (modelCfg.actionDim != common::Pi05Model::actionDim || modelCfg.imageSize != common::Pi05Model::imageSize ||
+        config.cameras > modelCfg.maxCameras)
     {
         fprintf(stderr, "error: the vAi model does not match the bench configuration\n");
         return 1;
@@ -108,7 +106,11 @@ int main(int argc, char** argv)
         .device = device,
         .wDefaultDtype = Dtype::Fp16,
         .oDefaultDtype = Dtype::Fp32,
-    }, modelCfg, { .denoiseSteps = config.denoiseSteps });
+    }, modelCfg, {
+        .numCameras = config.cameras,
+        .actionChunk = config.actionChunk,
+        .denoiseSteps = config.denoiseSteps,
+    });
     // clang-format on
 
     // Load weights

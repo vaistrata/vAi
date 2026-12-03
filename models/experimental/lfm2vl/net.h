@@ -16,10 +16,10 @@
 #include "vai/nodes/token-embedding.h"
 #include "vai/nodes/topk-sampling.h"
 #include <algorithm>
+#include <initializer_list>
 #include <map>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -32,34 +32,98 @@ namespace model::experimental::lfm2vl {
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
-    const char* variant;   // checkpoint folder under data/ckpts/lfm2vl/liquid/
-    VisionConfig vision;
-    vai::TransformerConfig trf;   // the decoder's attention block; the conv block shares its width, FFN and norm
-    uint32_t vocabSize;
-    uint32_t maxTrainedContext;
-    uint32_t imageTokenId;   // <image>, one per image token of the prompt
+    const char* variant;             // checkpoint folder under data/ckpts/lfm2vl/liquid/
+    uint32_t patchSize = 16;         // pixels per patch side
+    uint32_t mergeSize = 2;          // patches per image token side
+    uint32_t vocabSize;              // tokenizer vocabulary
+    uint32_t imageTokenId;           // <image>, one placeholder per image token
+    uint32_t maxTrainedContext;      // the trained context, which caps the KV cache
+    uint32_t posTableSide = 16;      // the vision position table is posTableSide^2 rows, resized to each grid
+    uint32_t projHiddenDim = 2048;   // the connector's hidden width
+    uint64_t attentionBlocks;        // bit i set: decoder block i attends; the others run the short convolution
+    uint32_t convLen = 3;            // the short convolution's kernel length
+    ProcessorConfig processorCfg;    // how an image is cut into views
 
-    // The decoder interleaves two block kinds (layer_types): attention where a
-    // bit of attentionBlocks is set, LFM2's gated short convolution elsewhere.
-    uint64_t attentionBlocks;
-    ProcessorConfig processorCfg;
+    vai::TransformerConfig vision;     // the vision tower
+    vai::TransformerConfig language;   // the decoder's attention block; the conv block shares its width, FFN and norm
 
-    static constexpr uint32_t convLen = 3;   // conv_L_cache, the same at every size
-
-    static constexpr ModelConfig get(std::string_view variant)
+    static constexpr ModelConfig _450M()
     {
-        // clang-format off
-        constexpr ModelConfig variants[] = {
-            //  variant  vision          text lfm2(blocks  D  Dff)  vocab  maxContext  <image>  attention blocks                   processor
-            { "450M", siglip2Base16(),   lfm2(16, 1024, 4608),  65536,  128000, 396,    blockBits({ 2, 5, 8, 10, 12, 14 }),         {} },
-            { "1.6B", siglip2So400m16(), lfm2(16, 2048, 8192),  65536,  128000, 396,    blockBits({ 2, 5, 8, 10, 12, 14 }),         {} },
-            { "3B",   siglip2So400m16(), lfm2(30, 2048, 10752), 128000, 32768,  124907, blockBits({ 2, 5, 9, 13, 17, 21, 24, 27 }), { .resample = Resample::Bicubic } },
+        return {
+            .variant = "450M",
+            .vocabSize = 65536,
+            .imageTokenId = 396,
+            .maxTrainedContext = 128000,
+            .attentionBlocks = blockBits({ 2, 5, 8, 10, 12, 14 }),
+            .vision = siglip2Base(),
+            .language = lm(16, 1024, 4608),
         };
-        // clang-format on
-        for (const ModelConfig& v : variants)
-            if (variant == v.variant)
-                return v;
-        throw std::invalid_argument("unknown LFM2.5-VL variant");
+    }
+    static constexpr ModelConfig _1_6B()
+    {
+        return {
+            .variant = "1.6B",
+            .vocabSize = 65536,
+            .imageTokenId = 396,
+            .maxTrainedContext = 128000,
+            .attentionBlocks = blockBits({ 2, 5, 8, 10, 12, 14 }),
+            .vision = common::so400m(),
+            .language = lm(16, 2048, 8192),
+        };
+    }
+    static constexpr ModelConfig _3B()
+    {
+        return {
+            .variant = "3B",
+            .vocabSize = 128000,
+            .imageTokenId = 124907,
+            .maxTrainedContext = 32768,
+            .attentionBlocks = blockBits({ 2, 5, 9, 13, 17, 21, 24, 27 }),
+            .processorCfg = { .resample = Resample::Bicubic },
+            .vision = common::so400m(),
+            .language = lm(30, 2048, 10752),
+        };
+    }
+
+private:
+    // SigLIP2 base: pre-LayerNorm, bidirectional MHA with bias, gelu(tanh) MLP.
+    static constexpr vai::TransformerConfig siglip2Base()
+    {
+        return {
+            .nBlocks = 12,
+            .embedDim = 768,
+            .headDim = 64,
+            .ffnHiddenDim = 3072,
+            .ffnActType = vai::ActType::GeluTanh,
+            .normEps = 1e-6f,
+        };
+    }
+
+    // ffnHiddenDim is the width the checkpoint stores. HF derives it from
+    // intermediate_size: with block_auto_adjust_ff_dim, 2/3 of it rounded up to
+    // block_multiple_of (6656 -> 4608, 12288 -> 8192); without, as given (10752).
+    static constexpr vai::TransformerConfig lm(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim)
+    {
+        return {
+            .nBlocks = nBlocks,
+            .embedDim = embedDim,
+            .headDim = 64,
+            .numKVHeads = 8,
+            .ffnHiddenDim = ffnHiddenDim,
+            .ffnActType = vai::ActType::Silu,
+            .normEps = 1e-5f,
+            .withQkNorm = true,
+            .ropeCfg = vai::RopeConfig{ .base = 1000000.0f },
+        };
+    }
+
+    // The attention blocks' indices (layer_types) as the bit mask group::isGlobalBlock reads.
+    static constexpr uint64_t blockBits(std::initializer_list<uint32_t> blocks)
+    {
+        uint64_t bits = 0;
+        for (uint32_t i : blocks)
+            bits |= uint64_t(1) << i;
+        return bits;
     }
 };
 
@@ -99,20 +163,23 @@ struct Net : public vai::NeuralNet
     , maxRuntimeContext(std::min(runtimeCfg.maxRuntimeContext, modelCfg.maxTrainedContext))
     , visionEncoder({
           .base = modelCfg.vision,
-          .outDim = modelCfg.trf.embedDim,
-          .gridSide = modelCfg.processorCfg.tileSize / modelCfg.vision.tower.patchSize,
+          .patchSize = modelCfg.patchSize,
+          .mergeSize = modelCfg.mergeSize,
+          .projHiddenDim = modelCfg.projHiddenDim,
+          .outDim = modelCfg.language.embedDim,
+          .gridSide = modelCfg.processorCfg.tileSize / modelCfg.patchSize,
       })
-    , embedding({ .vocabSize = modelCfg.vocabSize, .embedDim = modelCfg.trf.embedDim })
+    , embedding({ .vocabSize = modelCfg.vocabSize, .embedDim = modelCfg.language.embedDim })
     , catTokens({ .allowPartialInputs = true })
     , decoder({
-          .base = modelCfg.trf,
+          .base = modelCfg.language,
           .attentionBlocks = modelCfg.attentionBlocks,
           .convLen = modelCfg.convLen,
           .kvCacheSize = maxRuntimeContext,
           .kvCacheDtype = runtimeCfg.kvCacheDtype,
           .sliceLastRow = true,
       })
-    , lmHead({ .inDim = modelCfg.trf.embedDim, .outDim = modelCfg.vocabSize })
+    , lmHead({ .inDim = modelCfg.language.embedDim, .outDim = modelCfg.vocabSize })
     {
         this->runtimeCfg.maxRuntimeContext = maxRuntimeContext;
 
@@ -139,8 +206,8 @@ struct Net : public vai::NeuralNet
         causalMask = vai::createCausalMask(device(), 1);
         decoder.setCausalMask(causalMask);
 
-        VAI_ASSERT(modelCfg.processorCfg.patchSize == modelCfg.vision.tower.patchSize);
-        VAI_ASSERT(modelCfg.processorCfg.downsample == modelCfg.vision.downsample);
+        VAI_ASSERT(modelCfg.processorCfg.patchSize == modelCfg.patchSize);
+        VAI_ASSERT(modelCfg.processorCfg.downsample == modelCfg.mergeSize);
     }
 
     // Input: views, one [gridH, gridW, P*P*3] per ImageView of processImage, or
@@ -191,7 +258,7 @@ struct Net : public vai::NeuralNet
         stepText(ids, runs[0].first, nullptr);
         for (size_t i = 0; i < views.size(); ++i)
         {
-            const uint32_t f = modelCfg.vision.downsample;
+            const uint32_t f = modelCfg.mergeSize;
             const uint32_t viewTokens = (views[i].shape()[0] / f) * (views[i].shape()[1] / f);
             if (runs[i].second - runs[i].first != viewTokens)
                 throw std::invalid_argument(
@@ -251,13 +318,13 @@ private:
     // Returns the view's token count.
     uint32_t addView(const vai::Tensor& view, vai::TensorDict& inputs)
     {
-        const VisionTransformerConfig& vit = modelCfg.vision.tower;
-        const uint32_t side = modelCfg.vision.posTableSide;
-        const uint32_t f = modelCfg.vision.downsample;
+        const vai::TransformerConfig& vit = modelCfg.vision;
+        const uint32_t side = modelCfg.posTableSide;
+        const uint32_t f = modelCfg.mergeSize;
 
         VAI_ASSERT(view.shape().size() == 3);
         const uint32_t gridH = view.shape()[0], gridW = view.shape()[1];
-        VAI_ASSERT(view.shape()[2] == vit.imageChannels * vit.patchSize * vit.patchSize);
+        VAI_ASSERT(view.shape()[2] == 3 * modelCfg.patchSize * modelCfg.patchSize);
         VAI_ASSERT(!posTable.empty());
 
         // A grid of the same row count leaves the input shapes as they were,

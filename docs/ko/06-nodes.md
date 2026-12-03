@@ -168,7 +168,7 @@ causal attention (GQA) over K / V rows, split between five paths
 |---|---|---|---|
 | `headDim` | `uint32_t` | — |  |
 | `numQHeads` | `uint32_t` | — |  |
-| `numKVHeads` | `uint32_t` | `0` | for GQA (Hkv < numQHeads); 0 → Hkv = numQHeads |
+| `numKVHeads` | `uint32_t` | `numQHeads` | fewer for GQA |
 | `ringKeys` | `bool` | `false` | K / V rows keep the last positions, p at row p % rows (a sliding window's) |
 | `ropeCfg` | `std::optional<RopeConfig>` | — | Q's rotation; absent: Q is read as it is |
 

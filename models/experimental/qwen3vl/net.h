@@ -13,9 +13,9 @@
 #include "vai/nodes/token-embedding.h"
 #include "vai/nodes/topk-sampling.h"
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -28,27 +28,92 @@ namespace model::experimental::qwen3vl {
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
-    const char* variant;   // checkpoint folder under data/ckpts/qwen3vl/qwen/
-    VisionConfig vision;
-    vai::TransformerConfig trf;
-    bool tiedHead;   // lmHead shares the token embedding's weights
+    const char* variant;                   // checkpoint folder under data/ckpts/qwen3vl/qwen/
+    uint32_t patchSize = 16;               // pixels per patch side
+    uint32_t mergeSize = 2;                // patches per image token side
+    uint32_t vocabSize = 151936;           // tokenizer vocabulary
+    uint32_t imageTokenId = 151655;        // <|image_pad|>, one placeholder per image token
+    uint32_t maxTrainedContext = 262144;   // the trained context, which caps the KV cache
+    std::array<uint32_t, 3> deepstack;     // the vision blocks feeding decoder blocks 0, 1 and 2
+    bool tiedHead;                         // lmHead shares the token embedding's weights
 
-    static constexpr uint32_t vocabSize = 151936;
-    static constexpr uint32_t maxTrainedContext = 262144;
-    static constexpr uint32_t imageTokenId = 151655;   // <|image_pad|>, the placeholder an image's tokens replace
+    vai::TransformerConfig vision;     // the vision tower
+    vai::TransformerConfig language;   // the language decoder
 
-    static constexpr ModelConfig get(std::string_view variant)
+    static constexpr ModelConfig _2B()
     {
-        constexpr ModelConfig variants[] = {
-            //  variant  vision vm(blocks  D  Dff  deepstack)  text lm(blocks  D  Hq  Dff)  tiedHead
-            { "2B", vm(24, 1024, 4096, { 5, 11, 17 }), lm(28, 2048, 16, 6144), true },
-            { "4B", vm(24, 1024, 4096, { 5, 11, 17 }), lm(36, 2560, 32, 9728), true },
-            { "8B", vm(27, 1152, 4304, { 8, 16, 24 }), lm(36, 4096, 32, 12288), false },
+        return {
+            .variant = "2B",
+            .deepstack = { 5, 11, 17 },
+            .tiedHead = true,
+            .vision = vm(24, 1024, 4096),
+            .language = lm(28, 2048, 16, 6144),
         };
-        for (const ModelConfig& v : variants)
-            if (variant == v.variant)
-                return v;
-        throw std::invalid_argument("unknown Qwen3-VL variant");
+    }
+    static constexpr ModelConfig _4B()
+    {
+        return {
+            .variant = "4B",
+            .deepstack = { 5, 11, 17 },
+            .tiedHead = true,
+            .vision = vm(24, 1024, 4096),
+            .language = lm(36, 2560, 32, 9728),
+        };
+    }
+    static constexpr ModelConfig _8B()
+    {
+        return {
+            .variant = "8B",
+            .deepstack = { 8, 16, 24 },
+            .tiedHead = false,
+            .vision = vm(27, 1152, 4304),
+            .language = lm(36, 4096, 32, 12288),
+        };
+    }
+
+private:
+    // A ViT with 16 heads and the axial 2D RoPE over mergeSize x mergeSize tiles. The
+    // image size is the run's, so the weights pin none.
+    static constexpr vai::TransformerConfig vm(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim)
+    {
+        return {
+            .nBlocks = nBlocks,
+            .embedDim = embedDim,
+            .headDim = embedDim / 16,
+            .ffnHiddenDim = ffnHiddenDim,
+            .ffnActType = vai::ActType::GeluTanh,
+            .normEps = 1e-6f,
+            .ropeCfg =
+                vai::RopeConfig{
+                    .posType = vai::RopePosType::Grid2D,
+                    .base = 10000.0f,
+                    .tileSize = 2,
+                },
+        };
+    }
+
+    // Qwen3's decoder: 128-wide heads over 8 KV heads, QK-normed, SwiGLU, and the
+    // interleaved MRoPE.
+    static constexpr vai::TransformerConfig lm(
+        uint32_t nBlocks, uint32_t embedDim, uint32_t numQHeads, uint32_t ffnHiddenDim)
+    {
+        return {
+            .nBlocks = nBlocks,
+            .embedDim = embedDim,
+            .headDim = 128,
+            .numQHeads = numQHeads,
+            .numKVHeads = 8,
+            .ffnHiddenDim = ffnHiddenDim,
+            .ffnActType = vai::ActType::Silu,
+            .normEps = 1e-6f,
+            .withQkNorm = true,
+            .ropeCfg =
+                vai::RopeConfig{
+                    .posType = vai::RopePosType::MRoPE,
+                    .base = 5000000.0f,
+                    .mropeSection = { 24, 20, 20 },
+                },
+        };
     }
 };
 
@@ -86,20 +151,23 @@ struct Net : public vai::NeuralNet
     , maxRuntimeContext(std::min(runtimeCfg.maxRuntimeContext, modelCfg.maxTrainedContext))
     , visionEncoder({
           .base = modelCfg.vision,
+          .patchSize = modelCfg.patchSize,
+          .mergeSize = modelCfg.mergeSize,
+          .deepstack = modelCfg.deepstack,
           .imageSize = runtimeCfg.imageSize,
-          .outDim = modelCfg.trf.embedDim,
+          .outDim = modelCfg.language.embedDim,
       })
     , embedding({
           .vocabSize = modelCfg.vocabSize,
-          .embedDim = modelCfg.trf.embedDim,
+          .embedDim = modelCfg.language.embedDim,
       })
     , decoder({
-          .base = modelCfg.trf,
+          .base = modelCfg.language,
           .kvCacheSize = maxRuntimeContext,
           .kvCacheDtype = runtimeCfg.kvCacheDtype,
-          .deepstackCount = uint32_t(modelCfg.vision.deepstack.size()),
+          .deepstackCount = uint32_t(modelCfg.deepstack.size()),
       })
-    , lmHead({ .inDim = modelCfg.trf.embedDim, .outDim = modelCfg.vocabSize })
+    , lmHead({ .inDim = modelCfg.language.embedDim, .outDim = modelCfg.vocabSize })
     {
         this->runtimeCfg.maxRuntimeContext = maxRuntimeContext;
 
@@ -108,7 +176,7 @@ struct Net : public vai::NeuralNet
         input("inImages") - visionEncoder - "in1"/imageCopy;
         imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 
-        for (size_t j = 0; j < modelCfg.vision.deepstack.size(); ++j)
+        for (size_t j = 0; j < modelCfg.deepstack.size(); ++j)
         {
             const std::string tap = "deep" + std::to_string(j);
             visionEncoder/tap - tap/decoder;
@@ -147,7 +215,7 @@ struct Net : public vai::NeuralNet
         if (imageCount > 0)
         {
             VAI_ASSERT(shape.size() == 4);
-            VAI_ASSERT(shape[1] == modelCfg.vision.trf.imageChannels);
+            VAI_ASSERT(shape[1] == 3);
             VAI_ASSERT(shape[2] == runtimeCfg.imageSize && shape[3] == runtimeCfg.imageSize);
         }
 
@@ -161,14 +229,14 @@ struct Net : public vai::NeuralNet
         uint32_t* rows = (uint32_t*)imageIndex.map();
         uint32_t p = nextPosition_;
         uint32_t image = 0;
-        const uint32_t pixelsPerToken = modelCfg.vision.trf.patchSize * VisionConfig::mergeSize;
+        const uint32_t pixelsPerToken = modelCfg.patchSize * modelCfg.mergeSize;
         const uint32_t th = imageCount > 0 ? shape[2] / pixelsPerToken : 0;
         const uint32_t tw = imageCount > 0 ? shape[3] / pixelsPerToken : 0;
         const uint32_t tokensPerImage = th * tw;
 
         for (uint32_t n = 0; n < total;)
         {
-            if (ids[n] != ModelConfig::imageTokenId)
+            if (ids[n] != modelCfg.imageTokenId)
             {
                 pos[3 * n] = pos[3 * n + 1] = pos[3 * n + 2] = p++;
                 ++n;
@@ -177,7 +245,7 @@ struct Net : public vai::NeuralNet
 
             if (imageCount == image || total - n < tokensPerImage ||
                 !std::all_of(
-                    ids + n, ids + n + tokensPerImage, [](uint32_t id) { return id == ModelConfig::imageTokenId; }))
+                    ids + n, ids + n + tokensPerImage, [&](uint32_t id) { return id == modelCfg.imageTokenId; }))
                 throw std::runtime_error("Qwen3-VL image placeholders do not match the image batch");
 
             for (uint32_t r = 0; r < th; ++r)

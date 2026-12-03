@@ -7,32 +7,6 @@
 #include <string>
 #include <vector>
 
-namespace model::experimental::qwen3vl {
-
-// Qwen3's decoder: 128-wide heads over 8 KV heads, QK-normed, SwiGLU, and the
-// interleaved MRoPE at every size.
-constexpr vai::TransformerConfig lm(uint32_t nBlocks, uint32_t embedDim, uint32_t numQHeads, uint32_t ffnHiddenDim)
-{
-    return {
-        .nBlocks = nBlocks,
-        .embedDim = embedDim,
-        .headDim = 128,
-        .numQHeads = numQHeads,
-        .numKVHeads = 8,
-        .ffnHiddenDim = ffnHiddenDim,
-        .ffnActType = vai::ActType::Silu,
-        .normEps = 1e-6f,
-        .withQkNorm = true,
-        .ropeCfg =
-            vai::RopeConfig{
-                .posType = vai::RopePosType::MRoPE,
-                .base = 5000000.0f,
-                .mropeSection = { 24, 20, 20 },
-            },
-    };
-}
-
-}   // namespace model::experimental::qwen3vl
 namespace model::experimental::qwen3vl::group {
 
 using TransformerBlock = vai::group::TransformerBlock<vai::TransformerType::Default, vai::QkvLayout::Separate>;

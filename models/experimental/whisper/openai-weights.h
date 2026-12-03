@@ -66,7 +66,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     // Added to the conv output, so it takes that tensor's dtype (Add wants both inputs alike).
     net.positions = vai::Tensor(ckpt["model.encoder.embed_positions.weight"], net.config().oDefaultDtype);
 
-    for (uint32_t i = 0; i < net.modelCfg.encoderCfg.nBlocks; ++i)
+    for (uint32_t i = 0; i < net.modelCfg.encoder.nBlocks; ++i)
     {
         const std::string prefix = "model.encoder.layers." + std::to_string(i) + ".";
         auto& block = enc.transformer.blocks[i];
@@ -88,7 +88,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     dec.embedding["weight"] = vai::Tensor(ckpt["model.decoder.embed_tokens.weight"], wDt);
     dec.embedding["posWeight"] = vai::Tensor(ckpt["model.decoder.embed_positions.weight"], wDt);
 
-    for (uint32_t i = 0; i < net.modelCfg.decoderCfg.nBlocks; ++i)
+    for (uint32_t i = 0; i < net.modelCfg.decoder.nBlocks; ++i)
     {
         const std::string prefix = "model.decoder.layers." + std::to_string(i) + ".";
         auto& layer = dec.layers[i];

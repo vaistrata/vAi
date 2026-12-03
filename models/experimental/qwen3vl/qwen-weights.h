@@ -44,13 +44,13 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
     // Vision tower
     {
-        const VisionConfig& cfg = net.modelCfg.vision;
+        const vai::TransformerConfig& cfg = net.modelCfg.vision;
         auto& vision = net.visionEncoder;
         const std::string root = "model.visual.";
 
-        const uint32_t D = cfg.trf.embedDim;
-        const uint32_t C = cfg.trf.imageChannels;
-        const uint32_t PP = cfg.trf.patchSize * cfg.trf.patchSize;
+        const uint32_t D = cfg.embedDim;
+        const uint32_t PP = net.modelCfg.patchSize * net.modelCfg.patchSize;
+        const uint32_t C = vision.patchEmbed.K / PP;
 
         // The patch projection is a Conv3d over two frames, [D, C, 2, P, P]. An image
         // is its own frame twice, so the two temporal taps sum to one [D, C * P * P]
@@ -75,7 +75,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         vision.patchEmbed.project["bias"] = vai::Tensor(ckpt[root + "patch_embed.proj.bias"], wDt);
         vision.posEmbed["table"] = vai::Tensor(ckpt[root + "pos_embed.weight"], wDt);
 
-        for (uint32_t i = 0; i < cfg.trf.nBlocks; ++i)
+        for (uint32_t i = 0; i < cfg.nBlocks; ++i)
         {
             const std::string prefix = root + "blocks." + std::to_string(i) + ".";
             auto& block = vision.encoder.blocks[i];
@@ -112,7 +112,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     net.embedding["weight"] = vai::Tensor(ckpt[root + "embed_tokens.weight"], wDt);
 
     // Transformer blocks
-    for (uint32_t i = 0; i < net.modelCfg.trf.nBlocks; ++i)
+    for (uint32_t i = 0; i < net.modelCfg.language.nBlocks; ++i)
     {
         const std::string prefix = root + "layers." + std::to_string(i) + ".";
         auto& block = net.decoder.blocks[i];

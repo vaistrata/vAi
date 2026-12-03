@@ -3,6 +3,7 @@
 
 #include "vai/groups/multi-head-attention.h"
 #include "vai/groups/gated-feed-forward.h"
+#include "vai/groups/transformer.h"
 #include "vai/nodes/identity.h"
 #include "vai/nodes/rms-norm.h"
 #include "vai/nodes/slice.h"
@@ -11,23 +12,6 @@
 #include <optional>
 #include <vector>
 
-namespace model::production::gemma3 {
-
-struct TransformerConfig
-{
-    uint32_t nBlocks;
-    uint32_t embedDim;
-    uint32_t numQHeads;
-    uint32_t numKVHeads;
-    uint32_t ffnHiddenDim;
-    uint32_t slidingWindow;   // a local block's attention window size
-    float globalRopeFactor;   // a global block's linear RoPE scale if > 1.0, else 1.0 (default RoPE)
-    static constexpr uint32_t headDim = 256;
-    static constexpr float normEps = 1e-6f;
-    static constexpr vai::ActType ffnActType = vai::ActType::GeluTanh;
-};
-
-}   // namespace model::production::gemma3
 namespace model::production::gemma3::group {
 
 constexpr bool isGlobalBlock(uint32_t block)
@@ -65,8 +49,9 @@ struct TransformerBlock : public vai::NodeGroup
     // base, and what differs from block to block.
     struct Config
     {
-        TransformerConfig base;
-        bool global;   // the whole prefix, RoPE at 1M; else a sliding window, RoPE at 10K, a ring cache
+        vai::TransformerConfig base;
+        bool global;              // the whole prefix, RoPE at 1M; else a sliding window, RoPE at 10K, a ring cache
+        float globalRopeFactor;   // a global block's linear RoPE scale if > 1.0, else 1.0 (default RoPE)
         uint32_t kvCacheSize;
         vai::Dtype kvCacheDtype;
         bool sliceLastRow;    // carry only the last row past the attention
@@ -84,7 +69,7 @@ struct TransformerBlock : public vai::NodeGroup
           .kvCacheDtype = config.kvCacheDtype,
           .kvCacheRing = !config.global,
           .qkNormEps = config.base.normEps,
-          .ropeCfg = config.global ? vai::RopeConfig{ .base = 1000000.0f, .factor = config.base.globalRopeFactor }
+          .ropeCfg = config.global ? vai::RopeConfig{ .base = 1000000.0f, .factor = config.globalRopeFactor }
                                    : vai::RopeConfig{ .base = 10000.0f },
       })
     , norm2({ .eps = config.base.normEps, .acceptResidual = true })
@@ -129,7 +114,9 @@ struct Transformer : public vai::NodeGroup
 
     struct Config
     {
-        TransformerConfig base;
+        vai::TransformerConfig base;
+        uint32_t slidingWindow;   // a local block's attention window size
+        float globalRopeFactor;   // a global block's linear RoPE scale if > 1.0, else 1.0 (default RoPE)
         uint32_t kvCacheSize;
         vai::Dtype kvCacheDtype;
         uint32_t maxForwardTokens;   // the most tokens one forward appends
@@ -138,8 +125,8 @@ struct Transformer : public vai::NodeGroup
     Transformer(Config config)
     : finalNorm({ .eps = config.base.normEps })
     {
-        const TransformerConfig& base = config.base;
-        const uint32_t ringSize = std::min(base.slidingWindow + config.maxForwardTokens - 1, config.kvCacheSize);
+        const vai::TransformerConfig& base = config.base;
+        const uint32_t ringSize = std::min(config.slidingWindow + config.maxForwardTokens - 1, config.kvCacheSize);
 
         blocks.reserve(base.nBlocks);
         for (uint32_t i = 0; i < base.nBlocks; ++i)
@@ -149,6 +136,7 @@ struct Transformer : public vai::NodeGroup
             blocks.emplace_back(TransformerBlock::Config{
                 .base = base,
                 .global = global,
+                .globalRopeFactor = config.globalRopeFactor,
                 .kvCacheSize = global ? config.kvCacheSize : ringSize,
                 .kvCacheDtype = config.kvCacheDtype,
                 .sliceLastRow = last,

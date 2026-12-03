@@ -18,7 +18,11 @@ namespace gemma3 = model::production::gemma3;
 // --size names a folder under data/ckpts/gemma3/google/ and picks its config with it.
 // 4B is a vision-language model: its vision weights load, but a prefill without images never
 // runs them, so the bench measures its language model as it does the text-only sizes.
-constexpr const char* modelSizes[] = { "1B", "270M", "4B" };
+constexpr gemma3::ModelConfig modelSizes[] = {
+    gemma3::ModelConfig::_1B(),
+    gemma3::ModelConfig::_270M(),
+    gemma3::ModelConfig::_4B(),
+};
 
 
 void usage(const char* argv0)
@@ -28,9 +32,9 @@ void usage(const char* argv0)
     fprintf(
         stderr,
         "  --size      checkpoint folder under data/ckpts/gemma3/google/ (default: %s), one of:",
-        modelSizes[0]);
-    for (const char* s : modelSizes)
-        fprintf(stderr, " %s", s);
+        modelSizes[0].variant);
+    for (const gemma3::ModelConfig& s : modelSizes)
+        fprintf(stderr, " %s", s.variant);
     fprintf(stderr, "\n");
     fprintf(stderr, "  --showText  print rep 0's generated text for the last length after the table\n");
 }
@@ -48,7 +52,7 @@ int main(int argc, char** argv)
 
     // N takes the first N tokens of llmParagraph in bench-inputs.h.
     bool showText = false;
-    const char* sizeName = modelSizes[0];
+    const char* sizeName = modelSizes[0].variant;
 
     std::vector<int> lengths;
     for (int i = 1; i < argc; ++i)
@@ -80,11 +84,11 @@ int main(int argc, char** argv)
     if (lengths.empty())
         lengths = { 128, 256, 512, 1024, 2048 };
 
-    const char* size = nullptr;
-    for (const char* s : modelSizes)
-        if (!strcmp(s, sizeName))
+    const gemma3::ModelConfig* size = nullptr;
+    for (const gemma3::ModelConfig& s : modelSizes)
+        if (!strcmp(s.variant, sizeName))
         {
-            size = s;
+            size = &s;
             break;
         }
     if (!size)
@@ -101,7 +105,7 @@ int main(int argc, char** argv)
     srand(seed);
 
     // Load model
-    auto modelCfg = gemma3::ModelConfig::get(size);
+    auto modelCfg = *size;
     printf("model: gemma3 %s\n", modelCfg.variant);
 
     // clang-format off

@@ -37,7 +37,7 @@ void setProfileTags(pi0::Net& net)
 
     // Vision tower — SigLIP, one shape for every block.
     const auto& modelCfg = net.modelCfg;
-    const auto& vitCfg = modelCfg.visionTrf;
+    const auto& vitCfg = modelCfg.vision;
     const uint32_t Dv = vitCfg.embedDim;         // 1152
     const uint32_t Dvff = vitCfg.ffnHiddenDim;   // 4304
 
@@ -54,12 +54,12 @@ void setProfileTags(pi0::Net& net)
         b.ffn.fc2.setProfileTag(lin("Vision", Dvff, Dv));
     }
     net.patchEmbed.perPatches.setProfileTag("Vision.Permute");
-    net.patchEmbed.project.setProfileTag(lin("Vision", vitCfg.imageChannels * vitCfg.patchSize * vitCfg.patchSize, Dv));
+    net.patchEmbed.project.setProfileTag(lin("Vision", net.patchEmbed.K, Dv));
     net.visionEncoder.finalNorm.setProfileTag("Vision.LayerNorm");
-    net.projector.setProfileTag(lin("Vision", Dv, modelCfg.languageTrf.embedDim));
+    net.projector.setProfileTag(lin("Vision", Dv, modelCfg.language.embedDim));
 
     // The two Gemma stacks — same tag scheme, and their widths tell them apart.
-    const auto& langCfg = modelCfg.languageTrf;
+    const auto& langCfg = modelCfg.language;
     const uint32_t Dq = langCfg.numQHeads * langCfg.headDim;     // 2048  (Q projection)
     const uint32_t Dkv = langCfg.numKVHeads * langCfg.headDim;   //  256  (K/V projection)
 
@@ -83,7 +83,7 @@ void setProfileTags(pi0::Net& net)
     };
 
     tagGemma(net.languageEncoder, "Language", langCfg.embedDim, langCfg.ffnHiddenDim);
-    tagGemma(net.actionDecoder, "Action", modelCfg.actionTrf.embedDim, modelCfg.actionTrf.ffnHiddenDim);
+    tagGemma(net.actionDecoder, "Action", modelCfg.action.embedDim, modelCfg.action.ffnHiddenDim);
 
     net.promptEmbed.setProfileTag("Language.Embedding");
     net.stateProj.setProfileTag("Action.StateProj");
@@ -97,13 +97,17 @@ void setProfileTags(pi0::Net& net)
 
 int main()
 {
+    const uint32_t nCameras = 3;
+
     // Construct model
-    auto modelCfg = pi0::ModelConfig::_3B();
+    auto modelCfg = pi0::ModelConfig::get();
     printf("Loading pi0-%s model...\n", modelCfg.variant);
     // clang-format off
     pi0::Net net({
         .wDefaultDtype = Dtype::Fp16,
-    }, modelCfg);
+    }, modelCfg, {
+        .numCameras = nCameras,
+    });
     // clang-format on
 
     // Configure the per-node GPU execution-time profiler
@@ -119,14 +123,14 @@ int main()
     // Load tokenizer
     utils::Tokenizer tokenizer(VAI_DATA_DIR "/tokenizers/paligemma/tokenizer.json");
 
-    const char* imagePaths[] = {
+    const char* imagePaths[nCameras] = {
         VAI_DATA_DIR "/images/cam_high.jpg",
         VAI_DATA_DIR "/images/cam_left_wrist.jpg",
         VAI_DATA_DIR "/images/cam_right_wrist.jpg",
     };
-    const uint32_t B = (uint32_t)std::size(imagePaths);
-    const uint32_t C = modelCfg.visionTrf.imageChannels;
-    const uint32_t S = modelCfg.visionTrf.imageSize;
+    const uint32_t B = nCameras;
+    const uint32_t C = 3;
+    const uint32_t S = modelCfg.imageSize;
 
     // Preprocess the images and stack them into [B, C, S, S]
     std::vector<float> pixels;
@@ -136,7 +140,7 @@ int main()
         printf("Loading image %u: %s\n", k, imagePaths[k]);
         // clang-format off
         std::vector<float> chw = utils::ImageProcessor(imagePaths[k])
-            .letterbox(S, utils::Align::Center, 0.0f)  // LeRobot resize_with_pad_torch: no antialias, unlike openpi's JAX
+            .letterbox(S)  // LeRobot resize_with_pad_torch: no antialias, unlike openpi's JAX
             .normalize(-1.0f, 1.0f)
             .chw();
         // clang-format on
@@ -176,7 +180,7 @@ int main()
             "────────────────────────────────────────\n"
             "▶ Prefill {} image + {} prompt tokens in {}ms \n"
             "────────────────────────────────────────",
-            B * modelCfg.visionTrf.numPatches(),
+            B * modelCfg.numPatches(),
             promptLength);
 
         net.prefill(inImages, promptTokenIds, currentStates);

@@ -93,14 +93,11 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         auto& patch = net.patchEmbed;
         patch.project["weight"] =
             vai::Tensor(ckpt[root + "embeddings.patch_embedding.weight"], wDt)
-                .reshape({
-                    modelCfg.visionTrf.embedDim,
-                    modelCfg.visionTrf.imageChannels * modelCfg.visionTrf.patchSize * modelCfg.visionTrf.patchSize,
-                });
+                .reshape({ modelCfg.vision.embedDim, patch.K });
         patch.project["bias"] = vai::sum(
             ckpt[root + "embeddings.position_embedding.weight"], ckpt[root + "embeddings.patch_embedding.bias"], wDt);
 
-        for (uint32_t i = 0; i < modelCfg.visionTrf.nBlocks; ++i)
+        for (uint32_t i = 0; i < modelCfg.vision.nBlocks; ++i)
         {
             std::string prefix = root + "encoder.layers." + std::to_string(i) + ".";
             auto& block = net.visionEncoder.blocks[i];
@@ -131,7 +128,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     // Both Gemma stacks, block by block. They read one stack of key names each and
     // are otherwise identical, so one loop loads the pair.
     auto loadGemma = [&](auto& gemma, const std::string& root) {
-        for (uint32_t i = 0; i < net.modelCfg.languageTrf.nBlocks; ++i)
+        for (uint32_t i = 0; i < net.modelCfg.language.nBlocks; ++i)
         {
             std::string prefix = root + "layers." + std::to_string(i) + ".";
             auto& block = gemma.blocks[i];
@@ -172,7 +169,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     // W_t · emb(t_k) + b at t_k = 1 - k / denoiseSteps.
     {
         const uint32_t S = net.runtimeCfg.denoiseSteps;
-        const uint32_t D = net.modelCfg.actionTrf.embedDim;
+        const uint32_t D = net.modelCfg.action.embedDim;
 
         vai::Tensor wTen(ckpt["action_time_mlp_in.weight"], vai::Dtype::Fp32);
         vai::Tensor bTen(ckpt["action_time_mlp_in.bias"], vai::Dtype::Fp32);

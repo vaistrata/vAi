@@ -155,7 +155,6 @@ struct Inputs
 inline Inputs prepareInputs(const VlaConfig& config, const ImageFormat& format)
 {
     namespace processing = model::production::pi05;
-    using vai::utils::Align;
     using vai::utils::ImageProcessor;
 
     Inputs inputs;
@@ -179,7 +178,7 @@ inline Inputs prepareInputs(const VlaConfig& config, const ImageFormat& format)
         {
             // clang-format off
             ImageProcessor image = ImageProcessor(std::string(VAI_DATA_DIR "/") + vlaCameras[i])
-                .letterbox(S, Align::Center, 0.0f)
+                .letterbox(S)
                 .normalize(format.min, format.max);
             // clang-format on
 

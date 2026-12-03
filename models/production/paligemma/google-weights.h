@@ -63,14 +63,11 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         auto& patch = net.patchEmbed;
         patch.project["weight"] =
             vai::Tensor(ckpt[root + "embeddings.patch_embedding.weight"], wDt)
-                .reshape({
-                    modelCfg.visionTrf.embedDim,
-                    modelCfg.visionTrf.imageChannels * modelCfg.visionTrf.patchSize * modelCfg.visionTrf.patchSize,
-                });
+                .reshape({ modelCfg.vision.embedDim, patch.K });
         patch.project["bias"] = vai::sum(
             ckpt[root + "embeddings.position_embedding.weight"], ckpt[root + "embeddings.patch_embedding.bias"], wDt);
 
-        for (uint32_t i = 0; i < modelCfg.visionTrf.nBlocks; ++i)
+        for (uint32_t i = 0; i < modelCfg.vision.nBlocks; ++i)
         {
             std::string prefix = root + "encoder.layers." + std::to_string(i) + ".";
             auto& block = net.encoder.blocks[i];
@@ -100,7 +97,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         vai::slice(ckpt["language_model.model.embed_tokens.weight"], 0, net.modelCfg.vocabSize, wDt);
 
     // Transformer blocks
-    for (uint32_t i = 0; i < net.modelCfg.languageTrf.nBlocks; ++i)
+    for (uint32_t i = 0; i < net.modelCfg.language.nBlocks; ++i)
     {
         std::string prefix = "language_model.model.layers." + std::to_string(i) + ".";
         auto& block = net.decoder.blocks[i];

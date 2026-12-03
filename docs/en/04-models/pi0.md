@@ -9,11 +9,13 @@
 ```cpp
 namespace pi0 = model::production::pi0;
 
-auto modelCfg = pi0::ModelConfig::_3B();
+auto modelCfg = pi0::ModelConfig::get();
 
 pi0::Net net({
     .wDefaultDtype = Dtype::Fp16,
-}, modelCfg);
+}, modelCfg, {
+    .numCameras = 3,
+});
 ```
 
 ### NeuralNetConfig
@@ -23,7 +25,7 @@ For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
-There is one factory, `_3B()`, with `variant` `"3B"`.
+There is one factory, `get()`, with `variant` `"3B"`.
 
 | Field | Value | Description |
 |---|---|---|
@@ -33,15 +35,15 @@ There is one factory, `_3B()`, with `variant` `"3B"`.
 | `actionDim` | 32 | Width of one action; the state is padded to the same width |
 | `actionChunk` | 50 | Actions one chunk carries |
 
-`visionTrf` is the `VisionTransformerConfig` built by `so400m14(224)` in [`models/common.h`](../../../models/common.h); `languageTrf` and `actionTrf` are the `TransformerConfig`s built by `gemma("2B")` and `gemma("300M")`.
+`vision` is the `TransformerConfig` built by `so400m()` in [`models/common.h`](../../../models/common.h), over `patchSize` 14 patches of the `imageSize` 224 square; `language` and `action` are the ones built by `gemma("2B")` and `gemma("300M")`.
 
 | Member | `nBlocks` | `embedDim` | `headDim` | `numQHeads` | `numKVHeads` | `ffnHiddenDim` |
 |---|---|---|---|---|---|---|
-| `visionTrf` (SigLIP So400m/14) | 27 | 1152 | 72 | 16 | 16 | 4304 |
-| `languageTrf` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
-| `actionTrf` (Gemma 300M) | 18 | 1024 | 256 | 8 | 1 | 4096 |
+| `vision` (SigLIP So400m) | 27 | 1152 | 72 | 16 | 16 | 4304 |
+| `language` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
+| `action` (Gemma 300M) | 18 | 1024 | 256 | 8 | 1 | 4096 |
 
-`languageTrf` and `actionTrf` differ only in width; their block count, `headDim` and number of KV heads are the same, which lets the two stacks share one KV cache block for block. `maxContext()` is the most positions the KV cache holds: the image tokens of three cameras (3 × 256), 48 instruction tokens, 1 state token and 50 actions, 867 in all.
+`language` and `action` differ only in width; their block count, `headDim` and number of KV heads are the same, which lets the two stacks share one KV cache block for block. The KV cache holds the image tokens of `RuntimeConfig::numCameras` cameras (256 each), 48 instruction tokens, 1 state token and one action chunk: 867 for three cameras and the trained 50 actions.
 
 ### RuntimeConfig
 

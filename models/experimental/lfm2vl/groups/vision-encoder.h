@@ -1,56 +1,10 @@
 #ifndef EXPERIMENTAL_LFM2VL_GROUPS_VISION_ENCODER_H
 #define EXPERIMENTAL_LFM2VL_GROUPS_VISION_ENCODER_H
 
-#include "models/common.h"
 #include "models/experimental/lfm2vl/nodes/pixel-unshuffle.h"
 #include "vai/groups/transformer.h"
 #include "vai/nodes/linear.h"
 
-namespace model::experimental::lfm2vl {
-
-// The SigLIP2 tower, and the connector that hands its patches to the decoder.
-// NaFlex takes any grid of 16-pixel patches, one image per pass, so the weights
-// pin no resolution (imageSize 0); the position table is resized to each grid.
-struct VisionConfig
-{
-    VisionTransformerConfig tower;
-    uint32_t posTableSide = 16;      // the position table is posTableSide^2 rows
-    uint32_t downsample = 2;         // pixel-unshuffle: one image token per f x f patches
-    uint32_t projHiddenDim = 2048;   // projector_hidden_size
-};
-
-// SigLIP2 base over 16-pixel patches: pre-LayerNorm, bidirectional MHA with
-// bias, gelu(tanh) MLP.
-constexpr VisionConfig siglip2Base16()
-{
-    return {
-        .tower = {
-            vai::TransformerConfig{
-                .nBlocks = 12,
-                .embedDim = 768,
-                .headDim = 64,
-                .numQHeads = 12,
-                .numKVHeads = 12,
-                .ffnHiddenDim = 3072,
-                .ffnActType = vai::ActType::GeluTanh,
-                .normEps = 1e-6f,
-            },
-            0,    // imageSize
-            3,    // imageChannels
-            16,   // patchSize
-        },
-    };
-}
-
-// SigLIP's So400m encoder over 16-pixel patches.
-constexpr VisionConfig siglip2So400m16()
-{
-    VisionConfig cfg{ .tower = common::so400m14() };
-    cfg.tower.patchSize = 16;
-    return cfg;
-}
-
-}   // namespace model::experimental::lfm2vl
 namespace model::experimental::lfm2vl::group {
 
 using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic>;
@@ -71,9 +25,11 @@ struct Connector : public vai::NodeGroup
 {
     struct Config
     {
-        VisionConfig base;
-        uint32_t outDim;     // the decoder's width
-        uint32_t gridSide;   // the grid recorded first; setGrid() moves it
+        vai::TransformerConfig base;
+        uint32_t mergeSize;       // f: each f x f block of patches unshuffles to one token
+        uint32_t projHiddenDim;   // projector_hidden_size
+        uint32_t outDim;          // the decoder's width
+        uint32_t gridSide;        // the grid recorded first; setGrid() moves it
     };
 
     node::PixelUnshuffle unshuffle;   // [gh * gw, C] -> [(gh / f) * (gw / f), f*f*C]
@@ -84,15 +40,15 @@ struct Connector : public vai::NodeGroup
     : unshuffle({
           .gridH = config.gridSide,
           .gridW = config.gridSide,
-          .factor = config.base.downsample,
-          .channels = config.base.tower.embedDim,
+          .factor = config.mergeSize,
+          .channels = config.base.embedDim,
       })
     , linear1({
-          .inDim = config.base.downsample * config.base.downsample * config.base.tower.embedDim,
-          .outDim = config.base.projHiddenDim,
+          .inDim = config.mergeSize * config.mergeSize * config.base.embedDim,
+          .outDim = config.projHiddenDim,
           .actType = vai::ActType::Gelu,
       })
-    , linear2({ .inDim = config.base.projHiddenDim, .outDim = config.outDim })
+    , linear2({ .inDim = config.projHiddenDim, .outDim = config.outDim })
     {
         // clang-format off
         unshuffle - linear1 - linear2;
@@ -120,9 +76,12 @@ struct VisionEncoder : public vai::NodeGroup
 {
     struct Config
     {
-        VisionConfig base;
-        uint32_t outDim;     // the decoder's width
-        uint32_t gridSide;   // the grid recorded first; setGrid() moves it
+        vai::TransformerConfig base;
+        uint32_t patchSize;
+        uint32_t mergeSize;       // f: each f x f block of patches unshuffles to one token
+        uint32_t projHiddenDim;   // projector_hidden_size
+        uint32_t outDim;          // the decoder's width
+        uint32_t gridSide;        // the grid recorded first; setGrid() moves it
     };
 
     vai::node::Linear patchEmbed;   // [N, P*P*C] -> [N, Dv], + bias + position
@@ -131,12 +90,18 @@ struct VisionEncoder : public vai::NodeGroup
 
     VisionEncoder(const Config& config)
     : patchEmbed({
-          .inDim = config.base.tower.imageChannels * config.base.tower.patchSize * config.base.tower.patchSize,
-          .outDim = config.base.tower.embedDim,
+          .inDim = 3 * config.patchSize * config.patchSize,
+          .outDim = config.base.embedDim,
           .acceptResidual = true,
       })
-    , encoder({ .base = config.base.tower })
-    , connector({ .base = config.base, .outDim = config.outDim, .gridSide = config.gridSide })
+    , encoder({ .base = config.base })
+    , connector({
+          .base = config.base,
+          .mergeSize = config.mergeSize,
+          .projHiddenDim = config.projHiddenDim,
+          .outDim = config.outDim,
+          .gridSide = config.gridSide,
+      })
     {
         // clang-format off
         patchEmbed - encoder - connector;

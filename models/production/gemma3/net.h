@@ -9,6 +9,7 @@
 
 #include "groups/vision-encoder.h"
 #include "groups/transformer.h"
+#include "models/common.h"
 #include "vai/nodes/index-copy.h"
 #include "vai/nodes/linear.h"
 #include "vai/nodes/token-embedding.h"
@@ -19,7 +20,6 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
-#include <string_view>
 
 
 namespace model::production::gemma3 {
@@ -30,32 +30,88 @@ namespace model::production::gemma3 {
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
-    const char* variant;   // checkpoint folder under data/
-    TransformerConfig trf;
-    uint32_t vocabSize;
-    uint32_t maxTrainedContext;
+    const char* variant;              // checkpoint folder under data/ckpts/gemma3/google/
+    uint32_t imageSize = 896;         // the square image's side, fixed by the position table
+    uint32_t patchSize = 14;          // pixels per patch side
+    uint32_t mergeSize = 4;           // patches per image token side
+    uint32_t vocabSize;               // tokenizer vocabulary
+    uint32_t imageTokenId = 262144;   // <image_soft_token>, one placeholder per image token
+    uint32_t maxTrainedContext;       // the trained context, which caps the KV cache
+    uint32_t slidingWindow;           // a local block's attention window
+    float globalRopeFactor;           // a global block's linear RoPE scale; 1.0 is plain RoPE
 
-    static constexpr uint32_t imageTokenId = 262144;   // <image_soft_token>, the placeholder an image's tokens replace
+    std::optional<vai::TransformerConfig> vision;   // the vision tower; only the 4B and 12B have one
+    vai::TransformerConfig language;                // the language decoder
 
-    constexpr bool hasVision() const
+    constexpr uint32_t patchesPerSide() const { return imageSize / patchSize; }
+    constexpr uint32_t tokensPerImage() const
     {
-        const std::string_view name{ variant };
-        return name == "4B" || name == "12B";
+        return (patchesPerSide() / mergeSize) * (patchesPerSide() / mergeSize);
     }
 
-    static constexpr ModelConfig get(std::string_view variant)
+    static constexpr ModelConfig _270M()
     {
-        constexpr ModelConfig variants[] = {
-            //  variant  text {blocks  D  Hq  Hkv  Dff  window  ropeFactor}  vocab  maxContext
-            { "270M", { 18, 640, 4, 1, 2048, 512, 1.0f }, 262144, 32768 },
-            { "1B", { 26, 1152, 4, 1, 6912, 512, 1.0f }, 262144, 32768 },
-            { "4B", { 34, 2560, 8, 4, 10240, 1024, 8.0f }, 262208, 131072 },
-            { "12B", { 48, 3840, 16, 8, 15360, 1024, 8.0f }, 262208, 131072 },
+        return {
+            .variant = "270M",
+            .vocabSize = 262144,
+            .maxTrainedContext = 32768,
+            .slidingWindow = 512,
+            .globalRopeFactor = 1.0f,
+            .language = lm(18, 640, 4, 1, 2048),
         };
-        for (const ModelConfig& v : variants)
-            if (variant == v.variant)
-                return v;
-        throw std::invalid_argument("unknown Gemma 3 variant");
+    }
+    static constexpr ModelConfig _1B()
+    {
+        return {
+            .variant = "1B",
+            .vocabSize = 262144,
+            .maxTrainedContext = 32768,
+            .slidingWindow = 512,
+            .globalRopeFactor = 1.0f,
+            .language = lm(26, 1152, 4, 1, 6912),
+        };
+    }
+    static constexpr ModelConfig _4B()
+    {
+        return {
+            .variant = "4B",
+            .vocabSize = 262208,
+            .maxTrainedContext = 131072,
+            .slidingWindow = 1024,
+            .globalRopeFactor = 8.0f,
+            .vision = common::so400m(),
+            .language = lm(34, 2560, 8, 4, 10240),
+        };
+    }
+    static constexpr ModelConfig _12B()
+    {
+        return {
+            .variant = "12B",
+            .vocabSize = 262208,
+            .maxTrainedContext = 131072,
+            .slidingWindow = 1024,
+            .globalRopeFactor = 8.0f,
+            .vision = common::so400m(),
+            .language = lm(48, 3840, 16, 8, 15360),
+        };
+    }
+
+private:
+    // RoPE differs between global and local blocks, so the decoder sets it per block.
+    static constexpr vai::TransformerConfig lm(
+        uint32_t nBlocks, uint32_t embedDim, uint32_t numQHeads, uint32_t numKVHeads, uint32_t ffnHiddenDim)
+    {
+        return {
+            .nBlocks = nBlocks,
+            .embedDim = embedDim,
+            .headDim = 256,
+            .numQHeads = numQHeads,
+            .numKVHeads = numKVHeads,
+            .ffnHiddenDim = ffnHiddenDim,
+            .ffnActType = vai::ActType::GeluTanh,
+            .normEps = 1e-6f,
+            .withQkNorm = true,
+        };
     }
 };
 
@@ -92,26 +148,34 @@ struct Net : public vai::NeuralNet
     , modelCfg(modelCfg)
     , runtimeCfg(runtimeCfg)
     , maxRuntimeContext(std::min(runtimeCfg.maxRuntimeContext, modelCfg.maxTrainedContext))
-    , prefillChunk(runtimeCfg.prefillChunk ? runtimeCfg.prefillChunk : modelCfg.trf.slidingWindow)
+    , prefillChunk(runtimeCfg.prefillChunk ? runtimeCfg.prefillChunk : modelCfg.slidingWindow)
     , embedding({
           .vocabSize = modelCfg.vocabSize,
-          .embedDim = modelCfg.trf.embedDim,
-          .scale = std::sqrt(float(modelCfg.trf.embedDim)),
+          .embedDim = modelCfg.language.embedDim,
+          .scale = std::sqrt(float(modelCfg.language.embedDim)),
       })
     , decoder({
-          .base = modelCfg.trf,
+          .base = modelCfg.language,
+          .slidingWindow = modelCfg.slidingWindow,
+          .globalRopeFactor = modelCfg.globalRopeFactor,
           .kvCacheSize = maxRuntimeContext,
           .kvCacheDtype = runtimeCfg.kvCacheDtype,
           .maxForwardTokens = prefillChunk,
       })
-    , lmHead({ .inDim = modelCfg.trf.embedDim, .outDim = modelCfg.vocabSize })
+    , lmHead({ .inDim = modelCfg.language.embedDim, .outDim = modelCfg.vocabSize })
     {
         this->runtimeCfg.maxRuntimeContext = maxRuntimeContext;
         this->runtimeCfg.prefillChunk = prefillChunk;
 
         // Built in place: a moved group keeps pointing at the slots it left behind.
-        if (modelCfg.hasVision())
-            visionEncoder.emplace(group::VisionEncoder::Config{ .base = {}, .outDim = modelCfg.trf.embedDim });
+        if (modelCfg.vision)
+            visionEncoder.emplace(group::VisionEncoder::Config{
+                .base = *modelCfg.vision,
+                .patchSize = modelCfg.patchSize,
+                .patchesPerSide = modelCfg.patchesPerSide(),
+                .mergeSize = modelCfg.mergeSize,
+                .outDim = modelCfg.language.embedDim,
+            });
 
         // A chunk holds its images whole.
         VAI_ASSERT(!visionEncoder || prefillChunk >= visionEncoder->tokensPerImage);
@@ -123,7 +187,7 @@ struct Net : public vai::NeuralNet
         // clang-format on
 
         causalMask = vai::createCausalMask(device(), 1);
-        localMask = vai::createCausalMask(device(), 1, {}, modelCfg.trf.slidingWindow);
+        localMask = vai::createCausalMask(device(), 1, {}, modelCfg.slidingWindow);
         decoder.setCausalMask(causalMask, localMask);
 
         if (visionEncoder)
@@ -150,12 +214,11 @@ struct Net : public vai::NeuralNet
 
         if (imageCount > 0)
         {
-            if (!modelCfg.hasVision() || !visionEncoder)
+            if (!modelCfg.vision || !visionEncoder)
                 throw std::runtime_error("image input is not supported by this Gemma 3 checkpoint");
-            const auto& cfg = VisionConfig::trf;
             VAI_ASSERT(shape.size() == 4);
-            VAI_ASSERT(shape[1] == cfg.imageChannels);
-            VAI_ASSERT(shape[2] == cfg.imageSize && shape[3] == cfg.imageSize);
+            VAI_ASSERT(shape[1] == 3);
+            VAI_ASSERT(shape[2] == modelCfg.imageSize && shape[3] == modelCfg.imageSize);
             if (!promptTokenIds.hasHostData())
                 throw std::runtime_error("image prefill requires host-visible prompt tokens");
         }
@@ -170,13 +233,12 @@ struct Net : public vai::NeuralNet
         std::vector<uint32_t> imageStarts;
         const uint32_t tokensPerImage = visionEncoder ? visionEncoder->tokensPerImage : 0;
         {
-            const uint32_t* ids =
-                modelCfg.hasVision() ? static_cast<const uint32_t*>(promptTokenIds.hostData()) : nullptr;
+            const uint32_t* ids = modelCfg.vision ? static_cast<const uint32_t*>(promptTokenIds.hostData()) : nullptr;
             uint32_t last = 0;
 
             for (uint32_t pos = 0; ids && pos < total;)
             {
-                if (ids[pos] != ModelConfig::imageTokenId)
+                if (ids[pos] != modelCfg.imageTokenId)
                 {
                     ++pos;
                     continue;
@@ -186,7 +248,7 @@ struct Net : public vai::NeuralNet
                     !std::all_of(
                         ids + pos,
                         ids + pos + tokensPerImage,
-                        [&](uint32_t id) { return id == ModelConfig::imageTokenId; }))
+                        [&](uint32_t id) { return id == modelCfg.imageTokenId; }))
                     throw std::runtime_error("Gemma 3 image placeholders do not match the image batch");
 
                 if (last < pos)
@@ -267,7 +329,7 @@ struct Net : public vai::NeuralNet
 
             sync();   // The GPU may still be reading the masks and imageIndex.
             vai::writeCausalMask(causalMask, causalBits, blockEnd);
-            vai::writeCausalMask(localMask, causalBits, blockEnd, modelCfg.trf.slidingWindow);
+            vai::writeCausalMask(localMask, causalBits, blockEnd, modelCfg.slidingWindow);
 
             uint32_t* rows = imageIndex ? (uint32_t*)imageIndex.map() : nullptr;
             for (uint32_t start : chunkStarts)

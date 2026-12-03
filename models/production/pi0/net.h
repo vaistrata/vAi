@@ -15,6 +15,7 @@
 #include "vai/groups/transformer.h"
 #include "vai/nodes/linear.h"
 #include <cmath>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -34,34 +35,27 @@ struct ModelConfig
 {
     const char* variant;             // checkpoint folder under data/ckpts/pi0/lerobot/
     uint32_t maxCameras = 3;         // image slots the policy was trained with
-    uint32_t maxPromptTokens = 48;   // task strings the checkpoint was trained with
-    uint32_t vocabSize = 257152;     // 256000 text, 1024 <loc*> and 128 <seg*>
-    uint32_t actionDim = 32;         // one action, and the state padded to the same width
+    uint32_t imageSize = 224;        // the square image's side, fixed by the position table
+    uint32_t patchSize = 14;         // pixels per patch side
+    uint32_t vocabSize = 257152;     // tokenizer vocabulary: 256000 text, 1024 <loc*> and 128 <seg*>
+    uint32_t maxPromptTokens = 48;   // prompt tokens: the task
+    uint32_t actionDim = 32;         // one action's width, padded; the state pads to it too
     uint32_t actionChunk = 50;       // actions one chunk carries
 
-    VisionTransformerConfig visionTrf = common::so400m14(224);
-    vai::TransformerConfig languageTrf = common::gemma("2B");
-    vai::TransformerConfig actionTrf = common::gemma("300M");
+    vai::TransformerConfig vision = common::so400m();        // the vision tower
+    vai::TransformerConfig language = common::gemma("2B");   // the language decoder
+    vai::TransformerConfig action = common::gemma("300M");   // the action expert
 
-    // Every camera the policy allows, the prompt, the state token and the action
-    // chunk: the longest context the cache ever holds. A run may carry fewer
-    // views, and then the tail of the cache simply stays empty.
-    constexpr uint32_t maxContext() const
-    {
-        return maxCameras * visionTrf.numPatches() + maxPromptTokens + 1 + actionChunk;
-    }
+    constexpr uint32_t numPatches() const { return (imageSize / patchSize) * (imageSize / patchSize); }
 
-    static constexpr ModelConfig _3B()
-    {
-        return {
-            .variant = "3B",
-        };
-    }
+    static constexpr ModelConfig get() { return { .variant = "3B" }; }
 };
 
 
 struct RuntimeConfig
 {
+    uint32_t numCameras = 1;    // image slots to fill, at most the model's maxCameras
+    uint32_t actionChunk = 0;   // 0: the model's (trained) chunk, which is advised; > 0: override
     uint32_t denoiseSteps = 10;
     vai::Dtype kvCacheDtype = vai::Dtype::Fp16;
 };
@@ -71,6 +65,7 @@ struct Net : public vai::NeuralNet
 {
     ModelConfig modelCfg;
     RuntimeConfig runtimeCfg;
+    uint32_t maxRuntimeContext;
 
     vai::group::PatchEmbedding patchEmbed;
     VisionEncoder visionEncoder;
@@ -97,59 +92,56 @@ struct Net : public vai::NeuralNet
     : NeuralNet(netCfg)
     , modelCfg(modelCfg)
     , runtimeCfg(runtimeCfg)
-    , patchEmbed({
-          .imageChannels = modelCfg.visionTrf.imageChannels,
-          .patchSize = modelCfg.visionTrf.patchSize,
-          .embedDim = modelCfg.visionTrf.embedDim,
-      })
-    , visionEncoder({ .base = modelCfg.visionTrf })
+    , maxRuntimeContext(maxContext(modelCfg, runtimeCfg))
+    , patchEmbed({ .patchSize = modelCfg.patchSize, .embedDim = modelCfg.vision.embedDim })
+    , visionEncoder({ .base = modelCfg.vision })
     , projector({
-          .inDim = modelCfg.visionTrf.embedDim,
-          .outDim = modelCfg.languageTrf.embedDim,
+          .inDim = modelCfg.vision.embedDim,
+          .outDim = modelCfg.language.embedDim,
       })
-    , mergeCameras({ -1, modelCfg.languageTrf.embedDim })
+    , mergeCameras({ -1, modelCfg.language.embedDim })
     , promptEmbed({
           .vocabSize = modelCfg.vocabSize,
-          .embedDim = modelCfg.languageTrf.embedDim,
-          .scale = std::sqrt(float(modelCfg.languageTrf.embedDim)),
+          .embedDim = modelCfg.language.embedDim,
+          .scale = std::sqrt(float(modelCfg.language.embedDim)),
       })
     , languageEncoder({
-          .base = modelCfg.languageTrf,
-          .kvCacheSize = modelCfg.maxContext(),
+          .base = modelCfg.language,
+          .kvCacheSize = maxRuntimeContext,
           .kvCacheDtype = runtimeCfg.kvCacheDtype,
           .gatingLastOut = true,
       })   // Only the prefix KV cache is used.
     , stateProj({
           .inDim = modelCfg.actionDim,
-          .outDim = modelCfg.actionTrf.embedDim,
+          .outDim = modelCfg.action.embedDim,
       })
     , actionProj({
           .inDim = modelCfg.actionDim,
-          .outDim = modelCfg.actionTrf.embedDim,
+          .outDim = modelCfg.action.embedDim,
       })
     , stepTimeBias({ .numRows = runtimeCfg.denoiseSteps })
     , actionTimeIn({
-          .inDim = modelCfg.actionTrf.embedDim,
-          .outDim = modelCfg.actionTrf.embedDim,
+          .inDim = modelCfg.action.embedDim,
+          .outDim = modelCfg.action.embedDim,
           .acceptResidual = true,
           .residualOrder = vai::ResidualOrder::BeforeActivation,
           .actType = vai::ActType::Silu,
       })
     , actionTimeOut({
-          .inDim = modelCfg.actionTrf.embedDim,
-          .outDim = modelCfg.actionTrf.embedDim,
+          .inDim = modelCfg.action.embedDim,
+          .outDim = modelCfg.action.embedDim,
       })
     , actionDecoder({
-          .base = modelCfg.actionTrf,
-          .kvCacheSize = modelCfg.maxContext(),
+          .base = modelCfg.action,
+          .kvCacheSize = maxRuntimeContext,
           .kvCacheDtype = runtimeCfg.kvCacheDtype,
       })
     , sliceActions({
           .start = 1,
-          .count = modelCfg.actionChunk,
+          .count = runtimeCfg.actionChunk ? runtimeCfg.actionChunk : modelCfg.actionChunk,
       })
     , velocityHead({
-          .inDim = modelCfg.actionTrf.embedDim,
+          .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.actionDim,
           .acceptResidual = true,
           .scalarScale = -1.0f / runtimeCfg.denoiseSteps,
@@ -176,7 +168,7 @@ struct Net : public vai::NeuralNet
 
         // The expert writes its tokens after the prefix into the prefix's cache, every step at the same
         // rows: it reads where to start from the prefix's count and leaves that count be.
-        for (uint32_t i = 0; i < modelCfg.languageTrf.nBlocks; ++i)
+        for (uint32_t i = 0; i < modelCfg.language.nBlocks; ++i)
         {
             auto& enc = languageEncoder.blocks[i].mhAttn;
             auto& dec = actionDecoder.blocks[i].mhAttn;
@@ -198,11 +190,12 @@ struct Net : public vai::NeuralNet
     void prefill(const vai::Tensor& images, const vai::Tensor& promptTokenIds, const vai::Tensor& state)
     {
         const uint32_t cameras = images.shape()[0];
-        VAI_ASSERT(cameras >= 1 && cameras <= modelCfg.maxCameras);
+        if (cameras < 1 || cameras > runtimeCfg.numCameras)
+            throw std::runtime_error("pi0::Net::prefill: more cameras than runtimeCfg.numCameras");
         VAI_ASSERT(promptTokenIds.shape()[0] <= modelCfg.maxPromptTokens);
         sync();   // The GPU may still be reading the caches' counts.
 
-        prefixLength_ = cameras * modelCfg.visionTrf.numPatches() + promptTokenIds.shape()[0];
+        prefixLength_ = cameras * modelCfg.numPatches() + promptTokenIds.shape()[0];
         languageEncoder.resetCache();
         stepTimeBias.rewind();
 
@@ -219,6 +212,15 @@ struct Net : public vai::NeuralNet
 
         for (uint32_t step = 0; step < runtimeCfg.denoiseSteps; ++step)
             (*this)({ { "inStateToken", stateToken_ }, { "inActions", *action } }, { { "outActions", action } }, false);
+    }
+
+    static uint32_t maxContext(const ModelConfig& model, const RuntimeConfig& runtime)
+    {
+        uint32_t actionChunk = runtime.actionChunk ? runtime.actionChunk : model.actionChunk;
+        if (model.maxCameras < runtime.numCameras)
+            throw std::runtime_error("Runtime numCameras exceeds the model's maxCameras");
+
+        return runtime.numCameras * model.numPatches() + model.maxPromptTokens + 1 + actionChunk;
     }
 };
 

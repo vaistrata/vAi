@@ -39,10 +39,11 @@ struct PatchEmbedding : public vai::NodeGroup
     vai::node::Reshape mergePatches;   //                -> [..., N, K], N = Gh * Gw
     vai::node::Linear project;         // [..., N, K] -> [..., N, D], + bias[N, D] or bias[D]
 
-    struct Config {
-        uint32_t imageChannels;
+    struct Config
+    {
         uint32_t patchSize;
         uint32_t embedDim;
+        uint32_t imageChannels = 3;
         uint32_t tileSize = 1;   // T: patches leave in T x T tiles; 1 = raster
     };
 

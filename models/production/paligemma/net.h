@@ -21,8 +21,6 @@ namespace model::production::paligemma {
 
 
 using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic>;
-
-
 using LanguageTransformer = vai::group::Transformer<vai::TransformerType::Default>;
 
 
@@ -31,14 +29,20 @@ using LanguageTransformer = vai::group::Transformer<vai::TransformerType::Defaul
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
-    const char* variant;   // checkpoint folder under data/ckpts/paligemma/google/
-    VisionTransformerConfig visionTrf;
-    vai::TransformerConfig languageTrf = common::gemma("2B");
-    uint32_t vocabSize = 257152;   // 256000 text, 1024 <loc*> and 128 <seg*>
-    uint32_t maxTrainedContext = 8192;
+    const char* variant;                 // checkpoint folder under data/ckpts/paligemma/google/
+    uint32_t imageSize;                  // the square image's side, fixed by the position table
+    uint32_t patchSize = 14;             // pixels per patch side
+    uint32_t vocabSize = 257152;         // tokenizer vocabulary: 256000 text, 1024 <loc*> and 128 <seg*>
+    uint32_t maxTrainedContext = 8192;   // the trained context, which caps the KV cache
 
-    static constexpr ModelConfig _3B_224() { return { .variant = "3B-224", .visionTrf = common::so400m14(224) }; }
-    static constexpr ModelConfig _3B_448() { return { .variant = "3B-448", .visionTrf = common::so400m14(448) }; }
+    vai::TransformerConfig vision = common::so400m();        // the vision tower
+    vai::TransformerConfig language = common::gemma("2B");   // the language decoder
+
+    // Soft tokens one image adds to the context.
+    constexpr uint32_t numPatches() const { return (imageSize / patchSize) * (imageSize / patchSize); }
+
+    static constexpr ModelConfig _3B_224() { return { .variant = "3B-224", .imageSize = 224 }; }
+    static constexpr ModelConfig _3B_448() { return { .variant = "3B-448", .imageSize = 448 }; }
 };
 
 
@@ -71,26 +75,22 @@ struct Net : public vai::NeuralNet
     , modelCfg(modelCfg)
     , runtimeCfg(runtimeCfg)
     , maxRuntimeContext(std::min(runtimeCfg.maxRuntimeContext, modelCfg.maxTrainedContext))
-    , patchEmbed({
-          .imageChannels = modelCfg.visionTrf.imageChannels,
-          .patchSize = modelCfg.visionTrf.patchSize,
-          .embedDim = modelCfg.visionTrf.embedDim,
-      })
-    , encoder({ .base = modelCfg.visionTrf })
-    , projector({ .inDim = modelCfg.visionTrf.embedDim, .outDim = modelCfg.languageTrf.embedDim })
+    , patchEmbed({ .patchSize = modelCfg.patchSize, .embedDim = modelCfg.vision.embedDim })
+    , encoder({ .base = modelCfg.vision })
+    , projector({ .inDim = modelCfg.vision.embedDim, .outDim = modelCfg.language.embedDim })
     , catTokens({ .allowPartialInputs = true })
     , embedding({
           .vocabSize = modelCfg.vocabSize,
-          .embedDim = modelCfg.languageTrf.embedDim,
-          .scale = std::sqrt(float(modelCfg.languageTrf.embedDim)),
+          .embedDim = modelCfg.language.embedDim,
+          .scale = std::sqrt(float(modelCfg.language.embedDim)),
       })
     , decoder({
-          .base = modelCfg.languageTrf,
+          .base = modelCfg.language,
           .kvCacheSize = maxRuntimeContext,
           .kvCacheDtype = runtimeCfg.kvCacheDtype,
           .sliceLastRow = true,
       })
-    , lmHead({ .inDim = modelCfg.languageTrf.embedDim, .outDim = modelCfg.vocabSize })
+    , lmHead({ .inDim = modelCfg.language.embedDim, .outDim = modelCfg.vocabSize })
     {
         this->runtimeCfg.maxRuntimeContext = maxRuntimeContext;
 

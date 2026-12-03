@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .._pyvai import Pi0Model, Pi0Config, pi0_sample_noise, Tokenizer, Device, Dtype, Tensor, Align
+from .._pyvai import Pi0Model, Pi0Config, pi0_sample_noise, Tokenizer, Device, Dtype, Tensor
 from ._image import image_processor
 
 
@@ -96,11 +96,7 @@ class Pi0:
         black into the model's square and scaled to [-1, 1]: one [3, S, S]
         float32 camera."""
         return (
-            image_processor(image)
-            .letterbox(self.image_size, Align.CENTER, 0.0)
-            .normalize(-1.0, 1.0)
-            .chw()
-            .to_numpy()
+            image_processor(image).letterbox(self.image_size).normalize(-1.0, 1.0).chw().to_numpy()
         )
 
     def prefill(self, images: Sequence, prompt: str, state) -> None:
