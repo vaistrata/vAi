@@ -135,6 +135,19 @@ struct Net : public vai::NeuralNet
             });
             imageCopy.setIndex(imageIndex);
         }
+
+        // The residual stream outgrows the fp16 range, which turned it to inf and every token to -1.
+        // So its nodes and the branch outputs the post-norms add to it write fp32, whatever oDefaultDtype is.
+        embedding.setODtype(vai::Dtype::Fp32, dtypeKey());
+        for (auto& block : decoder.blocks)
+        {
+            block.mhAttn.projOut.setODtype(vai::Dtype::Fp32, dtypeKey());
+            block.norm2.setODtype(vai::Dtype::Fp32, dtypeKey());
+            if (block.lastRow)
+                block.lastRow->setODtype(vai::Dtype::Fp32, dtypeKey());
+            block.ffn.out.setODtype(vai::Dtype::Fp32, dtypeKey());
+            block.norm4.setODtype(vai::Dtype::Fp32, dtypeKey());
+        }
     }
 
     // Input: images [B, C, S, S]; empty for text only. promptTokenIds [T].
