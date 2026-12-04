@@ -943,7 +943,7 @@ filled or wired.
 A quantized "weight" stays [N, K], never packed: the float kernels
 dequantize it as they load it, and the integer ones (linear-slab-q,
 linear-tile-q) take in0 quantized into "inQuant" (useIntegerDot()). Under
-the GLU its rows are not permuted either: the reduce pass pairs them.
+the GLU its rows are permuted like a float W's.
 
 **커널**
 

@@ -67,7 +67,7 @@ namespace vai::node {
   A quantized "weight" stays [N, K], never packed: the float kernels
   dequantize it as they load it, and the integer ones (linear-slab-q,
   linear-tile-q) take in0 quantized into "inQuant" (useIntegerDot()). Under
-  the GLU its rows are not permuted either: the reduce pass pairs them.
+  the GLU its rows are permuted like a float W's.
 =============================================================================*/
 class Linear : public vai::Node
 {
@@ -426,11 +426,11 @@ private:
     }
 
     // Small batches run the slab kernel instead of the tile one;
-    // 8 = ggml mul_mat_vec_max_cols. Xe3's kernel takes them from it, but not a quantized W's.
+    // 8 = ggml mul_mat_vec_max_cols. Xe3's kernel takes them from it, but not a quantized W's M = 1.
     // An AMD slot packed as Kn has no slab reader: its small batches run the KN tile.
     bool useSlabPath(uint32_t M) const
     {
-        return M <= 8u && !intel_ && (!xe3_ || isQuantized(quantDtype_)) && (!config_.glu || gluSlabOk_) &&
+        return M <= 8u && !intel_ && (!xe3_ || (isQuantized(quantDtype_) && M == 1u)) && (!config_.glu || gluSlabOk_) &&
                !(amd_ && weightLayoutAmd() == WeightLayout::Kn);
     }
 
@@ -451,8 +451,7 @@ private:
     // (a lane's columns l and l + 16) and NVIDIA (linear-cm-nv's accumulator
     // tiles a and a + 1, tN = 16), 1 elsewhere (adjacent columns). The store
     // does the GLU with the epilogue; with a split the reduce pass does, from
-    // the same layout. A quantized W is not permuted: its rows are one block
-    // of H, which the reduce pass pairs.
+    // the same layout.
     uint32_t gluBlockFor() const
     {
         const bool block16 = xe3_ || intel_ || device().vendorID() == eva::VENDOR_ID::NVIDIA;
@@ -463,7 +462,7 @@ private:
     // one split and an even uN.
     bool xe3Glu() const { return config_.glu && xe3_ && gluBlock_ == 16u; }
     uint32_t gluBlock_ = 0;   // the block the rows are in (0: not yet permuted)
-    bool gluSlabOk_ = true;   // the slab kernel can take the GLU (fp16 W pairs, plain output)
+    bool gluSlabOk_ = true;   // the slab kernel can take the GLU (fp16 or quantized W pairs, plain output)
 
     // AMD: the "weight" slot holds one layout for every M, as on the Intel
     // path. It starts as the loader's Rows; the first tile that asks for a
@@ -3216,10 +3215,11 @@ inline Linear::Linear(Config config)
 
 inline uint32_t Linear::slabWgN(uint32_t M)
 {
+    // Under the GLU a workgroup takes gate rows with their up rows: an even count.
     if (intDot_)
-        return intDotSlabWgN(device(), M);
+        return config_.glu ? std::max(2u, intDotSlabWgN(device(), M)) : intDotSlabWgN(device(), M);
     if (isQuantized(quantDtype_))
-        return quantSlabWgN(device(), quantDtype_);
+        return config_.glu ? 2u : quantSlabWgN(device(), quantDtype_);
     return ((*this)["weight"].dtype() == Dtype::Fp16) ? 2u : 1u;   // fp16 W pairs N positions
 }
 
@@ -3417,8 +3417,10 @@ inline void Linear::permuteGluRows(uint32_t G)
     Tensor& weight = (*this)["weight"];
     const uint32_t N = config_.outDim, K = config_.inDim;
     VAI_ASSERT(weight.isShapeOf(N, K) && (N / 2u) % G == 0u);
-    // AMD stores a gate row and its up row together. The shape distinguishes them from new checkpoint rows.
-    Tensor permuted(amd_ ? std::vector{ N / 2u, 2u, K } : weight.shape(), weight.dtype());
+    // AMD stores a gate row and its up row together. The shape distinguishes them from new checkpoint rows;
+    // a quantized W stays [N, K].
+    const bool pairShape = amd_ && !isQuantized(weight.dtype());
+    Tensor permuted(pairShape ? std::vector{ N / 2u, 2u, K } : weight.shape(), weight.dtype());
     permuted.bindBuffer(bufferPool().requestBuffer(
         eva::BUFFER_USAGE::STORAGE_BUFFER | eva::BUFFER_USAGE::TRANSFER_DST,
         eva::MEMORY_PROPERTY::DEVICE_LOCAL,
@@ -3428,7 +3430,11 @@ inline void Linear::permuteGluRows(uint32_t G)
     auto set = gVaiDestSetPool(pipe.descSetLayout(0));
     set.write({ permuted.buffer(), weight.buffer() });   // 0 = W', 1 = W
 
-    const uint32_t groups = CEIL_DIV(N * K, 256u), maxX = device().maxComputeWorkGroupCount()[0];
+    // One invocation per element; for a quantized W, per word of quants and per scale.
+    const Dtype wDtype = weight.dtype();
+    const uint32_t units =
+        isQuantized(wDtype) ? N * K / (wDtype == Dtype::Qint8 ? 4u : 8u) + N * K / quantizeBlock : N * K;
+    const uint32_t groups = CEIL_DIV(units, 256u), maxX = device().maxComputeWorkGroupCount()[0];
     const uint32_t gy = CEIL_DIV(groups, maxX), gx = CEIL_DIV(groups, gy);
     const uint32_t constants[] = { N, K, G };
     auto cmd = device().newCommandBuffer(eva::queue_compute);
@@ -3480,16 +3486,17 @@ inline void Linear::prepare()
     xe3_ = useXe3Cm(device(), iDtype, wDtype, K);
     intel_ = !quant && !xe3_ && useIntelTile(device());   // linear-tile-intel reads a packed float W
 
-    if (config_.glu && quant)
-        gluBlock_ = N / 2u;   // rows as loaded, [gate; up]: one block of H
-    else if (config_.glu && (amd || gluBlock_ == 0u))
+    // AMD marks a permuted slot by its 3-D shape and looks at it every time. A quantized
+    // W cannot have that shape: it is permuted once, as on the other devices.
+    if (config_.glu && ((amd && !quant) || gluBlock_ == 0u))
     {
         const uint32_t block = gluBlockFor();
         if (!amd || wTen.isShapeOf(N, K))
             permuteGluRows(block);
         gluBlock_ = block;
     }
-    gluSlabOk_ = wDtype == Dtype::Fp16 && plainOutput() && gluBlock_ == 1u;   // the slab pairs adjacent rows
+    // The slab pairs an fp16 W's adjacent rows; a quantized W's slab kernels take any block.
+    gluSlabOk_ = (quant || (wDtype == Dtype::Fp16 && gluBlock_ == 1u)) && plainOutput();
 
     storeInKernel_ = false;
     if (xe3_ && !quant)
@@ -3563,7 +3570,7 @@ inline void Linear::prepare()
                 eva::constant_id<6>(hasResidual() ? 1u : 0u),                    // hasResidual
                 eva::constant_id<7>(residualElems),                              // residual repeat (0: covers O)
                 eva::constant_id<9>(bDtype),                                     // typeB (bias)
-                eva::constant_id<10>(config_.glu ? 1u : 0u),                     // glu
+                eva::constant_id<10>(config_.glu ? gluBlock_ : 0u),              // glu (its block)
                 eva::constant_id<11>(layout),                                    // weightLayout
                 eva::constant_id<SPEC_ID_TYPE_O>(oDtype),                        // typeO
                 eva::constant_id<SPEC_ID_TYPE_I>(iDtype),                        // typeI
