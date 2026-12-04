@@ -22,58 +22,90 @@ namespace model::experimental::whisper {
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
-    const char* variant;   // checkpoint folder name
-    uint32_t numMels;
-    uint32_t vocabSize;
+    const char* variant;            // checkpoint folder under data/ckpts/whisper/openai/
+    uint32_t numMels;               // mel bins of the input spectrogram
+    uint32_t vocabSize;             // tokenizer vocabulary
     uint32_t audioContext = 1500;   // encoder positions: 30 s of 10 ms frames, halved by conv2
-    uint32_t textContext = 448;     // decoder positions (learned table rows)
-    vai::TransformerConfig encoderCfg;
-    vai::TransformerConfig decoderCfg;
+    uint32_t textContext = 448;     // decoder positions, the learned table's rows
 
-    static ModelConfig tiny() { return make("tiny", 384, 4, 4, 80, 51865); }
-    static ModelConfig base() { return make("base", 512, 6, 6, 80, 51865); }
-    static ModelConfig small() { return make("small", 768, 12, 12, 80, 51865); }
-    static ModelConfig medium() { return make("medium", 1024, 24, 24, 80, 51865); }
-    static ModelConfig largeV3() { return make("large-v3", 1280, 32, 32, 128, 51866); }
-    static ModelConfig largeV3Turbo() { return make("large-v3-turbo", 1280, 32, 4, 128, 51866); }
+    vai::TransformerConfig encoder;   // the audio encoder
+    vai::TransformerConfig decoder;   // the text decoder
 
-    static ModelConfig byName(const std::string& name)
+    constexpr uint32_t embedDim() const { return encoder.embedDim; }
+    constexpr uint32_t numHeads() const { return encoder.numQHeads; }
+    constexpr uint32_t headDim() const { return encoder.headDim; }
+
+    static constexpr ModelConfig tiny()
     {
-        for (auto cfg : { tiny(), base(), small(), medium(), largeV3(), largeV3Turbo() })
-            if (name == cfg.variant)
-                return cfg;
-        throw std::runtime_error("unknown Whisper variant: " + name);
+        return {
+            .variant = "tiny",
+            .numMels = 80,
+            .vocabSize = 51865,
+            .encoder = lm(4, 384),
+            .decoder = lm(4, 384),
+        };
     }
-
-    uint32_t embedDim() const { return encoderCfg.embedDim; }
-    uint32_t numHeads() const { return encoderCfg.numQHeads; }
-    uint32_t headDim() const { return encoderCfg.headDim; }
+    static constexpr ModelConfig base()
+    {
+        return {
+            .variant = "base",
+            .numMels = 80,
+            .vocabSize = 51865,
+            .encoder = lm(6, 512),
+            .decoder = lm(6, 512),
+        };
+    }
+    static constexpr ModelConfig small()
+    {
+        return {
+            .variant = "small",
+            .numMels = 80,
+            .vocabSize = 51865,
+            .encoder = lm(12, 768),
+            .decoder = lm(12, 768),
+        };
+    }
+    static constexpr ModelConfig medium()
+    {
+        return {
+            .variant = "medium",
+            .numMels = 80,
+            .vocabSize = 51865,
+            .encoder = lm(24, 1024),
+            .decoder = lm(24, 1024),
+        };
+    }
+    static constexpr ModelConfig largeV3()
+    {
+        return {
+            .variant = "large-v3",
+            .numMels = 128,
+            .vocabSize = 51866,
+            .encoder = lm(32, 1280),
+            .decoder = lm(32, 1280),
+        };
+    }
+    static constexpr ModelConfig largeV3Turbo()
+    {
+        return {
+            .variant = "large-v3-turbo",
+            .numMels = 128,
+            .vocabSize = 51866,
+            .encoder = lm(32, 1280),
+            .decoder = lm(4, 1280),
+        };
+    }
 
 private:
     // Pre-LayerNorm blocks with exact GELU; head dim is 64 at every size
-    static vai::TransformerConfig stack(uint32_t nBlocks, uint32_t embedDim)
+    static constexpr vai::TransformerConfig lm(uint32_t nBlocks, uint32_t embedDim)
     {
         return {
             .nBlocks = nBlocks,
             .embedDim = embedDim,
             .headDim = 64,
-            .numQHeads = embedDim / 64,
-            .numKVHeads = embedDim / 64,
             .ffnHiddenDim = embedDim * 4,
             .ffnActType = vai::ActType::Gelu,
-        };
-    }
-
-    static ModelConfig make(
-        const char* variant, uint32_t embedDim, uint32_t encoderLayers, uint32_t decoderLayers, uint32_t numMels,
-        uint32_t vocabSize)
-    {
-        return {
-            .variant = variant,
-            .numMels = numMels,
-            .vocabSize = vocabSize,
-            .encoderCfg = stack(encoderLayers, embedDim),
-            .decoderCfg = stack(decoderLayers, embedDim),
         };
     }
 };
@@ -109,18 +141,18 @@ struct Net : public vai::NeuralNet
     : NeuralNet(netCfg)
     , modelCfg(modelCfg)
     , encoder({
-          .base = modelCfg.encoderCfg,
+          .base = modelCfg.encoder,
           .numMels = modelCfg.numMels,
-          .decoderLayers = modelCfg.decoderCfg.nBlocks,
+          .decoderLayers = modelCfg.decoder.nBlocks,
       })
     , decoder({
-          .base = modelCfg.decoderCfg,
+          .base = modelCfg.decoder,
           .vocabSize = modelCfg.vocabSize,
           .textContext = modelCfg.textContext,
           .kvCacheDtype = runtimeCfg.kvCacheDtype,
       })
     {
-        const uint32_t L = modelCfg.decoderCfg.nBlocks;
+        const uint32_t L = modelCfg.decoder.nBlocks;
 
         // clang-format off
         input("inMel") - encoder;
@@ -147,7 +179,7 @@ struct Net : public vai::NeuralNet
     // until the next encode().
     void encode(const vai::Tensor& mel)
     {
-        const uint32_t L = modelCfg.decoderCfg.nBlocks;
+        const uint32_t L = modelCfg.decoder.nBlocks;
         crossK.resize(L);
         crossV.resize(L);
 
@@ -182,7 +214,7 @@ private:
     void step(const vai::Tensor& tokenIds, vai::Tensor* nextTokenId)
     {
         VAI_ASSERT(nextTokenId);
-        VAI_ASSERT(crossK.size() == modelCfg.decoderCfg.nBlocks);
+        VAI_ASSERT(crossK.size() == modelCfg.decoder.nBlocks);
         VAI_ASSERT(tokensSoFar + tokenIds.shape()[0] <= modelCfg.textContext);
 
         vai::TensorDict ins = { { "inTokenIds", tokenIds } };

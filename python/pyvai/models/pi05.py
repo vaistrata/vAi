@@ -21,7 +21,6 @@ from .._pyvai import (
     Device,
     Dtype,
     Tensor,
-    Align,
 )
 from ._image import image_processor
 
@@ -114,11 +113,7 @@ class Pi05:
         black into the model's square and scaled to [-1, 1]: one [3, S, S]
         float32 camera."""
         return (
-            image_processor(image)
-            .letterbox(self.image_size, Align.CENTER, 0.0)
-            .normalize(-1.0, 1.0)
-            .chw()
-            .to_numpy()
+            image_processor(image).letterbox(self.image_size).normalize(-1.0, 1.0).chw().to_numpy()
         )
 
     def make_prompt(self, prompt: str, state) -> str:

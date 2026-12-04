@@ -24,14 +24,14 @@ enum class QkvLayout {
 
 
 // Both layouts read the same block. A checkpoint that ties headDim to embedDim /
-// numQHeads can leave numQHeads at 0, and one without position encoding (a ViT)
+// numQHeads can leave numQHeads out, and one without position encoding (a ViT)
 // leaves ropeCfg empty.
 struct MultiHeadAttentionConfig
 {
     uint32_t embedDim;
     uint32_t headDim;
-    uint32_t numQHeads = 0;      // 0 -> embedDim / headDim
-    uint32_t numKVHeads = 0;     // for GQA; 0 -> Hkv = numQHeads
+    uint32_t numQHeads = embedDim / headDim;
+    uint32_t numKVHeads = numQHeads;   // fewer for GQA
     uint32_t kvCacheSize = 0;    // tokens the KV cache holds; 0 = no cache
     vai::Dtype kvCacheDtype = vai::Dtype::None;   // K / V cache; required when kvCacheSize > 0
     bool kvCacheRing = false;                     // the cache keeps the last kvCacheSize positions (a sliding window's)
@@ -95,8 +95,8 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
     MultiHeadAttention(Config config)
     : D(config.embedDim)
     , Dh(config.headDim)
-    , Hq(config.numQHeads ? config.numQHeads : config.embedDim / config.headDim)
-    , Hkv(config.numKVHeads ? config.numKVHeads : Hq)
+    , Hq(config.numQHeads)
+    , Hkv(config.numKVHeads)
     , projQ({ .inDim = D, .outDim = Hq * Dh })
     , projK({ .inDim = D, .outDim = Hkv * Dh })
     , projV({ .inDim = D, .outDim = Hkv * Dh })
@@ -224,8 +224,8 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
     MultiHeadAttention(Config config)
     : D(config.embedDim)
     , Dh(config.headDim)
-    , Hq(config.numQHeads ? config.numQHeads : config.embedDim / config.headDim)
-    , Hkv(config.numKVHeads ? config.numKVHeads : Hq)
+    , Hq(config.numQHeads)
+    , Hkv(config.numKVHeads)
     , projQKV({ .inDim = D, .outDim = (Hq + 2 * Hkv) * Dh })
     , splitHeads({ Hq + 2 * Hkv, Dh }, 1)
     , perQKV({ 1, 0, 2 })

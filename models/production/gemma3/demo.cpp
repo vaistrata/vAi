@@ -30,7 +30,7 @@ void setProfileTags(gemma3::Net& net)
     auto towerLin = [](const char* tower, uint32_t in, uint32_t out) {
         return std::string(tower) + ".Linear.[" + std::to_string(in) + "x" + std::to_string(out) + "]";
     };
-    const auto& trf = net.modelCfg.trf;
+    const auto& trf = net.modelCfg.language;
     const uint32_t D = trf.embedDim;
     const uint32_t H = trf.numQHeads;
     const uint32_t Hkv = trf.numKVHeads;
@@ -41,9 +41,9 @@ void setProfileTags(gemma3::Net& net)
     const uint32_t V = net.modelCfg.vocabSize;
 
     // Vision encoder
-    if (net.visionEncoder)
+    if (net.modelCfg.vision && net.visionEncoder)
     {
-        const auto& v = gemma3::VisionConfig::trf;
+        const auto& v = *net.modelCfg.vision;
         auto& vision = net.visionEncoder.value();
 
         for (auto& b : vision.encoder.blocks)
@@ -61,8 +61,7 @@ void setProfileTags(gemma3::Net& net)
 
         vision.patchEmbed.perPatches.setProfileTag("Vision.Permute");
 
-        vision.patchEmbed.project.setProfileTag(
-            towerLin("Vision", v.imageChannels * v.patchSize * v.patchSize, v.embedDim));
+        vision.patchEmbed.project.setProfileTag(towerLin("Vision", vision.patchEmbed.K, v.embedDim));
 
         vision.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
 
@@ -116,7 +115,7 @@ void setProfileTags(gemma3::Net& net)
 int main()
 {
     // Load model
-    auto modelCfg = gemma3::ModelConfig::get("4B");
+    auto modelCfg = gemma3::ModelConfig::_4B();
     printf("Loading Gemma-%s model...\n", modelCfg.variant);
     // clang-format off
     gemma3::Net net({
@@ -146,8 +145,8 @@ int main()
         // VAI_DATA_DIR "/images/paper_captured3.jpg",
     };
     const uint32_t B = (uint32_t)std::size(imagePaths);
-    const uint32_t C = gemma3::VisionConfig::trf.imageChannels;
-    const uint32_t S = gemma3::VisionConfig::trf.imageSize;
+    const uint32_t C = 3;
+    const uint32_t S = net.modelCfg.imageSize;
 
     // Preprocess the images and stack them into [B, C, S, S]
     for (uint32_t b = 0; b < B; ++b)

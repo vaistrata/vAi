@@ -7,8 +7,7 @@
 
 namespace pyvai {
 
-// The parts of every family's config: a transformer stack (vai/groups/transformer.h)
-// and models/common.h's vision base.
+// The part of every family's config: a transformer stack (vai/groups/transformer.h).
 void bindModelConfigs(nb::module_& m)
 {
     nb::class_<vai::TransformerConfig>(
@@ -22,20 +21,25 @@ void bindModelConfigs(nb::module_& m)
                uint32_t n_blocks,
                uint32_t embed_dim,
                uint32_t head_dim,
-               uint32_t num_q_heads,
-               uint32_t num_kv_heads,
+               std::optional<uint32_t>
+                   num_q_heads,
+               std::optional<uint32_t>
+                   num_kv_heads,
                uint32_t ffn_hidden_dim,
                vai::ActType ffn_act_type,
                float norm_eps,
                bool with_qk_norm,
                std::optional<vai::RopeConfig>
                    rope_cfg) {
+                if (head_dim == 0)
+                    throw nb::value_error("TransformerConfig: head_dim must be >= 1");
+                const uint32_t q = num_q_heads.value_or(embed_dim / head_dim);
                 new (self) vai::TransformerConfig{
                     .nBlocks = n_blocks,
                     .embedDim = embed_dim,
                     .headDim = head_dim,
-                    .numQHeads = num_q_heads,
-                    .numKVHeads = num_kv_heads,
+                    .numQHeads = q,
+                    .numKVHeads = num_kv_heads.value_or(q),
                     .ffnHiddenDim = ffn_hidden_dim,
                     .ffnActType = ffn_act_type,
                     .normEps = norm_eps,
@@ -47,14 +51,15 @@ void bindModelConfigs(nb::module_& m)
             nb::arg("n_blocks"),
             nb::arg("embed_dim"),
             nb::arg("head_dim"),
-            nb::arg("num_q_heads"),
-            nb::arg("num_kv_heads"),
+            nb::arg("num_q_heads") = nb::none(),
+            nb::arg("num_kv_heads") = nb::none(),
             nb::arg("ffn_hidden_dim"),
             nb::arg("ffn_act_type"),
             nb::arg("norm_eps") = 1e-5f,
             nb::arg("with_qk_norm") = false,
             nb::arg("rope_cfg") = nb::none(),
-            "Keyword-only, the defaults the C++ struct has.")
+            "Keyword-only, the defaults the C++ struct has: num_q_heads None is "
+            "embed_dim / head_dim, num_kv_heads None is num_q_heads.")
         .def_rw("n_blocks", &vai::TransformerConfig::nBlocks)
         .def_rw("embed_dim", &vai::TransformerConfig::embedDim)
         .def_rw("head_dim", &vai::TransformerConfig::headDim)
@@ -73,52 +78,6 @@ void bindModelConfigs(nb::module_& m)
             &vai::TransformerConfig::ropeCfg,
             "RoPE frequencies (RopeConfig), or None for no position encoding. "
             "Edits through the property land in place.");
-
-    nb::class_<VisionTransformerConfig, vai::TransformerConfig>(
-        m,
-        "VisionTransformerConfig",
-        "A vision transformer: the encoder stack (a TransformerConfig) and the patch "
-        "grid an image becomes. The projector to language tokens is not part of it.")
-        .def(
-            "__init__",
-            [](VisionTransformerConfig* self,
-               const vai::TransformerConfig& base,
-               uint32_t image_size,
-               uint32_t image_channels,
-               uint32_t patch_size) {
-                new (self) VisionTransformerConfig{
-                    base,
-                    image_size,
-                    image_channels,
-                    patch_size,
-                };
-            },
-            nb::kw_only(),
-            nb::arg("base"),
-            nb::arg("image_size") = 0u,
-            nb::arg("image_channels"),
-            nb::arg("patch_size"))
-        .def_rw("image_size",
-                &VisionTransformerConfig::imageSize,
-                "Square input side; the pixels past the last whole patch drop. 0 if the weights pin none.")
-        .def_rw("image_channels", &VisionTransformerConfig::imageChannels)
-        .def_rw("patch_size", &VisionTransformerConfig::patchSize)
-        .def_prop_ro(
-            "patches_per_side",
-            [](const VisionTransformerConfig& self) {
-                if (self.patchSize == 0)
-                    throw nb::value_error("VisionTransformerConfig.patches_per_side: patch_size is 0");
-                return self.patchesPerSide();
-            },
-            "Patches along one side of the image: image_size / patch_size.")
-        .def_prop_ro(
-            "num_patches",
-            [](const VisionTransformerConfig& self) {
-                if (self.patchSize == 0)
-                    throw nb::value_error("VisionTransformerConfig.num_patches: patch_size is 0");
-                return self.numPatches();
-            },
-            "Tokens one image becomes: patches_per_side squared.");
 }
 
 }   // namespace pyvai

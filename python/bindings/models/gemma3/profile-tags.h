@@ -20,7 +20,7 @@ void setProfileTags(gemma3::Net& net)
     auto towerLin = [](const char* tower, uint32_t in, uint32_t out) {
         return std::string(tower) + ".Linear.[" + std::to_string(in) + "x" + std::to_string(out) + "]";
     };
-    const auto& trf = net.modelCfg.trf;
+    const auto& trf = net.modelCfg.language;
     const uint32_t D = trf.embedDim;
     const uint32_t H = trf.numQHeads;
     const uint32_t Hkv = trf.numKVHeads;
@@ -33,7 +33,7 @@ void setProfileTags(gemma3::Net& net)
     // Vision encoder
     if (net.visionEncoder)
     {
-        const auto& v = gemma3::VisionConfig::trf;
+        const auto& v = *net.modelCfg.vision;
         auto& vision = net.visionEncoder.value();
 
         for (auto& b : vision.encoder.blocks)
@@ -51,8 +51,7 @@ void setProfileTags(gemma3::Net& net)
 
         vision.patchEmbed.perPatches.setProfileTag("Vision.Permute");
 
-        vision.patchEmbed.project.setProfileTag(
-            towerLin("Vision", v.imageChannels * v.patchSize * v.patchSize, v.embedDim));
+        vision.patchEmbed.project.setProfileTag(towerLin("Vision", vision.patchEmbed.K, v.embedDim));
 
         vision.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
 

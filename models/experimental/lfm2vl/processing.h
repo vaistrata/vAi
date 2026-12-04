@@ -162,7 +162,7 @@ inline std::vector<float> resize(
         resample == Resample::Bicubic
             ? vai::utils::Resize::BicubicAntialiasInt16
             : vai::utils::Resize::BilinearAntialiasInt16;
-    return vai::utils::ImageProcessor(rgb.data(), srcW, srcH).resize(w, h, mode).normalize(-1.0f, 1.0f);
+    return vai::utils::ImageProcessor(rgb.data(), srcW, srcH).resize({ w, h }, mode).normalize(-1.0f, 1.0f);
 }
 
 // Python's round(): halves go to the even neighbour.

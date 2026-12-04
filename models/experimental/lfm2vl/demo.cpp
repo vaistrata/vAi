@@ -33,11 +33,11 @@ void setProfileTags(lfm2vl::Net& net)
     };
 
     // Vision tower — SigLIP2, one shape for every block.
-    const auto& vision = net.modelCfg.vision;
-    const auto& vit = vision.tower;
+    const auto& modelCfg = net.modelCfg;
+    const auto& vit = modelCfg.vision;
     const uint32_t Dv = vit.embedDim;
     const uint32_t Dvff = vit.ffnHiddenDim;
-    const uint32_t f2 = vision.downsample * vision.downsample;
+    const uint32_t f2 = modelCfg.mergeSize * modelCfg.mergeSize;
 
     auto& ve = net.visionEncoder;
     for (auto& b : ve.encoder.blocks)
@@ -52,14 +52,14 @@ void setProfileTags(lfm2vl::Net& net)
         b.ffn.fc1.setProfileTag(lin("Vision", Dv, Dvff));
         b.ffn.fc2.setProfileTag(lin("Vision", Dvff, Dv));
     }
-    ve.patchEmbed.setProfileTag(lin("Vision", vit.imageChannels * vit.patchSize * vit.patchSize, Dv));
+    ve.patchEmbed.setProfileTag(lin("Vision", 3 * modelCfg.patchSize * modelCfg.patchSize, Dv));
     ve.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
     ve.connector.unshuffle.setProfileTag("Vision.PixelUnshuffle");
-    ve.connector.linear1.setProfileTag(lin("Vision", f2 * Dv, vision.projHiddenDim));
-    ve.connector.linear2.setProfileTag(lin("Vision", vision.projHiddenDim, net.modelCfg.trf.embedDim));
+    ve.connector.linear1.setProfileTag(lin("Vision", f2 * Dv, modelCfg.projHiddenDim));
+    ve.connector.linear2.setProfileTag(lin("Vision", modelCfg.projHiddenDim, modelCfg.language.embedDim));
 
     // Text tower — LFM2, conv and attention blocks.
-    const auto& trf = net.modelCfg.trf;
+    const auto& trf = modelCfg.language;
     const uint32_t D = trf.embedDim;
     const uint32_t Dq = trf.numQHeads * trf.headDim;
     const uint32_t Dkv = trf.numKVHeads * trf.headDim;
@@ -107,7 +107,7 @@ void setProfileTags(lfm2vl::Net& net)
 int main()
 {
     // Load model
-    auto modelCfg = lfm2vl::ModelConfig::get("450M");
+    auto modelCfg = lfm2vl::ModelConfig::_450M();
     printf("Loading LFM2.5-VL-%s model...\n", modelCfg.variant);
     // clang-format off
     lfm2vl::Net net({
@@ -142,7 +142,7 @@ int main()
     }
     printf("Image loaded: %ux%u\n", imgW, imgH);
 
-    const uint32_t downsample = modelCfg.vision.downsample;
+    const uint32_t downsample = modelCfg.mergeSize;
     std::vector<lfm2vl::ImageView> views;
     {
         utils::TimeChecker preprocessTimer("Image preprocessed in {}ms");

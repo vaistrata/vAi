@@ -55,8 +55,9 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
     // Vision encoder: the tower (SigLIP2) and the connector
     {
-        const VisionConfig& cfg = net.modelCfg.vision;
-        const uint32_t embedDim = cfg.tower.embedDim;
+        const vai::TransformerConfig& cfg = net.modelCfg.vision;
+        const uint32_t side = net.modelCfg.posTableSide;
+        const uint32_t embedDim = cfg.embedDim;
         const std::string root = "model.vision_tower.vision_model.";
         group::VisionEncoder& vision = net.visionEncoder;
 
@@ -66,9 +67,9 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         // Kept on the host, where the net resizes it to each grid.
         vai::Tensor pos(ckpt[root + "embeddings.position_embedding.weight"], vai::Dtype::Fp32);   // [side^2, D]
         const float* table = static_cast<const float*>(pos.hostData());
-        net.posTable.assign(table, table + size_t(cfg.posTableSide) * cfg.posTableSide * embedDim);
+        net.posTable.assign(table, table + size_t(side) * side * embedDim);
 
-        for (uint32_t i = 0; i < cfg.tower.nBlocks; ++i)
+        for (uint32_t i = 0; i < cfg.nBlocks; ++i)
         {
             const std::string prefix = root + "encoder.layers." + std::to_string(i) + ".";
             auto& block = vision.encoder.blocks[i];
@@ -93,13 +94,13 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
     // Text backbone (LFM2)
     const ModelConfig& modelCfg = net.modelCfg;
-    const uint32_t embedDim = modelCfg.trf.embedDim;
+    const uint32_t embedDim = modelCfg.language.embedDim;
     const std::string root = "model.language_model.";
 
     net.embedding["weight"] = vai::Tensor(ckpt[root + "embed_tokens.weight"], wDt);
 
     uint32_t ai = 0, ci = 0;   // per-kind block cursors, in block order
-    for (uint32_t i = 0; i < modelCfg.trf.nBlocks; ++i)
+    for (uint32_t i = 0; i < modelCfg.language.nBlocks; ++i)
     {
         const std::string prefix = root + "layers." + std::to_string(i) + ".";
 

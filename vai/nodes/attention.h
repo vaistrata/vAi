@@ -213,7 +213,7 @@ public:
     struct Config {
         uint32_t headDim;
         uint32_t numQHeads;
-        uint32_t numKVHeads = 0;   // for GQA (Hkv < numQHeads); 0 → Hkv = numQHeads
+        uint32_t numKVHeads = numQHeads;   // fewer for GQA
         bool ringKeys = false;     // K / V rows keep the last positions, p at row p % rows (a sliding window's)
         std::optional<RopeConfig> ropeCfg;   // Q's rotation; absent: Q is read as it is
     } config_;
@@ -973,7 +973,7 @@ inline Attention::Attention(Config config)
             Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
     }
 
-    Hkv = config_.numKVHeads > 0 ? config_.numKVHeads : config_.numQHeads;
+    Hkv = config_.numKVHeads;
     VAI_ASSERT(config_.numQHeads % Hkv == 0);
     groupSize_ = config_.numQHeads / Hkv;   // a leading batch axis scales both sides alike
 }

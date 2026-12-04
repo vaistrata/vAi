@@ -29,6 +29,13 @@ using namespace vai;
 namespace whisper = model::experimental::whisper;
 
 
+// argv[2] names a folder under data/ckpts/whisper/openai/ and picks its config with it.
+constexpr whisper::ModelConfig modelSizes[] = {
+    whisper::ModelConfig::tiny(),   whisper::ModelConfig::base(),    whisper::ModelConfig::small(),
+    whisper::ModelConfig::medium(), whisper::ModelConfig::largeV3(), whisper::ModelConfig::largeV3Turbo(),
+};
+
+
 // PCM16 / float32 WAV -> mono 16 kHz floats in [-1, 1]
 std::vector<float> readWav(const std::string& path)
 {
@@ -180,7 +187,13 @@ void setProfileTags(whisper::Net& model)
 int main(int argc, char** argv)
 {
     const std::string wavPath = argc > 1 ? argv[1] : VAI_DATA_DIR "/audio/jfk.wav";
-    const whisper::ModelConfig modelCfg = whisper::ModelConfig::byName(argc > 2 ? argv[2] : "tiny");
+    const char* variant = argc > 2 ? argv[2] : modelSizes[0].variant;
+    const auto found = std::find_if(std::begin(modelSizes), std::end(modelSizes), [&](const whisper::ModelConfig& c) {
+        return !strcmp(c.variant, variant);
+    });
+    if (found == std::end(modelSizes))
+        throw std::runtime_error(std::string("unknown Whisper variant: ") + variant);
+    const whisper::ModelConfig modelCfg = *found;
     const std::string tokenizerPath =
         std::string(VAI_DATA_DIR "/tokenizers/whisper/") + modelCfg.variant + "/tokenizer.json";
 

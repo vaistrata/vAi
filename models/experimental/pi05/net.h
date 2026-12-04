@@ -38,25 +38,21 @@ struct PrefillNet : public vai::NeuralNet
 
     PrefillNet(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg)
     : NeuralNet(netCfg)
-    , patchEmbed({
-          .imageChannels = modelCfg.visionTrf.imageChannels,
-          .patchSize = modelCfg.visionTrf.patchSize,
-          .embedDim = modelCfg.visionTrf.embedDim,
-      })
-    , visionEncoder({ .base = modelCfg.visionTrf })
+    , patchEmbed({ .patchSize = modelCfg.patchSize, .embedDim = modelCfg.vision.embedDim })
+    , visionEncoder({ .base = modelCfg.vision })
     , projector({
-          .inDim = modelCfg.visionTrf.embedDim,
-          .outDim = modelCfg.languageTrf.embedDim,
+          .inDim = modelCfg.vision.embedDim,
+          .outDim = modelCfg.language.embedDim,
       })
-    , mergeCameras({ -1, modelCfg.languageTrf.embedDim })
+    , mergeCameras({ -1, modelCfg.language.embedDim })
     , promptEmbed({
           .vocabSize = modelCfg.vocabSize,
-          .embedDim = modelCfg.languageTrf.embedDim,
-          .scale = std::sqrt(float(modelCfg.languageTrf.embedDim)),
+          .embedDim = modelCfg.language.embedDim,
+          .scale = std::sqrt(float(modelCfg.language.embedDim)),
       })
     , languageEncoder({
-          .base = modelCfg.languageTrf,
-          .kvCacheSize = modelCfg.maxContext(),
+          .base = modelCfg.language,
+          .kvCacheSize = production::pi05::Net::maxContext(modelCfg, runtimeCfg),
           .kvCacheDtype = runtimeCfg.kvCacheDtype,
           .gatingLastOut = true,
       })   // Only the prefix KV cache is used.
@@ -73,14 +69,17 @@ struct PrefillNet : public vai::NeuralNet
     uint32_t prefixLength_ = 0;
 
     // Input: images [cameras, C, S, S], promptTokenIds [T] carrying task and state.
-    void prefill(const vai::Tensor& images, const vai::Tensor& promptTokenIds, const ModelConfig& modelCfg)
+    void prefill(
+        const vai::Tensor& images, const vai::Tensor& promptTokenIds, const ModelConfig& modelCfg,
+        const RuntimeConfig& runtimeCfg)
     {
         const uint32_t cameras = images.shape()[0];
-        VAI_ASSERT(cameras >= 1 && cameras <= modelCfg.maxCameras);
+        if (cameras < 1 || cameras > runtimeCfg.numCameras)
+            throw std::runtime_error("pi05::PrefillNet::prefill: more cameras than runtimeCfg.numCameras");
         VAI_ASSERT(promptTokenIds.shape()[0] <= modelCfg.maxPromptTokens);
         sync();   // The GPU may still be reading the caches' counts.
 
-        prefixLength_ = cameras * modelCfg.visionTrf.numPatches() + promptTokenIds.shape()[0];
+        prefixLength_ = cameras * modelCfg.numPatches() + promptTokenIds.shape()[0];
         languageEncoder.resetCache();
 
         (*this)({ { "inImages", images }, { "inPromptTokens", promptTokenIds } }, {}, false);
@@ -104,16 +103,16 @@ struct DecodeNet : public vai::NeuralNet
     : NeuralNet(netCfg)
     , actionProj({
           .inDim = modelCfg.actionDim,
-          .outDim = modelCfg.actionTrf.embedDim,
+          .outDim = modelCfg.action.embedDim,
       })
     , condTable({ .numRows = runtimeCfg.denoiseSteps })
     , actionDecoder({
-          .base = modelCfg.actionTrf,
-          .kvCacheSize = modelCfg.maxContext(),
+          .base = modelCfg.action,
+          .kvCacheSize = production::pi05::Net::maxContext(modelCfg, runtimeCfg),
           .kvCacheDtype = runtimeCfg.kvCacheDtype,
       })
     , velocityHead({
-          .inDim = modelCfg.actionTrf.embedDim,
+          .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.actionDim,
           .acceptResidual = true,
           .scalarScale = -1.0f / runtimeCfg.denoiseSteps,
@@ -128,7 +127,7 @@ struct DecodeNet : public vai::NeuralNet
         // The prefill's cache, shared across the two nets: whichever runs first binds it. The expert writes
         // its tokens after the prefix, every step at the same rows: it reads where to start from the
         // prefix's count and leaves that count be.
-        for (uint32_t i = 0; i < modelCfg.languageTrf.nBlocks; ++i)
+        for (uint32_t i = 0; i < modelCfg.language.nBlocks; ++i)
         {
             auto& enc = prefillNet.languageEncoder.blocks[i].mhAttn;
             auto& dec = actionDecoder.blocks[i].mhAttn;
@@ -193,7 +192,7 @@ struct Net
     void prefill(const vai::Tensor& images, const vai::Tensor& promptTokenIds)
     {
         const uint32_t recordedPrefix = prefillNet.prefixLength_;
-        prefillNet.prefill(images, promptTokenIds, modelCfg);
+        prefillNet.prefill(images, promptTokenIds, modelCfg, runtimeCfg);
 
         // The decode recording tuned its attention for the prefix it was recorded over.
         if (prefillNet.prefixLength_ != recordedPrefix)

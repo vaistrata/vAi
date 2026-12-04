@@ -27,17 +27,17 @@ For details, see [NeuralNet](../03-usage/neural-net.md).
 
 The two factories differ only in input resolution.
 
-| Factory | `variant` | `visionTrf.imageSize` | Image tokens |
+| Factory | `variant` | `imageSize` | Image tokens |
 |---|---|---|---|
 | `_3B_224()` | `"3B-224"` | 224 | 256 (16 × 16) |
 | `_3B_448()` | `"3B-448"` | 448 | 1024 (32 × 32) |
 
-`visionTrf` is the `VisionTransformerConfig` built by `so400m14(224)` or `so400m14(448)` in [`models/common.h`](../../../models/common.h); `languageTrf` is the `TransformerConfig` built by `gemma("2B")`.
+`vision` is the `TransformerConfig` built by `so400m()` in [`models/common.h`](../../../models/common.h), over `patchSize` 14 patches; `language` is the one built by `gemma("2B")`.
 
 | Member | `nBlocks` | `embedDim` | `headDim` | `numQHeads` | `numKVHeads` | `ffnHiddenDim` |
 |---|---|---|---|---|---|---|
-| `visionTrf` (SigLIP So400m/14) | 27 | 1152 | 72 | 16 | 16 | 4304 |
-| `languageTrf` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
+| `vision` (SigLIP So400m) | 27 | 1152 | 72 | 16 | 16 | 4304 |
+| `language` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
 
 `vocabSize` 257,152 and `maxTrainedContext` 8,192 are common.
 

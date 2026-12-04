@@ -35,7 +35,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     const vai::Dtype wDt = net.config().wDefaultDtype;
     const vai::Dtype normDt = vai::Dtype::Fp32;
 
-    const bool hasVision = net.modelCfg.hasVision();
+    const bool hasVision = net.modelCfg.vision.has_value();
 
     // Text-only checkpoints use:
     //   model.*
@@ -71,9 +71,9 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     };
 
     // Vision encoder and multimodal projector, only in the VLM checkpoints
-    if (hasVision)
+    if (net.modelCfg.vision)
     {
-        const VisionTransformerConfig& cfg = VisionConfig::trf;
+        const vai::TransformerConfig& cfg = *net.modelCfg.vision;
         auto& vision = net.visionEncoder.value();
 
         const std::string visionRoot = "vision_tower.vision_model.";
@@ -84,7 +84,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
             patch.project["weight"] =
                 vai::Tensor(ckpt[visionRoot + "embeddings.patch_embedding.weight"], wDt)
-                    .reshape({ cfg.embedDim, cfg.imageChannels * cfg.patchSize * cfg.patchSize });
+                    .reshape({ cfg.embedDim, patch.K });
 
             patch.project["bias"] = vai::sum(
                 ckpt[visionRoot + "embeddings.position_embedding.weight"],
@@ -127,7 +127,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     }
 
     // Decoder blocks
-    for (uint32_t i = 0; i < net.modelCfg.trf.nBlocks; ++i)
+    for (uint32_t i = 0; i < net.modelCfg.language.nBlocks; ++i)
     {
         const std::string prefix = textRoot + "layers." + std::to_string(i) + ".";
         auto& block = net.decoder.blocks[i];

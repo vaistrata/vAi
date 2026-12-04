@@ -150,11 +150,11 @@ void chat(gemma3::Net& net, const utils::Tokenizer& tokenizer)
         {
             if (!imagePaths.empty())
             {
-                if (!net.modelCfg.hasVision())
+                if (!net.modelCfg.vision)
                     throw std::runtime_error("This checkpoint has no vision encoder");
                 const uint32_t B = (uint32_t)imagePaths.size();
-                const uint32_t C = gemma3::VisionConfig::trf.imageChannels;
-                const uint32_t S = gemma3::VisionConfig::trf.imageSize;
+                const uint32_t C = 3;
+                const uint32_t S = net.modelCfg.imageSize;
                 for (std::string& path : imagePaths)
                     path = VAI_DATA_DIR "/images/" + path;
                 images = Tensor({ B, C, S, S }).setFloats(gemma3::loadImages(imagePaths, S));
@@ -190,7 +190,7 @@ void chat(gemma3::Net& net, const utils::Tokenizer& tokenizer)
 int main()
 {
     // Load model
-    auto modelCfg = gemma3::ModelConfig::get("4B");
+    auto modelCfg = gemma3::ModelConfig::_4B();
     printf("Loading Gemma-%s model...\n", modelCfg.variant);
     // clang-format off
     gemma3::Net net({

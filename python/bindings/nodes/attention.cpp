@@ -67,7 +67,7 @@ static void bindAttention(nb::module_& m)
                     vai::node::Attention::Config{
                         .headDim = head_dim,
                         .numQHeads = num_q_heads,
-                        .numKVHeads = num_kv_heads,
+                        .numKVHeads = num_kv_heads ? num_kv_heads : num_q_heads,
                         .ringKeys = ring_keys,
                         .ropeCfg = rope,
                     },

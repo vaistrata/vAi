@@ -25,10 +25,11 @@ using Transformer = vai::group::Transformer<vai::TransformerType::Classic, vai::
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
-    const char* variant;   // checkpoint folder under data/
-    vai::TransformerConfig trf;
-    uint32_t vocabSize = 50257;
-    uint32_t maxTrainedContext = 1024;
+    const char* variant;                 // checkpoint folder under data/ckpts/gpt2/openai/
+    uint32_t vocabSize = 50257;          // tokenizer vocabulary
+    uint32_t maxTrainedContext = 1024;   // the trained context, which caps the KV cache
+
+    vai::TransformerConfig trf;   // the decoder
 
     static constexpr ModelConfig _124M() { return { .variant = "124M", .trf = lm(12, 768) }; }
     static constexpr ModelConfig _355M() { return { .variant = "355M", .trf = lm(24, 1024) }; }
@@ -44,8 +45,6 @@ private:
             .nBlocks = nBlocks,
             .embedDim = embedDim,
             .headDim = 64,
-            .numQHeads = embedDim / 64,
-            .numKVHeads = embedDim / 64,
             .ffnHiddenDim = embedDim * 4,
             .ffnActType = vai::ActType::GeluTanh,
         };

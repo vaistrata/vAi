@@ -45,7 +45,12 @@ void bindImageProcessor(nb::module_& m)
                "torchvision uint8 antialias: as above, coefficients capped to fit int16.")
         .value("BICUBIC_ANTIALIAS", Resize::BicubicAntialias, "Pillow BICUBIC, Keys a = -0.5.")
         .value("BICUBIC_ANTIALIAS_INT16", Resize::BicubicAntialiasInt16, "torchvision uint8 antialias, bicubic.")
-        .value("LANCZOS_ANTIALIAS", Resize::LanczosAntialias, "Pillow LANCZOS, three lobes.");
+        .value("LANCZOS_ANTIALIAS", Resize::LanczosAntialias, "Pillow LANCZOS, three lobes.")
+        .value(
+            "AREA",
+            Resize::Area,
+            "cv2 INTER_AREA on uint8: covered pixels averaged when both axes shrink, "
+            "else area-weighted bilinear.");
 
     nb::enum_<Align>(m, "Align", "Where a letterbox puts the image in its square.")
         .value("CENTER",   Align::Center)
@@ -89,7 +94,7 @@ void bindImageProcessor(nb::module_& m)
         "Image preprocessing: decodes an image, resizes it, normalizes it and "
         "hands the float pixels over.\n\n"
         "    chw = (pyvai.ImageProcessor(\"dog.jpg\")\n"
-        "           .letterbox(640, pyvai.Align.CENTER, 114.0)\n"
+        "           .letterbox(640, pad_value=114.0)\n"
         "           .normalize(0.0, 1.0)\n"
         "           .chw()\n"
         "           .to_numpy())                    # [3, 640, 640] float32\n\n"
@@ -147,7 +152,7 @@ void bindImageProcessor(nb::module_& m)
             "resize",
             [](nb::handle_t<PyImageProcessor> self, uint32_t width, uint32_t height, Resize mode) -> nb::object {
                 auto& p = nb::cast<PyImageProcessor&>(self);
-                p.proc.resize(width, height, mode);   // ValueError on a size of 0
+                p.proc.resize({ width, height }, mode);   // ValueError on a size of 0
                 p.width = width;
                 p.height = height;
                 return nb::borrow(self);
@@ -171,18 +176,39 @@ void bindImageProcessor(nb::module_& m)
             "truncated as torchvision's Resize(int) and HF's shortest_edge do.")
         .def(
             "letterbox",
-            [](nb::handle_t<PyImageProcessor> self, uint32_t size, Align align, float pad_value, Resize mode)
+            [](nb::handle_t<PyImageProcessor> self, uint32_t size, Resize mode, Align align, float pad_value)
                 -> nb::object {
                 auto& p = nb::cast<PyImageProcessor&>(self);
-                p.proc.letterbox(size, align, pad_value, mode);   // ValueError on size 0
+                p.proc.letterbox(size, mode, align, pad_value);   // ValueError on size 0
                 p.width = p.height = size;
                 return nb::borrow(self);
             },
             nb::arg("size"),
-            nb::arg("align"),
-            nb::arg("pad_value"),
             nb::arg("mode") = Resize::Bilinear,
+            nb::arg("align") = Align::Center,
+            nb::arg("pad_value") = 0.0f,
             "Scale the longer side to `size` and fill the rest of the square with "
+            "`pad_value`, a 0..255 pixel value normalized with the image.")
+        .def(
+            "letterbox",
+            [](nb::handle_t<PyImageProcessor> self,
+               uint32_t width,
+               uint32_t height,
+               Resize mode,
+               Align align,
+               float pad_value) -> nb::object {
+                auto& p = nb::cast<PyImageProcessor&>(self);
+                p.proc.letterbox({ width, height }, mode, align, pad_value);   // ValueError on a size of 0
+                p.width = width;
+                p.height = height;
+                return nb::borrow(self);
+            },
+            nb::arg("width"),
+            nb::arg("height"),
+            nb::arg("mode") = Resize::Bilinear,
+            nb::arg("align") = Align::Center,
+            nb::arg("pad_value") = 0.0f,
+            "Scale the image to fit width x height and fill the rest with "
             "`pad_value`, a 0..255 pixel value normalized with the image.")
         .def(
             "center_crop",
@@ -199,7 +225,7 @@ void bindImageProcessor(nb::module_& m)
             "center_crop",
             [](nb::handle_t<PyImageProcessor> self, uint32_t width, uint32_t height) -> nb::object {
                 auto& p = nb::cast<PyImageProcessor&>(self);
-                p.proc.centerCrop(width, height);
+                p.proc.centerCrop({ width, height });
                 p.width = width;
                 p.height = height;
                 return nb::borrow(self);
@@ -207,6 +233,18 @@ void bindImageProcessor(nb::module_& m)
             nb::arg("width"),
             nb::arg("height"),
             "Keep the width x height rectangle at the centre.")
+        .def(
+            "center_crop_by_factor",
+            [](nb::handle_t<PyImageProcessor> self, double factor) -> nb::object {
+                auto& p = nb::cast<PyImageProcessor&>(self);
+                p.proc.centerCropByFactor(factor);   // ValueError when a side truncates to 0
+                p.width = p.proc.outputWidth();
+                p.height = p.proc.outputHeight();
+                return nb::borrow(self);
+            },
+            nb::arg("factor"),
+            "Keep `factor` of each side at the centre, each truncated as Isaac-GR00T's "
+            "FractionalCenterCrop does.")
         .def(
             "normalize",
             [](nb::handle_t<PyImageProcessor> self, float min, float max) -> nb::object {

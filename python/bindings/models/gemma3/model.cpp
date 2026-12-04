@@ -17,17 +17,13 @@ namespace pyvai {
 
 namespace {
 
-// Python exposes the image token count before constructing an encoder.
-constexpr uint32_t tokensPerImage =
-    gemma3::VisionConfig::trf.numPatches() / (gemma3::VisionConfig::mergeSize * gemma3::VisionConfig::mergeSize);
-// ModelConfig::get() by name: the presets table holds plain functions.
 const Presets<gemma3::ModelConfig>& gemma3Presets()
 {
     static const Presets<gemma3::ModelConfig> presets = {
-        { "270M", +[] { return gemma3::ModelConfig::get("270M"); } },
-        { "1B", +[] { return gemma3::ModelConfig::get("1B"); } },
-        { "4B", +[] { return gemma3::ModelConfig::get("4B"); } },
-        { "12B", +[] { return gemma3::ModelConfig::get("12B"); } },
+        { "270M", &gemma3::ModelConfig::_270M },
+        { "1B", &gemma3::ModelConfig::_1B },
+        { "4B", &gemma3::ModelConfig::_4B },
+        { "12B", &gemma3::ModelConfig::_12B },
     };
     return presets;
 }
@@ -37,7 +33,7 @@ const Presets<gemma3::ModelConfig>& gemma3Presets()
 void checkConfig(const gemma3::ModelConfig& c, uint32_t prefillChunk)
 {
     const char* who = "Gemma3Model";
-    const gemma3::TransformerConfig& d = c.trf;
+    const vai::TransformerConfig& d = c.language;
     if (d.nBlocks == 0)
         configError(who, "config.trf.n_blocks must be >= 1");
     if (d.embedDim == 0 || d.ffnHiddenDim == 0)
@@ -46,20 +42,21 @@ void checkConfig(const gemma3::ModelConfig& c, uint32_t prefillChunk)
         configError(who, "config.trf: num_q_heads and num_kv_heads must be >= 1");
     if (d.numQHeads % d.numKVHeads != 0)
         configError(who, "config.trf.num_kv_heads must divide num_q_heads");
-    if (d.slidingWindow == 0)
-        configError(who, "config.trf.sliding_window must be >= 1");
-    if (!(d.globalRopeFactor > 0.0f))
-        configError(who, "config.trf.global_rope_factor must be > 0");
+    if (c.slidingWindow == 0)
+        configError(who, "config.sliding_window must be >= 1");
+    if (!(c.globalRopeFactor > 0.0f))
+        configError(who, "config.global_rope_factor must be > 0");
     if (c.vocabSize == 0)
         configError(who, "config.vocab_size must be >= 1");
     if (c.maxTrainedContext == 0)
         configError(who, "config.max_trained_context must be >= 1: the KV cache is clamped to it");
 
     // A prefill chunk holds an image whole.
-    if (c.hasVision() && (prefillChunk == 0 ? d.slidingWindow : prefillChunk) < tokensPerImage)
+    if (c.vision && (prefillChunk == 0 ? c.slidingWindow : prefillChunk) < c.tokensPerImage())
         configError(
             who,
-            "effective prefill_chunk must be at least " + std::to_string(tokensPerImage) + ", the tokens of one image");
+            "effective prefill_chunk must be at least " + std::to_string(c.tokensPerImage()) +
+                ", the tokens of one image");
 }
 
 }   // namespace
@@ -67,50 +64,41 @@ void checkConfig(const gemma3::ModelConfig& c, uint32_t prefillChunk)
 
 void bindGemma3(nb::module_& m)
 {
-    nb::class_<gemma3::TransformerConfig>(
-        m,
-        "Gemma3TransformerConfig",
-        "The decoder stack of a Gemma 3 checkpoint (Gemma3Config.trf). Every "
-        "sixth block is global (the whole prefix); the others are local, a sliding "
-        "window of sliding_window tokens.")
-        .def_rw("n_blocks", &gemma3::TransformerConfig::nBlocks)
-        .def_rw("embed_dim", &gemma3::TransformerConfig::embedDim)
-        .def_rw("num_q_heads", &gemma3::TransformerConfig::numQHeads)
-        .def_rw("num_kv_heads",
-                &gemma3::TransformerConfig::numKVHeads,
-                "Fewer than num_q_heads for GQA; it must divide them.")
-        .def_rw("ffn_hidden_dim", &gemma3::TransformerConfig::ffnHiddenDim)
-        .def_rw(
-            "sliding_window", &gemma3::TransformerConfig::slidingWindow, "A local block's attention window, in tokens.")
-        .def_rw("global_rope_factor",
-                &gemma3::TransformerConfig::globalRopeFactor,
-                "A global block's linear RoPE scale when > 1; 1 is plain RoPE.")
-        .def_prop_ro_static("head_dim", [](nb::handle) { return gemma3::TransformerConfig::headDim; })
-        .def_prop_ro_static("norm_eps", [](nb::handle) { return gemma3::TransformerConfig::normEps; });
-
     auto cfgCls = nb::class_<gemma3::ModelConfig>(
         m,
         "Gemma3Config",
         "A Gemma 3 checkpoint (models/production/gemma3/net.h), built by preset(variant); "
         "the 4B and 12B VLMs carry a vision half.");
     bindPresets(cfgCls, "Gemma3Config", gemma3Presets());
-    cfgCls.def_rw("trf", &gemma3::ModelConfig::trf, "The decoder stack (Gemma3TransformerConfig).")
+    cfgCls
+        .def_rw(
+            "trf",
+            &gemma3::ModelConfig::language,
+            "The decoder stack (TransformerConfig). Every sixth block is global (the whole "
+            "prefix); the others are local, a window of sliding_window tokens.")
         .def_rw("vocab_size", &gemma3::ModelConfig::vocabSize)
         .def_rw("max_trained_context",
                 &gemma3::ModelConfig::maxTrainedContext,
                 "The trained context, which caps the KV cache.")
-        .def_prop_ro("vision", &gemma3::ModelConfig::hasVision, "Whether the checkpoint takes images.")
+        .def_rw("sliding_window", &gemma3::ModelConfig::slidingWindow, "A local block's attention window, in tokens.")
+        .def_rw("global_rope_factor",
+                &gemma3::ModelConfig::globalRopeFactor,
+                "A global block's linear RoPE scale when > 1; 1 is plain RoPE.")
+        .def_prop_ro(
+            "vision",
+            [](const gemma3::ModelConfig& self) { return self.vision.has_value(); },
+            "Whether the checkpoint takes images.")
         .def_prop_ro_static(
             "image_size",
-            [](nb::handle) { return gemma3::VisionConfig::trf.imageSize; },
+            [](nb::handle) { return gemma3::ModelConfig{}.imageSize; },
             "Side of the square image the vision encoder takes.")
         .def_prop_ro_static(
             "tokens_per_image",
-            [](nb::handle) { return tokensPerImage; },
+            [](nb::handle) { return gemma3::ModelConfig{}.tokensPerImage(); },
             "Soft tokens per image: the length of its placeholder run in a prompt.")
         .def_prop_ro_static(
             "image_token_id",
-            [](nb::handle) { return gemma3::ModelConfig::imageTokenId; },
+            [](nb::handle) { return gemma3::ModelConfig{}.imageTokenId; },
             "Id of <image_soft_token>, the placeholder an image's tokens replace.")
         .def_static(
             "is_global_block",
@@ -144,7 +132,7 @@ void bindGemma3(nb::module_& m)
                             .prefillChunk = prefill_chunk,
                         });
                 },
-                nb::arg("config") = gemma3::ModelConfig::get("1B"),
+                nb::arg("config") = gemma3::ModelConfig::_1B(),
                 nb::arg("w_default_dtype") = vai::Dtype::Fp16,
                 nb::arg("o_default_dtype") = vai::Dtype::Fp32,
                 nb::arg("device") = nb::none(),
@@ -176,21 +164,18 @@ void bindGemma3(nb::module_& m)
             {
                 if (!nb::isinstance<vai::Tensor>(images))
                     throw nb::type_error("Gemma3Model.prefill: images must be a Tensor or None");
-                if (!model.modelCfg.hasVision())
+                if (!model.modelCfg.vision)
                     throw nb::value_error(
                         "Gemma3Model.prefill: this checkpoint has no vision encoder "
                         "(config.vision is False)");
                 batch = stageInput(self, "inImages", images, who);
                 // The model asserts the shape.
-                const auto& v = gemma3::VisionConfig::trf;
+                const uint32_t S = model.modelCfg.imageSize;
                 const auto& shape = batch.shape();
                 // clang-format off
-                if (shape.size() != 4 || shape[1] != v.imageChannels
-                    || shape[2] != v.imageSize || shape[3] != v.imageSize)
-                    throw nb::value_error(("Gemma3Model.prefill: images must be [B, "
-                        + std::to_string(v.imageChannels) + ", "
-                        + std::to_string(v.imageSize) + ", "
-                        + std::to_string(v.imageSize) + "]").c_str());
+                if (shape.size() != 4 || shape[1] != 3 || shape[2] != S || shape[3] != S)
+                    throw nb::value_error(("Gemma3Model.prefill: images must be [B, 3, "
+                        + std::to_string(S) + ", " + std::to_string(S) + "]").c_str());
                 // clang-format on
             }
             {

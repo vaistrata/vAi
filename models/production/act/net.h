@@ -43,9 +43,9 @@ struct ModelConfig
     const char* variant;   // as CheckpointConfig
     std::vector<std::string> cameras;
     std::pair<uint32_t, uint32_t> imageSize;
-    uint32_t stateDim = 0;
-    uint32_t actionDim = 0;
-    uint32_t actionChunk = 0;
+    uint32_t stateDim;
+    uint32_t actionDim;
+    uint32_t actionChunk;
 
     uint32_t embedDim = 512;
     uint32_t numHeads = 8;

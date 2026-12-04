@@ -35,10 +35,12 @@ void bindPaliGemma(nb::module_& m)
         "variant's resolution and the Gemma 2B decoder, built by preset(variant).");
     bindPresets(cfgCls, "PaliGemmaConfig", paligemmaPresets());
     cfgCls
-        .def_rw("vision_trf",
-                &paligemma::ModelConfig::visionTrf,
-                "The SigLIP tower (VisionTransformerConfig); its image_size is the variant's.")
-        .def_rw("language_trf", &paligemma::ModelConfig::languageTrf, "The Gemma decoder (TransformerConfig).")
+        .def_rw("image_size",
+                &paligemma::ModelConfig::imageSize,
+                "The square image's side, the variant's: the position table holds one row per patch.")
+        .def_rw("patch_size", &paligemma::ModelConfig::patchSize, "The SigLIP patch side.")
+        .def_rw("vision_trf", &paligemma::ModelConfig::vision, "The SigLIP tower (TransformerConfig).")
+        .def_rw("language_trf", &paligemma::ModelConfig::language, "The Gemma decoder (TransformerConfig).")
         .def_rw(
             "vocab_size", &paligemma::ModelConfig::vocabSize, "257152 rows: 256000 text, 1024 <loc*> and 128 <seg*>.")
         .def_rw("max_trained_context",
@@ -58,7 +60,9 @@ void bindPaliGemma(nb::module_& m)
                    std::optional<uint32_t>
                        max_runtime_context,
                    vai::Dtype kv_cache_dtype) {
-                    checkVisionConfig(config.visionTrf, "PaliGemmaModel", "config.vision_trf");
+                    if (config.patchSize == 0 || config.imageSize < config.patchSize)
+                        configError("PaliGemmaModel", "config.image_size must hold at least one patch_size patch");
+                    checkTransformerConfig(config.vision, "PaliGemmaModel", "config.vision_trf");
                     checkLanguageConfig(config, "PaliGemmaModel");
                     const uint32_t context =
                         runtimeContext<paligemma::RuntimeConfig>(max_runtime_context, "PaliGemmaModel");
@@ -100,12 +104,11 @@ void bindPaliGemma(nb::module_& m)
             const char* who = "PaliGemmaModel.prefill";
             PrefillArgs a = prefillArgs(self, prompt_token_ids, who);
             vai::Tensor img = stageInput(self, "inImage", image, who);
-            const auto& v = model.modelCfg.visionTrf;
+            const uint32_t S = model.modelCfg.imageSize;
             // clang-format off
-            if (!img.isShapeOf(v.imageChannels, v.imageSize, v.imageSize))
-                throw nb::value_error(("PaliGemmaModel.prefill: image must be ["
-                    + std::to_string(v.imageChannels) + ", " + std::to_string(v.imageSize) + ", "
-                    + std::to_string(v.imageSize) + "]").c_str());
+            if (!img.isShapeOf(3u, S, S))
+                throw nb::value_error(("PaliGemmaModel.prefill: image must be [3, "
+                    + std::to_string(S) + ", " + std::to_string(S) + "]").c_str());
             // clang-format on
             {
                 nb::gil_scoped_release rel;   // waits the previous forward
@@ -123,12 +126,12 @@ void bindPaliGemma(nb::module_& m)
     bindDecodeLoop<paligemma::Net>(cls, "PaliGemmaModel");
     cls.def_prop_ro(
            "num_patches",
-           [](paligemma::Net& self) { return self.modelCfg.visionTrf.numPatches(); },
-           "Soft tokens one image adds to the context (vision_trf.num_patches).")
+           [](paligemma::Net& self) { return self.modelCfg.numPatches(); },
+           "Soft tokens one image adds to the context.")
         .def_prop_ro(
             "image_size",
-            [](paligemma::Net& self) { return self.modelCfg.visionTrf.imageSize; },
-            "Side of the square image prefill() takes (vision.image_size).");
+            [](paligemma::Net& self) { return self.modelCfg.imageSize; },
+            "Side of the square image prefill() takes.");
 
     // The graph is built in C++, out of sight of the Python input()/output().
     declareBoundaries(cls, {"inImage", "inTokenIds"}, {"nextTokenId"});

@@ -70,7 +70,12 @@ class YOLOX:
             raise RuntimeError("YOLOX.detect: call load_weights(...) first")
 
         # BGR in 0..255, as the checkpoint expects.
-        proc = image_processor(image).letterbox(self.image_size, Align.TOP_LEFT, 114.0).bgr().chw()
+        proc = (
+            image_processor(image)
+            .letterbox(self.image_size, align=Align.TOP_LEFT, pad_value=114.0)
+            .bgr()
+            .chw()
+        )
         pixels = proc.to_numpy()[None, ...]
         out = self.model(Tensor.from_numpy(pixels)).to_numpy()[0]
 

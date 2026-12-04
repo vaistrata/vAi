@@ -7,6 +7,7 @@
 #ifndef EXPERIMENTAL_GR00T17_NET_H
 #define EXPERIMENTAL_GR00T17_NET_H
 
+#include "config.h"
 #include "groups/action-dit.h"
 #include "groups/action-encoder.h"
 #include "groups/transformer.h"
@@ -21,6 +22,7 @@
 #include "vai/nodes/slice.h"
 #include "vai/nodes/token-embedding.h"
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -35,52 +37,91 @@ namespace model::experimental::gr00t17 {
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
-    const char* variant;         // checkpoint folder under data/ckpts/gr00t17/nvidia/
-    uint32_t maxTokens = 1024;   // backbone tokens, images and text
-    uint32_t vocabSize = 151936;
-    uint32_t imageTokenId = 151655;    // <|image_pad|>, the placeholder an image's tokens replace
-    uint32_t numEmbodiments = 32;      // weight sets the state encoder, action encoder and decoder keep
-    uint32_t stateDim = 132;           // the state, padded
-    uint32_t actionDim = 132;          // one action, padded
-    uint32_t actionHorizon = 40;       // actions one chunk carries
-    uint32_t hiddenDim = 1024;         // the DiT's output, and the state encoder's and decoder's hidden width
-    uint32_t timestepBuckets = 1000;   // the flow-matching time t in [0, 1) as an integer step
+    const char* variant;                                 // checkpoint folder under data/ckpts/gr00t17/nvidia/
+    Embodiment embodiment;                               // the robot: its weight slices, pre- and post-processing
+    uint32_t patchSize = 16;                             // pixels per patch side
+    uint32_t mergeSize = 2;                              // patches per image token side
+    uint32_t vocabSize = 151936;                         // tokenizer vocabulary
+    uint32_t imageTokenId = 151655;                      // <|image_pad|>, one placeholder per image token
+    std::array<uint32_t, 3> deepstack = { 5, 11, 17 };   // the vision blocks feeding decoder blocks 0, 1 and 2
+    uint32_t stateDim = 132;                             // the state's width, padded
+    uint32_t actionDim = 132;                            // one action's width, padded
+    uint32_t actionChunk = 40;                           // actions one chunk carries
+    uint32_t hiddenDim = 1024;                           // the DiT's output, the state encoder's and decoder's hidden
 
-    VisionConfig vision = vm(24, 1024, 4096, { 5, 11, 17 });
-    vai::TransformerConfig languageTrf = lm(16, 2048, 16, 6144);   // Cosmos-Reason2-2B's first 16 blocks
-    vai::TransformerConfig vlTrf = {
-        .nBlocks = 4,
-        .embedDim = 2048,
-        .headDim = 64,
-        .numQHeads = 32,
-        .numKVHeads = 32,
-        .ffnHiddenDim = 8192,
-        .ffnActType = vai::ActType::GeluTanh,
-    };
-    vai::TransformerConfig actionTrf = {
-        .nBlocks = 32,
-        .embedDim = 1536,
-        .headDim = 48,
-        .numQHeads = 32,
-        .numKVHeads = 32,
-        .ffnHiddenDim = 6144,
-        .ffnActType = vai::ActType::GeluTanh,
-    };
+    vai::TransformerConfig vision = vm(24, 1024, 4096);         // the vision tower
+    vai::TransformerConfig language = lm(16, 2048, 16, 6144);   // the language decoder, 16 blocks of Cosmos-Reason2-2B
+    vai::TransformerConfig context = head(4, 2048, 8192);       // the VL self-attention over the backbone's tokens
+    vai::TransformerConfig action = head(32, 1536, 6144);       // the action DiT
 
     // Rows of the DiT's condition: scale and shift of every block's first norm, then
     // scale and shift of its final norm.
-    constexpr uint32_t condRows() const { return 2 * actionTrf.nBlocks + 2; }
+    constexpr uint32_t condRows() const { return 2 * action.nBlocks + 2; }
 
-    // Rows one denoise step reads: the condition, the action encoder's time bias and
-    // its position rows.
-    constexpr uint32_t stepRows() const { return condRows() + 1 + actionHorizon; }
+    constexpr uint32_t crossBlocks() const { return (action.nBlocks + 1) / 2; }
 
-    constexpr uint32_t crossBlocks() const { return (actionTrf.nBlocks + 1) / 2; }
-
-    static constexpr ModelConfig _3B()
+    static constexpr ModelConfig get(std::string_view embodiment)
     {
         return {
             .variant = "3B",
+            .embodiment = findEmbodiment(embodiment),
+        };
+    }
+
+private:
+    // Qwen3-VL's ViT: 16 heads and the axial 2D RoPE over mergeSize x mergeSize tiles.
+    // The image size is the run's, so the weights pin none.
+    static constexpr vai::TransformerConfig vm(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim)
+    {
+        return {
+            .nBlocks = nBlocks,
+            .embedDim = embedDim,
+            .headDim = embedDim / 16,
+            .ffnHiddenDim = ffnHiddenDim,
+            .ffnActType = vai::ActType::GeluTanh,
+            .normEps = 1e-6f,
+            .ropeCfg =
+                vai::RopeConfig{
+                    .posType = vai::RopePosType::Grid2D,
+                    .base = 10000.0f,
+                    .tileSize = 2,
+                },
+        };
+    }
+
+    // Qwen3's decoder: 128-wide heads over 8 KV heads, QK-normed, SwiGLU, and the
+    // interleaved MRoPE.
+    static constexpr vai::TransformerConfig lm(
+        uint32_t nBlocks, uint32_t embedDim, uint32_t numQHeads, uint32_t ffnHiddenDim)
+    {
+        return {
+            .nBlocks = nBlocks,
+            .embedDim = embedDim,
+            .headDim = 128,
+            .numQHeads = numQHeads,
+            .numKVHeads = 8,
+            .ffnHiddenDim = ffnHiddenDim,
+            .ffnActType = vai::ActType::Silu,
+            .normEps = 1e-6f,
+            .withQkNorm = true,
+            .ropeCfg =
+                vai::RopeConfig{
+                    .posType = vai::RopePosType::MRoPE,
+                    .base = 5000000.0f,
+                    .mropeSection = { 24, 20, 20 },
+                },
+        };
+    }
+
+    // The action head's stacks, the VL self-attention and the DiT: 32 heads, gelu(tanh) MLP.
+    static constexpr vai::TransformerConfig head(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim)
+    {
+        return {
+            .nBlocks = nBlocks,
+            .embedDim = embedDim,
+            .headDim = embedDim / 32,
+            .ffnHiddenDim = ffnHiddenDim,
+            .ffnActType = vai::ActType::GeluTanh,
         };
     }
 };
@@ -88,7 +129,8 @@ struct ModelConfig
 
 struct RuntimeConfig
 {
-    uint32_t embodiment = 24;   // embodiment_id.json: 24 oxe_droid_relative_eef_relative_joint
+    uint32_t maxTokens = 1024;   // backbone tokens, images and text, the prompt buffers hold
+    uint32_t actionChunk = 0;    // 0: the model's (trained) chunk, which is advised; > 0: override
     uint32_t denoiseSteps = 4;
 };
 
@@ -97,6 +139,7 @@ struct Net : public vai::NeuralNet
 {
     ModelConfig modelCfg;
     RuntimeConfig runtimeCfg;
+    uint32_t actionChunk;   // runtimeCfg's, or the model's when it is 0
 
     group::VisionEncoder visionEncoder;
     vai::node::TokenEmbedding embedding;
@@ -124,38 +167,45 @@ struct Net : public vai::NeuralNet
     eva::Buffer tokenPositions;   // [T, 3], each token's MRoPE (t, h, w)
 
     // What the prefill leaves for the denoise steps.
-    vai::Tensor stateFeatures;   // [1, actionTrf.embedDim]
+    vai::Tensor stateFeatures;   // [1, action.embedDim]
     std::vector<vai::Tensor> crossK, crossV;
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
     : NeuralNet(netCfg)
     , modelCfg(modelCfg)
     , runtimeCfg(runtimeCfg)
-    , visionEncoder({ .base = modelCfg.vision, .outDim = modelCfg.languageTrf.embedDim })
+    , actionChunk(runtimeCfg.actionChunk ? runtimeCfg.actionChunk : modelCfg.actionChunk)
+    , visionEncoder({
+          .base = modelCfg.vision,
+          .patchSize = modelCfg.patchSize,
+          .mergeSize = modelCfg.mergeSize,
+          .deepstack = modelCfg.deepstack,
+          .outDim = modelCfg.language.embedDim,
+      })
     , embedding({
           .vocabSize = modelCfg.vocabSize,
-          .embedDim = modelCfg.languageTrf.embedDim,
+          .embedDim = modelCfg.language.embedDim,
       })
     , languageEncoder({
-          .base = modelCfg.languageTrf,
-          .deepstackCount = uint32_t(modelCfg.vision.deepstack.size()),
+          .base = modelCfg.language,
+          .deepstackCount = uint32_t(modelCfg.deepstack.size()),
       })
-    , vlSelfAttention({ .base = modelCfg.vlTrf })
+    , vlSelfAttention({ .base = modelCfg.context })
     , imageTokens({})
     , textTokens({})
     , stateEncoder({
           .inDim = modelCfg.stateDim,
           .hiddenDim = modelCfg.hiddenDim,
-          .outDim = modelCfg.actionTrf.embedDim,
+          .outDim = modelCfg.action.embedDim,
           .actType = vai::ActType::Relu,
       })
     , stepTable({ .numRows = runtimeCfg.denoiseSteps })
     , ditCond({ .start = 0, .count = modelCfg.condRows() })
     , timeBias({ .start = modelCfg.condRows() })
-    , positions({ .start = modelCfg.condRows() + 1, .count = modelCfg.actionHorizon })
-    , actionEncoder({ .actionDim = modelCfg.actionDim, .embedDim = modelCfg.actionTrf.embedDim })
-    , actionDiT({ .base = modelCfg.actionTrf, .outDim = modelCfg.hiddenDim })
-    , actionRows({ .start = 1, .count = modelCfg.actionHorizon })   // the state token leads
+    , positions({ .start = modelCfg.condRows() + 1, .count = actionChunk })
+    , actionEncoder({ .actionDim = modelCfg.actionDim, .embedDim = modelCfg.action.embedDim })
+    , actionDiT({ .base = modelCfg.action, .outDim = modelCfg.hiddenDim })
+    , actionRows({ .start = 1, .count = actionChunk })   // the state token leads
     , actionDecoder({
           .inDim = modelCfg.hiddenDim,
           .outDim = modelCfg.hiddenDim,
@@ -168,12 +218,16 @@ struct Net : public vai::NeuralNet
           .scalarScale = 1.0f / runtimeCfg.denoiseSteps,
       })
     {
+        const Embodiment& emb = modelCfg.embodiment;
+        VAI_ASSERT(emb.stateWidth() <= modelCfg.stateDim);
+        VAI_ASSERT(emb.actionWidth() <= modelCfg.actionDim);
+
         const uint32_t crossBlocks = modelCfg.crossBlocks();
         crossKv.reserve(crossBlocks);
         for (uint32_t j = 0; j < crossBlocks; ++j)
             crossKv.emplace_back(group::KvProjection::Config{
-                .base = modelCfg.actionTrf,
-                .contextDim = modelCfg.vlTrf.embedDim,
+                .base = modelCfg.action,
+                .contextDim = modelCfg.context.embedDim,
             });
         crossK.resize(crossBlocks);
         crossV.resize(crossBlocks);
@@ -183,7 +237,7 @@ struct Net : public vai::NeuralNet
         input("inImages") - visionEncoder - "in1"/imageCopy;
         imageCopy - languageEncoder - vlSelfAttention;
 
-        for (size_t j = 0; j < modelCfg.vision.deepstack.size(); ++j)
+        for (size_t j = 0; j < modelCfg.deepstack.size(); ++j)
         {
             const std::string tap = "deep" + std::to_string(j);
             visionEncoder/tap - tap/languageEncoder;
@@ -218,11 +272,11 @@ struct Net : public vai::NeuralNet
         causalMask = vai::createCausalMask(device(), 1);
         languageEncoder.setCausalMask(causalMask);
 
-        imageIndex = hostBuffer(modelCfg.maxTokens);
+        imageIndex = hostBuffer(runtimeCfg.maxTokens);
         imageCopy.setIndex(imageIndex);
         languageEncoder.setImageIndex(imageIndex);
 
-        tokenPositions = hostBuffer(modelCfg.maxTokens * 3);
+        tokenPositions = hostBuffer(runtimeCfg.maxTokens * 3);
         languageEncoder.setPositions(tokenPositions);
 
         velocityHead.setODtype(vai::Dtype::Fp32, dtypeKey());
@@ -237,13 +291,13 @@ struct Net : public vai::NeuralNet
         VAI_ASSERT(promptTokenIds.hasHostData());
 
         const auto& shape = images.shape();
-        const uint32_t pixelsPerToken = modelCfg.vision.trf.patchSize * VisionConfig::mergeSize;
-        VAI_ASSERT(shape.size() == 4 && shape[0] >= 1);
-        VAI_ASSERT(shape[1] == modelCfg.vision.trf.imageChannels);
+        const uint32_t pixelsPerToken = modelCfg.patchSize * modelCfg.mergeSize;
+        VAI_ASSERT(shape.size() == 4 && shape[0] == modelCfg.embodiment.frameCount());
+        VAI_ASSERT(shape[1] == 3);
         VAI_ASSERT(shape[2] % pixelsPerToken == 0 && shape[3] % pixelsPerToken == 0);
 
         const uint32_t total = promptTokenIds.shape()[0];
-        VAI_ASSERT(total <= modelCfg.maxTokens);
+        VAI_ASSERT(total <= runtimeCfg.maxTokens);
 
         sync();   // The GPU may still be reading the positions and imageIndex.
 
@@ -297,7 +351,7 @@ struct Net : public vai::NeuralNet
         if (image != imageCount || textRows.empty())
             throw std::runtime_error("GR00T N1.7 image placeholders do not match the image batch");
 
-        visionEncoder.setGridWidth(tw * VisionConfig::mergeSize);
+        visionEncoder.setGridWidth(tw * modelCfg.mergeSize);
 
         vai::TensorRefDict outputs = { { "outStateFeatures", &stateFeatures } };
         for (size_t j = 0; j < crossK.size(); ++j)
@@ -317,7 +371,11 @@ struct Net : public vai::NeuralNet
         // clang-format on
     }
 
-    // Input: action [actionHorizon, actionDim], initialized with noise.
+    // Rows one denoise step reads: the condition, the action encoder's time bias and
+    // its position rows.
+    uint32_t stepRows() const { return modelCfg.condRows() + 1 + actionChunk; }
+
+    // Input: action [actionChunk, actionDim], initialized with noise.
     // Output: denoised actions in the same GPU tensor.
     void decode(vai::Tensor* action)
     {

@@ -73,7 +73,7 @@ inline EmbodimentLinear embodimentLinear(const vai::Checkpoint& ckpt, const std:
     vai::Tensor wTen(ckpt[prefix + ".W"], vai::Dtype::Fp32);
     vai::Tensor bTen(ckpt[prefix + ".b"], vai::Dtype::Fp32);
     const auto& shape = wTen.shape();
-    VAI_ASSERT(shape.size() == 3 && embodiment < shape[0]);
+    VAI_ASSERT(shape.size() == 3 && shape[0] == numEmbodiments);
 
     EmbodimentLinear lin{ .inDim = shape[1], .outDim = shape[2] };
     const float* w = static_cast<const float*>(wTen.hostData()) + size_t(embodiment) * lin.inDim * lin.outDim;
@@ -97,16 +97,18 @@ inline EmbodimentLinear embodimentLinear(const vai::Checkpoint& ckpt, const std:
 // reach the GPU. Each step's rows, in the order Net cuts them:
 //   per block 1 + scale and shift of its first norm, then 1 + scale and shift of the
 //   final norm (the norm multiplies by the row as it is); W2's timestep half applied
-//   to the action sinusoid plus W2's bias; the first actionHorizon position rows.
+//   to the action sinusoid plus W2's bias; the first actionChunk position rows.
 /////////////////////////////////////////////////////////////////////////////////////////
 inline std::vector<float> stepTable(const Net& net, const vai::Checkpoint& ckpt, const EmbodimentLinear& w2)
 {
+    constexpr uint32_t timestepBuckets = 1000;   // config.json num_timestep_buckets
+
     const auto& modelCfg = net.modelCfg;
     const uint32_t S = net.runtimeCfg.denoiseSteps;
-    const uint32_t D = modelCfg.actionTrf.embedDim;
-    const uint32_t L = modelCfg.actionTrf.nBlocks;
+    const uint32_t D = modelCfg.action.embedDim;
+    const uint32_t L = modelCfg.action.nBlocks;
     const uint32_t C = modelCfg.condRows();
-    const uint32_t R = modelCfg.stepRows();
+    const uint32_t R = net.stepRows();
     VAI_ASSERT(w2.inDim == 2 * D && w2.outDim == D);
 
     // out[s] = W x[s] + b for every step, W [outDim, inDim] as the checkpoint stores it.
@@ -140,7 +142,7 @@ inline std::vector<float> stepTable(const Net& net, const vai::Checkpoint& ckpt,
 
     std::vector<double> t(S);
     for (uint32_t s = 0; s < S; ++s)
-        t[s] = double(uint32_t(double(s) / S * modelCfg.timestepBuckets));
+        t[s] = double(uint32_t(double(s) / S * timestepBuckets));
 
     const std::string root = "action_head.model.";
     std::vector<std::vector<float>> cond(S);
@@ -188,9 +190,9 @@ inline std::vector<float> stepTable(const Net& net, const vai::Checkpoint& ckpt,
 
     vai::Tensor posTen(ckpt["action_head.position_embedding.weight"], vai::Dtype::Fp32);
     const float* pos = static_cast<const float*>(posTen.hostData());
-    VAI_ASSERT(posTen.shape()[0] >= modelCfg.actionHorizon && posTen.shape()[1] == D);
+    VAI_ASSERT(posTen.shape()[0] >= net.actionChunk && posTen.shape()[1] == D);
     for (uint32_t s = 0; s < S; ++s)
-        std::copy(pos, pos + size_t(modelCfg.actionHorizon) * D, row(s, C + 1));
+        std::copy(pos, pos + size_t(net.actionChunk) * D, row(s, C + 1));
 
     return table;
 }
@@ -205,8 +207,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     const vai::Dtype wDt = net.config().wDefaultDtype;
     const vai::Dtype normDt = vai::Dtype::Fp32;
     const auto& modelCfg = net.modelCfg;
-    const uint32_t embodiment = net.runtimeCfg.embodiment;
-    VAI_ASSERT(embodiment < modelCfg.numEmbodiments);
+    const uint32_t embodiment = modelCfg.embodiment.id;
 
     auto loadLin = [&](auto& lin, const std::string& prefix) {
         lin["weight"] = vai::Tensor(ckpt[prefix + ".weight"], wDt);
@@ -228,13 +229,13 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
     // Vision tower
     {
-        const VisionConfig& cfg = modelCfg.vision;
+        const vai::TransformerConfig& cfg = modelCfg.vision;
         auto& vision = net.visionEncoder;
         const std::string root = "backbone.model.model.visual.";
 
-        const uint32_t D = cfg.trf.embedDim;
-        const uint32_t C = cfg.trf.imageChannels;
-        const uint32_t PP = cfg.trf.patchSize * cfg.trf.patchSize;
+        const uint32_t D = cfg.embedDim;
+        const uint32_t PP = modelCfg.patchSize * modelCfg.patchSize;
+        const uint32_t C = vision.patchEmbed.K / PP;
 
         // The patch projection is a Conv3d over two frames, [D, C, 2, P, P]. An image
         // is its own frame twice, so the two temporal taps sum to one [D, C * P * P]
@@ -259,7 +260,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         vision.patchEmbed.project["bias"] = vai::Tensor(ckpt[root + "patch_embed.proj.bias"], wDt);
         vision.posEmbed["table"] = vai::Tensor(ckpt[root + "pos_embed.weight"], wDt);
 
-        for (uint32_t i = 0; i < cfg.trf.nBlocks; ++i)
+        for (uint32_t i = 0; i < cfg.nBlocks; ++i)
         {
             const std::string prefix = root + "blocks." + std::to_string(i) + ".";
             auto& block = vision.encoder.blocks[i];
@@ -292,13 +293,13 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         }
     }
 
-    // Language tower, cut to its first languageTrf.nBlocks blocks. The checkpoint keeps
+    // Language tower, cut to its first language.nBlocks blocks. The checkpoint keeps
     // lm_head, which the policy never reads.
     {
         const std::string root = "backbone.model.model.language_model.";
         net.embedding["weight"] = vai::Tensor(ckpt[root + "embed_tokens.weight"], wDt);
 
-        for (uint32_t i = 0; i < modelCfg.languageTrf.nBlocks; ++i)
+        for (uint32_t i = 0; i < modelCfg.language.nBlocks; ++i)
         {
             const std::string prefix = root + "layers." + std::to_string(i) + ".";
             auto& block = net.languageEncoder.blocks[i];
@@ -331,7 +332,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         const std::string root = "action_head.vl_self_attention.transformer_blocks.";
         loadLayerNorm(net.vlSelfAttention.norm, "action_head.vlln");
 
-        for (uint32_t i = 0; i < modelCfg.vlTrf.nBlocks; ++i)
+        for (uint32_t i = 0; i < modelCfg.context.nBlocks; ++i)
         {
             const std::string prefix = root + std::to_string(i) + ".";
             auto& block = net.vlSelfAttention.blocks[i];
@@ -353,9 +354,9 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     // its norm3 has no affine, so the scale is ones and the shift stays empty.
     {
         const std::string root = "action_head.model.transformer_blocks.";
-        const uint32_t D = modelCfg.actionTrf.embedDim;
+        const uint32_t D = modelCfg.action.embedDim;
 
-        for (uint32_t i = 0; i < modelCfg.actionTrf.nBlocks; ++i)
+        for (uint32_t i = 0; i < modelCfg.action.nBlocks; ++i)
         {
             const std::string prefix = root + std::to_string(i) + ".";
             auto& block = net.actionDiT.blocks[i];
@@ -406,7 +407,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     loadEmbodimentLin(net.velocityHead, embodimentLinear(ckpt, "action_head.action_decoder.layer2", embodiment));
 
     net.stepTable["table"] =
-        vai::Tensor({ net.runtimeCfg.denoiseSteps, modelCfg.stepRows(), modelCfg.actionTrf.embedDim }, vai::Dtype::Fp32)
+        vai::Tensor({ net.runtimeCfg.denoiseSteps, net.stepRows(), modelCfg.action.embedDim }, vai::Dtype::Fp32)
             .setFloats(stepTable(net, ckpt, w2));
 }
 

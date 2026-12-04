@@ -21,9 +21,16 @@ namespace {
 const Presets<pi05::ModelConfig>& pi05Presets()
 {
     static const Presets<pi05::ModelConfig> presets = {
-        { "3B", &pi05::ModelConfig::_3B },
+        { "3B", &pi05::ModelConfig::get },
     };
     return presets;
+}
+
+
+// The chunk decode() denoises: the runtime's, or the model's when it is 0.
+uint32_t actionChunk(const pi05::Net& model)
+{
+    return model.runtimeCfg.actionChunk ? model.runtimeCfg.actionChunk : model.modelCfg.actionChunk;
 }
 
 
@@ -34,17 +41,16 @@ void checkPrefill(const pi05::Net& model, const vai::Tensor& images, const vai::
 {
     const auto& cfg = model.modelCfg;
     const auto& shape = images.shape();
-    const uint32_t S = cfg.visionTrf.imageSize;
+    const uint32_t S = cfg.imageSize;
+    const uint32_t numCameras = model.runtimeCfg.numCameras;
     // clang-format off
-    if (shape.size() != 4 || shape[1] != cfg.visionTrf.imageChannels
-        || shape[2] != S || shape[3] != S)
-        throw nb::value_error(("Pi05Model.prefill: images must be [cameras, "
-            + std::to_string(cfg.visionTrf.imageChannels) + ", " + std::to_string(S) + ", "
-            + std::to_string(S) + "]").c_str());
+    if (shape.size() != 4 || shape[1] != 3 || shape[2] != S || shape[3] != S)
+        throw nb::value_error(("Pi05Model.prefill: images must be [cameras, 3, "
+            + std::to_string(S) + ", " + std::to_string(S) + "]").c_str());
     const uint32_t cameras = shape[0];
-    if (cameras < 1 || cameras > cfg.maxCameras)
+    if (cameras < 1 || cameras > numCameras)
         throw nb::value_error(("Pi05Model.prefill: images carries " + std::to_string(cameras)
-            + " cameras; the policy takes 1 to " + std::to_string(cfg.maxCameras)).c_str());
+            + " cameras; the KV cache holds 1 to " + std::to_string(numCameras) + " (num_cameras)").c_str());
     requireTokenIds(promptTokens, "Pi05Model.prefill");
 
     const uint32_t tokens = promptTokens.shape()[0];
@@ -78,22 +84,21 @@ void bindPi05(nb::module_& m)
             "discretized state, as text.")
         .def_rw("action_dim", &pi05::ModelConfig::actionDim, "Width of one action; the state is zero-padded to it too.")
         .def_rw("action_chunk", &pi05::ModelConfig::actionChunk, "Actions one chunk carries.")
-        .def_rw("vision_trf", &pi05::ModelConfig::visionTrf, "The SigLIP tower (VisionTransformerConfig).")
+        .def_rw("image_size",
+                &pi05::ModelConfig::imageSize,
+                "The square image's side: the position table holds one row per patch.")
+        .def_rw("patch_size", &pi05::ModelConfig::patchSize, "The SigLIP patch side.")
+        .def_rw("vision_trf", &pi05::ModelConfig::vision, "The SigLIP tower (TransformerConfig).")
         .def_rw("language_trf",
-                &pi05::ModelConfig::languageTrf,
+                &pi05::ModelConfig::language,
                 "The Gemma 2B stack that reads the cameras and the prompt (TransformerConfig).")
         .def_rw("vocab_size", &pi05::ModelConfig::vocabSize)
         .def_rw(
             "action_trf",
-            &pi05::ModelConfig::actionTrf,
+            &pi05::ModelConfig::action,
             "The Gemma 300M action stack (TransformerConfig), its norms set by "
             "the timestep; n_blocks, head_dim and num_kv_heads must match "
             "language_trf's, whose KV cache it shares.")
-        .def_prop_ro(
-            "max_context",
-            &pi05::ModelConfig::maxContext,
-            "The KV cache's depth: every camera the policy allows, the prompt "
-            "and the chunk.")
         .def_prop_ro(
             "cond_rows",
             &pi05::ModelConfig::condRows,
@@ -111,14 +116,19 @@ void bindPi05(nb::module_& m)
                    vai::Dtype o_default_dtype,
                    std::optional<eva::Device>
                        device,
+                   std::optional<uint32_t>
+                       num_cameras,
+                   uint32_t action_chunk,
                    uint32_t denoise_steps,
                    vai::Dtype kv_cache_dtype) {
-                    checkVisionConfig(config.visionTrf, "Pi05Model", "config.vision_trf");
+                    if (config.patchSize == 0 || config.imageSize < config.patchSize)
+                        configError("Pi05Model", "config.image_size must hold at least one patch_size patch");
+                    checkTransformerConfig(config.vision, "Pi05Model", "config.vision_trf");
                     checkLanguageConfig(config, "Pi05Model");
-                    checkTransformerConfig(config.actionTrf, "Pi05Model", "config.action_trf");
+                    checkTransformerConfig(config.action, "Pi05Model", "config.action_trf");
                     // Paired blocks share one K/V cache, block for block.
-                    const vai::TransformerConfig& lang = config.languageTrf;
-                    const vai::TransformerConfig& act = config.actionTrf;
+                    const vai::TransformerConfig& lang = config.language;
+                    const vai::TransformerConfig& act = config.action;
                     if (act.nBlocks != lang.nBlocks || act.headDim != lang.headDim || act.numKVHeads != lang.numKVHeads)
                         throw nb::value_error(
                             "Pi05Model: config.action_trf must pair with config.language_trf "
@@ -133,24 +143,34 @@ void bindPi05(nb::module_& m)
                         throw nb::value_error(
                             "Pi05Model: config.action_trf.embed_dim must be even and >= 4 "
                             "(the timestep embedding is sin and cos halves)");
+                    const uint32_t cameras = num_cameras.value_or(config.maxCameras);
+                    if (cameras == 0 || cameras > config.maxCameras)
+                        throw nb::value_error("Pi05Model: num_cameras must be 1 to config.max_cameras");
                     if (denoise_steps == 0)
                         throw nb::value_error("Pi05Model: denoise_steps must be >= 1");
                     const vai::NeuralNetConfig cfg = netConfig(w_default_dtype, o_default_dtype, device);
-                    new (self) pi05::Net(cfg,
-                                         config,
-                                         {
-                                             .denoiseSteps = denoise_steps,
-                                             .kvCacheDtype = kv_cache_dtype,
-                                         });
+                    new (self) pi05::Net(
+                        cfg,
+                        config,
+                        {
+                            .numCameras = cameras,
+                            .actionChunk = action_chunk,
+                            .denoiseSteps = denoise_steps,
+                            .kvCacheDtype = kv_cache_dtype,
+                        });
                 },
-                nb::arg("config") = pi05::ModelConfig::_3B(),
+                nb::arg("config") = pi05::ModelConfig::get(),
                 nb::arg("w_default_dtype") = vai::Dtype::Fp16,
                 nb::arg("o_default_dtype") = vai::Dtype::Fp32,
                 nb::arg("device") = nb::none(),
+                nb::arg("num_cameras") = nb::none(),
+                nb::arg("action_chunk") = 0u,
                 nb::arg("denoise_steps") = 10u,
                 nb::arg("kv_cache_dtype") = vai::Dtype::Fp16,
                 "Build a pi0.5 model (default config: Pi05Config.preset('3B')). The KV "
-                "cache is max_context deep, fixed by the config.");
+                "cache is max_context deep: num_cameras cameras (None: config.max_cameras), "
+                "the prompt and action_chunk actions (0: config.action_chunk, the trained "
+                "chunk, which is advised).");
     bindWeightsAndTags<pi05::Net>(cls,
                                   "Pi05Model",
                                   pi05::lerobot::loadWeights,
@@ -177,7 +197,7 @@ void bindPi05(nb::module_& m)
            nb::arg("images"),
            nb::arg("prompt_token_ids"),
            "Leave one observation in the KV cache: `images` [cameras, 3, S, S] floats "
-           "(1 to max_cameras, letterboxed, in [-1, 1]) and the [T] uint32 ids "
+           "(1 to num_cameras, letterboxed, in [-1, 1]) and the [T] uint32 ids "
            "(Tensor.from_u32, T <= max_prompt_tokens) of pi05_make_prompt's text, "
            "which carries the state. Restarts the timestep.")
         .def(
@@ -186,9 +206,10 @@ void bindPi05(nb::module_& m)
                 auto& model = nb::cast<pi05::Net&>(self);
                 auto& x = nb::cast<vai::Tensor&>(action);
                 const auto& cfg = model.modelCfg;
+                const uint32_t chunk = actionChunk(model);
                 // clang-format off
-                if (!x.isShapeOf(cfg.actionChunk, cfg.actionDim))
-                    throw nb::value_error(("Pi05Model.decode: action must be [" + std::to_string(cfg.actionChunk) +
+                if (!x.isShapeOf(chunk, cfg.actionDim))
+                    throw nb::value_error(("Pi05Model.decode: action must be [" + std::to_string(chunk) +
                                            ", " + std::to_string(cfg.actionDim) + "], the noise the chunk starts from")
                                               .c_str());
                 // clang-format on
@@ -211,25 +232,30 @@ void bindPi05(nb::module_& m)
         .def_prop_ro(
             "max_cameras",
             [](pi05::Net& self) { return self.modelCfg.maxCameras; },
-            "Most cameras one prefill takes (config.max_cameras).")
+            "Image slots the policy was trained with (config.max_cameras).")
+        .def_prop_ro(
+            "num_cameras",
+            [](pi05::Net& self) { return self.runtimeCfg.numCameras; },
+            "Most cameras one prefill takes, as the KV cache was sized.")
         .def_prop_ro(
             "num_patches",
-            [](pi05::Net& self) { return self.modelCfg.visionTrf.numPatches(); },
+            [](pi05::Net& self) { return self.modelCfg.numPatches(); },
             "Tokens one camera adds to the prefix (vision_trf.num_patches).")
         .def_prop_ro(
             "image_size",
-            [](pi05::Net& self) { return self.modelCfg.visionTrf.imageSize; },
+            [](pi05::Net& self) { return self.modelCfg.imageSize; },
             "Side of the square each camera is letterboxed into.")
         .def_prop_ro(
             "max_prompt_tokens",
             [](pi05::Net& self) { return self.modelCfg.maxPromptTokens; },
             "Longest prompt, task and state together, one prefill takes.")
         .def_prop_ro("action_dim", [](pi05::Net& self) { return self.modelCfg.actionDim; })
-        .def_prop_ro("action_chunk", [](pi05::Net& self) { return self.modelCfg.actionChunk; })
+        .def_prop_ro(
+            "action_chunk", [](pi05::Net& self) { return actionChunk(self); }, "Actions one decode() denoises.")
         .def_prop_ro(
             "max_context",
-            [](pi05::Net& self) { return self.modelCfg.maxContext(); },
-            "The KV cache's depth (config.max_context).")
+            [](pi05::Net& self) { return self.maxRuntimeContext; },
+            "The KV cache's depth: num_cameras cameras, the prompt and the chunk.")
         .def_prop_ro(
             "denoise_steps",
             [](pi05::Net& self) { return self.runtimeCfg.denoiseSteps; },
