@@ -77,7 +77,7 @@ The C++ sample models come built in, each in two layers under `pyvai.models`: th
 - **Configs**: each model's C++ `ModelConfig`, built by `preset(variant)` (see `presets`) from the shared `TransformerConfig` type; nested edits land in place.
 - **Runtime options** (LLMs): `max_runtime_context` (the KV-cache budget), `kv_cache_dtype` and, for Llama 3, `prefill_chunk`. The wrappers default to the C++ demos' values: a 4096-token budget (PaliGemma 2048, GPT-2 its trained 1024), the Gemma 3 4B VLM, and 128 new tokens. A bound model's budget defaults to the trained context, as the core's `RuntimeConfig`.
 - **Weights**: `load_weights` takes the checkpoint folder, `data/<model>/ckpts/<variant>`.
-- **Quantized weights** (Llama 3, Gemma 3): `language_linear_quant_type=pyvai.QuantType.Q8` or `Q4` quantizes the weights as `load_weights` reads them; the default `NONE` keeps `w_default_dtype`.
+- **Quantized weights** (Llama 3, Gemma 3): `language_linear_quant_type=pyvai.Dtype.Q8` or `Q4` quantizes the weights as `load_weights` reads them; the default `None` keeps `w_default_dtype`.
 - **Images**: a file path or an HWC uint8 array; `pyvai.ImageProcessor` decodes and resizes them as the C++ demos do, and prepares input for a bound model too.
 
 ## Run Examples

@@ -43,14 +43,14 @@ This determines the dtype and the amount of KV cache to allocate, the unit in wh
 | `kvCacheDtype` | `Dtype::Fp16` |
 | `maxRuntimeContext` | `uint32_t(-1)`: up to `maxTrainedContext` |
 | `prefillChunk` | `0`: the whole prompt in one pass |
-| `languageLinearQuantType` | `QuantType::None`: weights are loaded at `wDefaultDtype` |
+| `languageLinearQuantType` | `Dtype::None`: weights are loaded at `wDefaultDtype` |
 
-Setting `languageLinearQuantType` to `QuantType::Qint8` or `QuantType::Qint4` makes the loader quantize the Linear weights as it reads the checkpoint (see [Quantized Dtypes](../03-usage/tensor.md#13-quantized-dtypes)). The checkpoint is the same float file, so no separately quantized file is needed. The weight of `embedding`, which `lmHead` shares, is loaded as Qint8 with either value, and each `RmsNorm`'s scale remains Fp32.
+Setting `languageLinearQuantType` to `Dtype::Qint8` or `Dtype::Qint4` makes the loader quantize the Linear weights as it reads the checkpoint (see [Quantized Dtypes](../03-usage/tensor.md#13-quantized-dtypes)). The checkpoint is the same float file, so no separately quantized file is needed. The weight of `embedding`, which `lmHead` shares, is loaded as Qint8 with either value, and each `RmsNorm`'s scale remains Fp32.
 
 ```cpp
 llama3::Net net({ .device = device }, modelCfg, {
     .maxRuntimeContext    = 4096,
-    .languageLinearQuantType = QuantType::Qint4,
+    .languageLinearQuantType = Dtype::Qint4,
 });
 ```
 

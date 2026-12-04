@@ -122,7 +122,7 @@ A quantized Tensor is created from float data and then used as it is.
 - **Setting values**: `setFloats()` quantizes Fp32 values that are already in memory.
 - **Non-finite values**: A NaN or an infinity cannot be quantized, so loading or setting one throws `std::runtime_error`.
 
-**A quantized Tensor does not support operations that move or reinterpret its elements.** `reshape()`, `view()`, `permute()`, `split()`, the member `concat()`, and `setData<T>()` do not accept a quantized Tensor, and a quantized Tensor is not converted back to a float Dtype.
+**A quantized Tensor supports the operations that keep its blocks whole.** `split()` and the member `concat()` work along the first axis as they do for a float Tensor, and `reshape()` takes a new Shape `[N, K]` with `K` a multiple of 32. They move or share the quants and scales as they are, without quantizing again. `view()`, `permute()`, and `setData<T>()` do not accept a quantized Tensor, and a quantized Tensor is not converted back to a float Dtype.
 
 The quantized Dtypes are for weights. [`Linear`](../06-nodes.md#linear) and [`TokenEmbedding`](../06-nodes.md#tokenembedding) read a quantized Tensor in their `weight` slot. A net's `wDefaultDtype` and `oDefaultDtype` must remain float Dtypes.
 
@@ -381,7 +381,7 @@ Each operation either shares the existing `TensorData` or creates new Host data 
 | `Tensor::split()` | Split a Tensor along the first axis | Creates new Host data for each segment |
 | `Tensor::concat()` | Join multiple Tensors along the first axis | Creates new Host data |
 
-These operations apply to Tensors with a float Dtype. A [quantized Tensor](#13-quantized-dtypes) does not support them.
+A [quantized Tensor](#13-quantized-dtypes) supports `reshape()`, `split()`, and `concat()`; `view()` and `permute()` apply to Tensors with a float Dtype only.
 
 ### 6.1 Data sharing operations
 

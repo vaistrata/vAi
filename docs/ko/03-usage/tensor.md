@@ -122,7 +122,7 @@ GPU 버퍼의 할당, 반환 및 재사용 조건에 대한 자세한 내용은 
 - **값 설정**: `setFloats()`는 이미 메모리에 있는 Fp32 값을 양자화합니다.
 - **유한하지 않은 값**: NaN과 무한대는 양자화할 수 없으므로, 이러한 값을 로드하거나 설정하면 `std::runtime_error`가 발생합니다.
 
-**양자화 Tensor는 원소를 이동하거나 다르게 해석하는 연산을 지원하지 않습니다.** `reshape()`, `view()`, `permute()`, `split()`, 멤버 `concat()`, `setData<T>()`는 양자화 Tensor를 받지 않으며, 양자화 Tensor를 다시 float Dtype으로 변환하지 않습니다.
+**양자화 Tensor는 블록을 그대로 유지하는 연산을 지원합니다.** `split()`과 멤버 `concat()`은 float Tensor와 같이 첫 번째 축을 기준으로 동작하고, `reshape()`는 `K`가 32의 배수인 `[N, K]` Shape를 받습니다. 이 연산들은 quant와 scale을 그대로 옮기거나 공유하며, 다시 양자화하지 않습니다. `view()`, `permute()`, `setData<T>()`는 양자화 Tensor를 받지 않으며, 양자화 Tensor를 다시 float Dtype으로 변환하지 않습니다.
 
 양자화 Dtype은 가중치를 위한 것입니다. [`Linear`](../06-nodes.md#linear)와 [`TokenEmbedding`](../06-nodes.md#tokenembedding)은 `weight` Slot의 양자화 Tensor를 읽습니다. 넷의 `wDefaultDtype`과 `oDefaultDtype`은 float Dtype이어야 합니다.
 
@@ -381,7 +381,7 @@ Host → Device 전송 과정에서는 CPU 메모리 복사와 GPU 데이터 전
 | `Tensor::split()` | 첫 번째 축을 기준으로 Tensor 분할 | 분할된 구간마다 새로운 Host 데이터 생성 |
 | `Tensor::concat()` | 첫 번째 축을 기준으로 여러 Tensor 결합 | 새로운 Host 데이터 생성 |
 
-이 연산들은 float Dtype의 Tensor에 사용합니다. [양자화 Tensor](#13-양자화-dtype)는 이 연산들을 지원하지 않습니다.
+[양자화 Tensor](#13-양자화-dtype)는 `reshape()`, `split()`, `concat()`을 지원합니다. `view()`와 `permute()`는 float Dtype의 Tensor에만 사용합니다.
 
 ### 6.1 데이터 공유 연산
 
