@@ -30,6 +30,10 @@
      the K-tail masking, and `fused` applies linear-reduce.comp's epilogue
      here (bias / activation / residual / scale; K not split).
 
+ A quantized W (IS_QUANTIZED(quantize)) is Rows on the cooperative schedule,
+ dequantized as it is staged (quantize_io.h), on the 8-wide loads only: its K
+ and its splits are multiples of 32.
+
  Split-K, unless fused: workgroup z owns the K span [z * splitSize,
  min(K, (z + 1) * splitSize)) and writes its partials to P[z, M, N] on
  binding 0; linear-reduce.comp folds them.
@@ -45,6 +49,7 @@
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_shader_subgroup_basic : require
 #include "common/spec_constants.h"
+#include "common/quantize_io.h"
 #include "common/activation.h"
 
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;   // = wgSize (same SpecId)
@@ -105,6 +110,7 @@ const bool knWeight = weightLayout == LAYOUT_KN;
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
 layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
 layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0;  // W (weight) dtype
+layout(constant_id = SPEC_ID_QUANTIZE) const uint quantize = DTYPE_NONE;  // W's quantized dtype (DTYPE_NONE: float)
 layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 1;  // 1: whole K blocks; 2: masked 8-wide; 3: masked 4-wide; 0: scalar masked
 
 const uint LOAD_VEC       = (aligned == 3u) ? 4u : ((aligned != 0u) ? 8u : 1u);   // elements per load (mat2x4 / f16mat2x4, vec4 / f16vec4, or scalar)
@@ -147,6 +153,7 @@ layout(set = 0, binding = 2) readonly buffer W_BUF_8F32 { mat2x4 bW_8f32[]; };
 layout(set = 0, binding = 2) readonly buffer W_BUF_8F16 { f16mat2x4 bW_8f16[]; };
 layout(set = 0, binding = 2) readonly buffer W_BUF_4F32 { vec4 bW_4f32[]; };
 layout(set = 0, binding = 2) readonly buffer W_BUF_4F16 { f16vec4 bW_4f16[]; };
+layout(set = 0, binding = 2) readonly buffer W_BUF_I32  { int bW_i32[]; };        // a quantized W's quants; its scales through W_BUF_F16
 
 layout(set = 0, binding = 3) readonly buffer BIAS_BUF_F32 { float bBias_f32[]; };
 layout(set = 0, binding = 3) readonly buffer BIAS_BUF_F16 { float16_t bBias_f16[]; };
@@ -164,8 +171,16 @@ layout(push_constant) uniform PushConstants {
 uint matrixN() { return knWeight ? specN : N; }
 uint matrixK() { return knWeight ? specK : K; }
 
+// A quantized W is dequantized as it is read. One scale serves an 8-wide load, which never
+// straddles a scale block. The product is fp32: an fp16 one flushes a subnormal scale on some devices.
+float readWScale(uint e) { return float(bW_f16[SCALE_INDEX(quantize, N, K, e)]); }
+
 f16mat2x4 readI8(uint i8) { return (typeI == DTYPE_F32) ? f16mat2x4(bI_8f32[i8]) : bI_8f16[i8]; }
-f16mat2x4 readW8(uint i8) { return (typeW == DTYPE_F32) ? f16mat2x4(bW_8f32[i8]) : bW_8f16[i8]; }
+f16mat2x4 readW8(uint i8)
+{
+    return IS_QUANTIZED(quantize) ? f16mat2x4(READ_8QUANTS(quantize, bW_i32, 8u * i8) * readWScale(8u * i8))
+         : (typeW == DTYPE_F32)   ? f16mat2x4(bW_8f32[i8]) : bW_8f16[i8];
+}
 float16_t readI(uint i)   { return (typeI == DTYPE_F32) ? float16_t(bI_f32[i]) : bI_f16[i]; }
 f16vec4 readI4(uint i4)   { return (typeI == DTYPE_F32) ? f16vec4(bI_4f32[i4]) : bI_4f16[i4]; }
 f16vec4 readW4(uint i4)   { return (typeW == DTYPE_F32) ? f16vec4(bW_4f32[i4]) : bW_4f16[i4]; }

@@ -74,6 +74,9 @@
    O[m, 16 b + l] = activation(C[m, 32 b + l]) * C[m, 32 b + 16 + l]
  No split, batch, oPerm or oScale with it (host-checked): a shape that runs a
  split writes partials as usual and linear-reduce does the GLU.
+
+ quantize: a quantized W stays [N, K] and a lane dequantizes its column of
+ each B tile (loadQuantB). K % 128 == 0 (host-checked).
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -84,6 +87,7 @@
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_shader_subgroup_basic : require
 #include "common/spec_constants.h"
+#include "common/quantize_io.h"
 
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;   // = wgSize (same SpecId)
 
@@ -105,11 +109,14 @@ layout(constant_id = 14) const uint wNk    = 0;     // 1: W is [N, ldnW >= K] ro
 layout(constant_id = 15) const uint glu    = 0;     // 1: O = activation(gate) * up, gate and up interleaved by 16 in W
 layout(constant_id = 16) const uint accF16 = 0;     // 1: accumulate in fp16 (Xe2 and later DPAS take an hf accumulator)
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_QUANTIZE) const uint quantize = DTYPE_NONE;   // W's quantized dtype (DTYPE_NONE: float)
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
 layout(set = 0, binding = 1) readonly buffer I_BUF { float16_t bI[]; };
 layout(set = 0, binding = 2) readonly buffer W_BUF { float16_t bW[]; };
+layout(set = 0, binding = 2) readonly buffer W_BUF_I32 { int bW_i32[]; };   // a quantized W's quants
+layout(set = 0, binding = 2) readonly buffer W_BUF_V2 { ivec2 bW_v2[]; };   // its scales, 4 a load
 layout(set = 0, binding = 3) readonly buffer L_BUF { float bL[]; };   // oScale only (else any buffer)
 
 layout(push_constant) uniform PushConstants {
@@ -147,6 +154,29 @@ const uint SG_TILE_M = uM * TM, SG_TILE_N = uN * TN;
 const uint WG_TILE_M = wgSgM * SG_TILE_M, WG_TILE_N = wgSgN * SG_TILE_N;
 const uint PF_STRIDE = 0x80000000u;   // stride bit: prefetch instead of load (driver extension)
 
+// Quantized W: loads a lane's column of B tile j at kb, dequantized. Each tile's scales are kept for 128 k.
+ivec2 quantScales[uN];
+uint quantScalesAt[uN];
+
+void loadQuantB(out MAT_B b, uint j, uint n, uint kb)
+{
+    const uint e = (n < N) ? n * K + kb : 0u;
+    if ((kb >> 7) != quantScalesAt[j])
+    {
+        quantScalesAt[j] = kb >> 7;
+        quantScales[j] = (n < N) ? bW_v2[SCALE_INDEX(quantize, N, K, e & ~127u) >> 2] : ivec2(0);
+    }
+    const uint si = (kb >> 5) & 3u;
+    const float scale = float(unpackFloat2x16(uint(quantScales[j][si >> 1]) >> (16u * (si & 1u))).x);
+    const mat2x4 lo = READ_8QUANTS(quantize, bW_i32, e) * scale;
+    const mat2x4 hi = READ_8QUANTS(quantize, bW_i32, e + 8u) * scale;
+    [[unroll]] for (uint c = 0; c < 8u; c++)
+    {
+        b[c] = float16_t(lo[c / 4u][c % 4u]);
+        b[8u + c] = float16_t(hi[c / 4u][c % 4u]);
+    }
+}
+
 void main()
 {
     const uint sg = gl_SubgroupID, lane = gl_SubgroupInvocationID;
@@ -174,12 +204,18 @@ void main()
     // Element r of accumulator tile t, as float.
     #define ACC(t, r) ((accF16 == 0u) ? acc[t][r] : MAT_C(acc16[t])[r])
 
+    if (IS_QUANTIZED(quantize))
+        [[unroll]] for (uint j = 0; j < uN; j++)
+            quantScalesAt[j] = 0xFFFFFFFFu;
+
     // One 16-k step: every B tile, every A tile, then the DPAS B tile outer.
     #define STEP(kb)                                                                                \
     {                                                                                               \
         MAT_B b[uN];                                                                                \
         [[unroll]] for (uint j = 0; j < uN; j++)                                                    \
-            if (wNk == 0u)                                                                          \
+            if (IS_QUANTIZED(quantize))                                                             \
+                loadQuantB(b[j], j, n0 + j * TN + lane, kb);                                        \
+            else if (wNk == 0u)                                                                     \
                 coopMatLoad(b[j], bW, (wRow0 + (kb)) * ldnW + (n0 + j * TN), ldnW, gl_CooperativeMatrixLayoutRowMajor); \
             else                                                                                    \
                 coopMatLoad(b[j], bW, (wRow0 + n0 + j * TN) * ldnW + (kb), ldnW, gl_CooperativeMatrixLayoutColumnMajor); \
@@ -204,7 +240,8 @@ void main()
     // I rows x the trip's k (with skew per M row of subgroups, each at its own k), then the trip's W rows
     // (k) x the workgroup's outputs.
     const uint PF_K = (CHUNK + 31u) / 32u, PF_RM = (SG_TILE_M + 31u) / 32u;
-    const uint PF_A = (skew == 0u ? (WG_TILE_M + 31u) / 32u : wgSgM * PF_RM) * PF_K, PF_B = ((WG_TILE_N + 31u) / 32u) * PF_K;
+    const uint PF_A = (skew == 0u ? (WG_TILE_M + 31u) / 32u : wgSgM * PF_RM) * PF_K;
+    const uint PF_B = IS_QUANTIZED(quantize) ? 0u : ((WG_TILE_N + 31u) / 32u) * PF_K;
     const uint NSG = wgSgM * wgSgN, PF_TRIPS = (PF_A + PF_B + NSG - 1u) / NSG;
 
     if (bar == 1u)

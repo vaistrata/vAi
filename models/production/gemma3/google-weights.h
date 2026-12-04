@@ -35,6 +35,12 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     const vai::Dtype wDt = net.config().wDefaultDtype;
     const vai::Dtype normDt = vai::Dtype::Fp32;
 
+    // The language model's Linear weights load quantized when the runtime config names a
+    // quantized dtype. The table, which the head shares, stays Qint8 at any quantized width.
+    const vai::Dtype quantDt = net.runtimeCfg.languageLinearQuantType;
+    const vai::Dtype langDt = vai::isQuantized(quantDt) ? quantDt : wDt;
+    const vai::Dtype tableDt = vai::isQuantized(quantDt) ? vai::Dtype::Qint8 : wDt;
+
     const bool hasVision = net.modelCfg.vision.has_value();
 
     // Text-only checkpoints use:
@@ -51,7 +57,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     };
     // Gemma's projections carry no bias: the "bias" slot stays empty.
     auto loadLinNoBias = [&](auto& lin, const std::string& prefix) {
-        lin["weight"] = vai::Tensor(ckpt[prefix + ".weight"], wDt);
+        lin["weight"] = vai::Tensor(ckpt[prefix + ".weight"], langDt);
     };
     auto loadLayerNorm = [&](auto& ln, const std::string& prefix) {
         ln["scale"] = vai::Tensor(ckpt[prefix + ".weight"], normDt);
@@ -123,7 +129,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
     // Token embedding
     {
-        net.embedding["weight"] = vai::Tensor(ckpt[textRoot + "embed_tokens.weight"], wDt);
+        net.embedding["weight"] = vai::Tensor(ckpt[textRoot + "embed_tokens.weight"], tableDt);
     }
 
     // Decoder blocks
@@ -154,7 +160,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         // checkpoint tensors are stacked row-wise: gate first, then up/value.
         {
             block.ffn.gateValue["weight"] =
-                vai::concat({ ckpt[prefix + "mlp.gate_proj.weight"], ckpt[prefix + "mlp.up_proj.weight"] }, wDt);
+                vai::concat({ ckpt[prefix + "mlp.gate_proj.weight"], ckpt[prefix + "mlp.up_proj.weight"] }, langDt);
         }
         loadLinNoBias(block.ffn.out, prefix + "mlp.down_proj");
     }

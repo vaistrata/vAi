@@ -12,14 +12,19 @@
  adjacent columns). H % G == 0 (host-checked). One invocation per element,
  fp32 or fp16 (copied as it is).
 
+ A quantized W (quantize_io.h) moves a row's quants and its scales alike: one
+ invocation per word of quants, then one per scale.
+
  Dispatch (host): ceil(N * K / 256) workgroups, folded into (x, y) past the
- x limit: index = (y * numX + x) * 256 + local.
+ x limit: index = (y * numX + x) * 256 + local. For a quantized W the count
+ is its words of quants plus its scales, not N * K.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #include "common/spec_constants.h"
+#include "common/quantize_io.h"
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -27,8 +32,10 @@ layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 1;  // W (weight) dtype
 
 layout(set = 0, binding = 0) writeonly buffer D_BUF_F32 { float bD_f32[]; };
 layout(set = 0, binding = 0) writeonly buffer D_BUF_F16 { float16_t bD_f16[]; };
+layout(set = 0, binding = 0) writeonly buffer D_BUF_I32 { int bD_i32[]; };   // a quantized W's quants
 layout(set = 0, binding = 1) readonly buffer W_BUF_F32 { float bW_f32[]; };
 layout(set = 0, binding = 1) readonly buffer W_BUF_F16 { float16_t bW_f16[]; };
+layout(set = 0, binding = 1) readonly buffer W_BUF_I32 { int bW_i32[]; };
 
 layout(push_constant) uniform PushConstants {
     uint N;          // rows (2H)
@@ -39,12 +46,23 @@ layout(push_constant) uniform PushConstants {
 void main()
 {
     const uint e = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 256u + gl_LocalInvocationID.x;
-    if (e >= N * K) return;
 
-    const uint n = e / K, k = e % K, H = N / 2u, G = gluBlock;
+    // What a row holds, one invocation each: K elements, or a quantized W's words of
+    // quants and then its scales.
+    const uint rowWords = K / (typeW == DTYPE_Q4 ? 8u : 4u), rowScales = K / QUANTIZE_BLOCK;
+    const uint rowLen = IS_QUANTIZED(typeW) ? rowWords + rowScales : K;
+    if (e >= N * rowLen) return;
+
+    const uint n = e / rowLen, k = e % rowLen, H = N / 2u, G = gluBlock;
     const uint b = n / (2u * G), w = n % (2u * G);
     const uint src = (w < G) ? G * b + w : H + G * b + w - G;
 
-    if (typeW == DTYPE_F32) bD_f32[e] = bW_f32[src * K + k];
-    else                    bD_f16[e] = bW_f16[src * K + k];
+    if (typeW == DTYPE_F32)      bD_f32[e] = bW_f32[src * K + k];
+    else if (typeW == DTYPE_F16) bD_f16[e] = bW_f16[src * K + k];
+    else if (k < rowWords)       bD_i32[n * rowWords + k] = bW_i32[src * rowWords + k];
+    else   // a scale: they follow the quants, from fp16 index 2 * N * rowWords
+    {
+        const uint s = 2u * N * rowWords + k - rowWords;
+        bD_f16[n * rowScales + s] = bW_f16[src * rowScales + s];
+    }
 }

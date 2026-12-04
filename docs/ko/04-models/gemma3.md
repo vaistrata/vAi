@@ -38,15 +38,25 @@ Gemma 3는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터만 
 
 ### RuntimeConfig
 
-KV 캐시의 dtype과 크기, 프롬프트를 나눠 넣는 단위를 정합니다. `maxRuntimeContext`를 생략하면 `maxTrainedContext` 값을 그대로 쓰고, 값을 지정하면 그만큼만 할당해 메모리를 아낍니다. 데모와 채팅 예제는 4,096으로 낮춰 잡습니다.
+KV 캐시의 dtype과 크기, 프롬프트를 나눠 넣는 단위, 언어 모델의 가중치를 로드하면서 양자화할지를 정합니다. `maxRuntimeContext`를 생략하면 `maxTrainedContext` 값을 그대로 쓰고, 값을 지정하면 그만큼만 할당해 메모리를 아낍니다. 데모와 채팅 예제는 4,096으로 낮춰 잡습니다.
 
 | 필드 | 기본값 |
 |---|---|
 | `kvCacheDtype` | `Dtype::Fp16` |
 | `maxRuntimeContext` | `uint32_t(-1)`: `maxTrainedContext`까지 |
 | `prefillChunk` | `512` (`0`이면 `slidingWindow`) |
+| `languageLinearQuantType` | `Dtype::None`: 가중치를 `wDefaultDtype`으로 로드 |
 
 프롬프트는 `prefillChunk` 토큰씩 조각으로 나눠 넣습니다. 조각은 이미지를 가르지 않으므로, `vision`이 켜진 크기에서는 `prefillChunk`가 이미지 한 장의 토큰 수인 256 이상이어야 합니다.
+
+`languageLinearQuantType`을 `Dtype::Qint8` 또는 `Dtype::Qint4`로 지정하면 로더가 체크포인트를 읽으면서 언어 모델의 Linear 가중치를 양자화합니다 ([양자화 Dtype](../03-usage/tensor.md#13-양자화-dtype) 참조). 체크포인트는 같은 float 파일을 그대로 쓰므로 따로 양자화한 파일이 필요하지 않습니다. `lmHead`가 공유하는 `embedding`의 가중치는 두 값 모두에서 Qint8로 로드하고, 각 norm의 파라미터는 Fp32로 유지합니다. `visionEncoder`와 `projector`는 `wDefaultDtype`을 그대로 씁니다.
+
+```cpp
+gemma3::Net net({ .device = device }, modelCfg, {
+    .maxRuntimeContext    = 4096,
+    .languageLinearQuantType = Dtype::Qint4,
+});
+```
 
 ## vAi 그래프
 

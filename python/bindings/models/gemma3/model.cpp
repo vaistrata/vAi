@@ -119,7 +119,11 @@ void bindGemma3(nb::module_& m)
                    std::optional<uint32_t>
                        max_runtime_context,
                    vai::Dtype kv_cache_dtype,
-                   uint32_t prefill_chunk) {
+                   uint32_t prefill_chunk,
+                   std::optional<vai::Dtype>
+                       language_linear_quant_type) {
+                    requireFloatDtype(kv_cache_dtype, "Gemma3Model: kv_cache_dtype");
+                    requireQuantizedDtype(language_linear_quant_type, "Gemma3Model: language_linear_quant_type");
                     checkConfig(config, prefill_chunk);
                     const uint32_t context = runtimeContext<gemma3::RuntimeConfig>(max_runtime_context, "Gemma3Model");
                     const vai::NeuralNetConfig cfg = netConfig(w_default_dtype, o_default_dtype, device);
@@ -130,6 +134,7 @@ void bindGemma3(nb::module_& m)
                             .kvCacheDtype = kv_cache_dtype,
                             .maxRuntimeContext = context,
                             .prefillChunk = prefill_chunk,
+                            .languageLinearQuantType = language_linear_quant_type.value_or(vai::Dtype::None),
                         });
                 },
                 nb::arg("config") = gemma3::ModelConfig::_1B(),
@@ -139,11 +144,14 @@ void bindGemma3(nb::module_& m)
                 nb::arg("max_runtime_context") = nb::none(),
                 nb::arg("kv_cache_dtype") = vai::Dtype::Fp16,
                 nb::arg("prefill_chunk") = gemma3::RuntimeConfig{}.prefillChunk,
+                nb::arg("language_linear_quant_type") = nb::none(),
                 "Build a Gemma 3 model (default config: Gemma3Config.preset('1B')). "
                 "`max_runtime_context` bounds the KV cache of every block, local ones "
                 "included, clamped to the checkpoint's max_trained_context (None: all of "
                 "it). prefill() runs the prompt `prefill_chunk` tokens at a time (0: "
-                "decoder.sliding_window); a chunk never splits an image.");
+                "decoder.sliding_window); a chunk never splits an image. `language_linear_quant_type` "
+                "quantizes the language weights as load_weights() reads them "
+                "to Dtype.Q8 or Dtype.Q4 (None: they load as w_default_dtype).");
     bindWeightsAndTags<gemma3::Net>(cls,
                                     "Gemma3Model",
                                     gemma3::google::loadWeights,
@@ -194,6 +202,15 @@ void bindGemma3(nb::module_& m)
         "tokens_per_image image_token_id placeholders per image, in order "
         "(gemma3_expand_image_placeholders writes them); RuntimeError on a mismatch.");
     bindDecodeLoop<gemma3::Net>(cls, "Gemma3Model");
+    cls.def_prop_ro(
+        "language_linear_quant_type",
+        [](gemma3::Net& self) -> std::optional<vai::Dtype> {
+            const vai::Dtype dtype = self.runtimeCfg.languageLinearQuantType;
+            if (dtype == vai::Dtype::None)
+                return std::nullopt;
+            return dtype;
+        },
+        "The dtype load_weights() quantizes the language weights to, or None for float weights.");
 
     // The graph is built in C++, out of sight of the Python input()/output().
     declareBoundaries(cls, {"inImages", "inTokenIds"}, {"nextTokenId"});

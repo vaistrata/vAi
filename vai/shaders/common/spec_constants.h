@@ -6,6 +6,8 @@
 #define DTYPE_F32 0u
 #define DTYPE_F16 1u
 #define DTYPE_NONE 2u
+#define DTYPE_Q8 3u   // Dtype::Qint8
+#define DTYPE_Q4 4u   // Dtype::Qint4
 
 // Shape specialization constants: 30-36.
 #define SPEC_ID_TYPE_CI 30
@@ -40,6 +42,9 @@
 #define SPEC_ID_ROPE_SECTION_H 120
 #define SPEC_ID_ROPE_SECTION_W 121
 #define SPEC_ID_ROPE_TILE_SIZE 122
+
+// Quantization specialization constants: 130+.
+#define SPEC_ID_QUANTIZE 130   // W's quantized dtype (DTYPE_NONE: float)
 
 // Shared shape limits: sized arrays a push-constant or uniform block and its host
 // mirror must agree on.

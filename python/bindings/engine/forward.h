@@ -9,6 +9,7 @@
 //   _pyvai_inputs / _pyvai_outputs   staging / result Tensors, kept across
 //                                calls since a new buffer means re-recording
 
+#include "python/bindings/checks.h"
 #include "python/bindings/common.h"
 #include "vai/engine/neural-net.h"
 #include <algorithm>
@@ -27,6 +28,8 @@ namespace pyvai {
 inline vai::NeuralNetConfig netConfig(vai::Dtype wDefaultDtype, vai::Dtype oDefaultDtype,
                                       const std::optional<eva::Device>& device)
 {
+    requireFloatDtype(wDefaultDtype, "w_default_dtype");
+    requireFloatDtype(oDefaultDtype, "o_default_dtype");
     vai::NeuralNetConfig cfg;
     cfg.device = device.value_or(eva::Device{});
     cfg.wDefaultDtype = wDefaultDtype;
@@ -164,6 +167,7 @@ inline vai::TensorDict stageInputs(nb::handle net, nb::dict inputs,
         if (!user.validShape())
             throw nb::value_error(
                 (at + "input '" + name + "' has no shape").c_str());
+        requireFloatDtype(user.dtype(), at + "input '" + name + "'");
         // clang-format off
         if (!user.hasHostData())
             throw std::runtime_error(

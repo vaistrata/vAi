@@ -30,6 +30,7 @@ static void bindCacheManager(nb::module_& m)
                     throw nb::value_error("CacheManagerNode: kv_cache_ring needs a cache");
                 if (kv_cache_size > 0 && kv_cache_dtype == vai::Dtype::None)
                     throw nb::value_error("CacheManagerNode: kv_cache_dtype is required");
+                requireFloatDtype(kv_cache_dtype, "CacheManagerNode: kv_cache_dtype");
                 if (rope)
                     checkRopeConfig(*rope, "CacheManagerNode", "rope");
                 new (self) vai::node::CacheManager({

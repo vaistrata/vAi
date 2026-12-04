@@ -27,15 +27,21 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     const vai::Dtype wDt = net.config().wDefaultDtype;
     const vai::Dtype normDt = vai::Dtype::Fp32;
 
+    // The Linear weights load quantized when the runtime config names a quantized dtype.
+    // The table, which the head shares, stays Qint8 at any quantized width.
+    const vai::Dtype quantDt = net.runtimeCfg.languageLinearQuantType;
+    const vai::Dtype langDt = vai::isQuantized(quantDt) ? quantDt : wDt;
+    const vai::Dtype tableDt = vai::isQuantized(quantDt) ? vai::Dtype::Qint8 : wDt;
+
     // Each tensor is loaded at the dtype declared by its owning node.
     auto loadLin = [&](auto& lin, const std::string& wKey) {
         // Llama3 linear layers carry no bias: the "bias" slot stays empty.
-        lin["weight"] = vai::Tensor(ckpt[wKey], wDt);
+        lin["weight"] = vai::Tensor(ckpt[wKey], langDt);
     };
     auto loadRMSNorm = [&](auto& rn, const std::string& wKey) { rn["scale"] = vai::Tensor(ckpt[wKey], normDt); };
 
     // Token embedding
-    net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], wDt);
+    net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], tableDt);
 
     // Transformer blocks
     for (uint32_t i = 0; i < net.modelCfg.trf.nBlocks; ++i)
@@ -57,7 +63,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         // their rows are stacked — gate first, the half GatedMul activates.
         {
             block.ffn.gateValue["weight"] =
-                vai::concat({ ckpt[prefix + "mlp.gate_proj.weight"], ckpt[prefix + "mlp.up_proj.weight"] }, wDt);
+                vai::concat({ ckpt[prefix + "mlp.gate_proj.weight"], ckpt[prefix + "mlp.up_proj.weight"] }, langDt);
         }
         loadLin(block.ffn.out, prefix + "mlp.down_proj.weight");
     }

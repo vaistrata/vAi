@@ -82,8 +82,7 @@ void bindSafetensors(nb::module_& m)
                 ensureFileExists("SafetensorsParser", path);
                 new (self) vai::SafetensorsParser(path.c_str());
             },
-            nb::arg("path")
-        )
+            nb::arg("path"))
 
         .def("tensor_names", &vai::SafetensorsParser::getTensorNames)
 
@@ -97,25 +96,25 @@ void bindSafetensors(nb::module_& m)
                 return vai::Tensor(ref);
             },
             nb::arg("key"),
-            "Load `key` as a Tensor in the file's dtype."
-        )
+            "Load `key` as a Tensor in the file's dtype.")
 
         .def(
             "get",
-            [](const vai::SafetensorsParser& self,
-               const std::string& key,
-               std::optional<vai::Dtype> dtype) -> vai::Tensor {
+            [](const vai::SafetensorsParser& self, const std::string& key, std::optional<vai::Dtype> dtype)
+                -> vai::Tensor {
                 auto ref = self[key];
                 ensureKeyExists(ref, key);
                 // The source dtype must be loadable even when converting.
                 ensureLoadableDtype(ref, key);
+                requireQuantizedShape(
+                    dtype.value_or(vai::Dtype::None), ref.getShape(), "SafetensorsParser: '" + key + "'");
                 nb::gil_scoped_release rel;
                 return vai::Tensor(ref, dtype.value_or(vai::Dtype::None));
             },
             nb::arg("key"),
             nb::arg("dtype") = nb::none(),
-            "Load `key` as a Tensor, converted to `dtype` when one is given."
-        )
+            "Load `key` as a Tensor, converted to `dtype` when one is given. Q8 / Q4 "
+            "quantize a [N, K] tensor, K a multiple of 32, as it is read.")
 
         .def(
             "ref",
@@ -127,17 +126,12 @@ void bindSafetensors(nb::module_& m)
             nb::arg("key"),
             nb::keep_alive<0, 1>(),   // the ref keeps this parser alive
             "The metadata of `key` (.shape, .dtype) without loading its data. "
-            "KeyError for an unknown key."
-        )
+            "KeyError for an unknown key.")
 
-        .def(
-            "__repr__",
-            [](const vai::SafetensorsParser& self) -> std::string {
-                auto names = self.getTensorNames();
-                return "SafetensorsParser(num_tensors=" +
-                       std::to_string(names.size()) + ")";
-            }
-        );
+        .def("__repr__", [](const vai::SafetensorsParser& self) -> std::string {
+            auto names = self.getTensorNames();
+            return "SafetensorsParser(num_tensors=" + std::to_string(names.size()) + ")";
+        });
 }
 
 }   // namespace pyvai

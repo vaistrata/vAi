@@ -5,6 +5,7 @@
 #include "error.h"
 #include "safetensors-parser.h"
 #include "buffer-pool.h"
+#include "quantize.h"
 #include <array>
 #include <memory>
 #include <tuple>
@@ -16,16 +17,39 @@ namespace vai {
 
 class NeuralNet;
 
-enum class Dtype { Fp32, Fp16, None };
+// The quantized dtypes are last so that the others keep the values the shaders use (DTYPE_*).
+enum class Dtype { Fp32, Fp16, None, Qint8, Qint4 };
+
+constexpr bool isQuantized(Dtype dt) noexcept
+{
+    return dt == Dtype::Qint8 || dt == Dtype::Qint4;
+}
 
 constexpr size_t bytesPerElement(Dtype dt) noexcept
 {
-    switch (dt) {
-        case Dtype::Fp16:  return 2;
-        case Dtype::Fp32:  return 4;
-        case Dtype::None:  return 0;
+    switch (dt)
+    {
+    case Dtype::Fp16:
+        return 2;
+    case Dtype::Fp32:
+        return 4;
+    case Dtype::None:
+    case Dtype::Qint8:   // the quantized dtypes have no element size: use tensorBytes()
+    case Dtype::Qint4:   // the quantized dtypes have no element size: use tensorBytes()
+        return 0;
     }
     return 4;
+}
+
+// The bits a quant of dtype `dt` takes: 0 for a float dtype.
+constexpr uint32_t quantBits(Dtype dt) noexcept
+{
+    return dt == Dtype::Qint8 ? 8 : dt == Dtype::Qint4 ? 4 : 0;
+}
+
+inline size_t tensorBytes(Dtype dt, size_t count) noexcept
+{
+    return isQuantized(dt) ? quantizedBytes(quantBits(dt), count) : count * bytesPerElement(dt);
 }
 
 // Tensor dtype a safetensors dtype string loads as. BF16 is a file format
@@ -145,6 +169,7 @@ public:
     void bindBuffer(vai::PooledBuffer buf, uint32_t baseOffset = 0)
     {
         VAI_ASSERT(data_ && baseOffset_ == 0);
+        VAI_ASSERT(baseOffset == 0 || !isQuantized(dtype()));
         data_->buffer_.release();
         data_->buffer_ = std::move(buf);
         baseOffset_ = baseOffset;
@@ -185,6 +210,7 @@ public:
         size_t total = 1;
         for (auto d : dims) total *= d;
         VAI_ASSERT(numElements() == total);
+        VAI_ASSERT(!isQuantized(dtype()) || (dims.size() == 2 && dims[1] % quantizeBlock == 0));
         Tensor out = *this;
         out.shape_ = dims;
         return out;
@@ -227,6 +253,7 @@ public:
      */
     Tensor view(const std::vector<uint32_t>& dims, uint32_t baseOffset) const
     {
+        VAI_ASSERT(!isQuantized(dtype()));
         VAI_ASSERT(data_);
 
         Tensor out = *this;
@@ -273,10 +300,7 @@ public:
         return sz;
     }
 
-    size_t numBytes() const
-    {
-        return numElements() * bytesPerElement(dtype());
-    }
+    size_t numBytes() const { return tensorBytes(dtype(), numElements()); }
 
     bool validShape() const
     {
@@ -336,6 +360,7 @@ template <typename... Ts>
 inline Tensor Tensor::permute(Ts... Perms) const
 {
     static_assert((std::conjunction_v<std::is_integral<Ts>...>), "All dims must be integral types");
+    VAI_ASSERT(!isQuantized(dtype()));
     VAI_ASSERT(data_ && !data_->hostData_.empty());
 
     const uint32_t rank = shape_.size();
@@ -419,8 +444,16 @@ inline auto Tensor::split(Ts... offsets) const
         shape[0] = bounds[i] - begin;
 
         parts[i] = Tensor(shape, data_->dtype_);
-        parts[i].data_->hostData_.assign(data_->hostData_.begin() + begin * stride,
-                                         data_->hostData_.begin() + bounds[i] * stride);
+        if (isQuantized(dtype()))
+        {
+            HostBuffer& piece = parts[i].data_->hostData_;
+            const size_t n = parts[i].numElements(), first = begin * (numElements() / shape_[0]);
+            piece.resize(parts[i].numBytes());
+            copyQuantized(quantBits(dtype()), data_->hostData_.data(), numElements(), first, piece.data(), n, 0, n);
+        }
+        else
+            parts[i].data_->hostData_.assign(
+                data_->hostData_.begin() + begin * stride, data_->hostData_.begin() + bounds[i] * stride);
         begin = bounds[i];
     }
     return std::apply([](auto&... part) { return std::make_tuple(std::move(part)...); }, parts);
@@ -452,9 +485,24 @@ inline Tensor Tensor::concat(const Ts&... others) const
     }
 
     HostBuffer dstData;
-    dstData.reserve(bytes);
-    for (const Tensor* p : parts)
-        dstData.insert(dstData.end(), p->data_->hostData_.begin(), p->data_->hostData_.end());
+    if (isQuantized(dtype()))
+    {
+        const size_t total = shape[0] * (numElements() / shape_[0]);
+        dstData.resize(bytes);
+        size_t first = 0;
+        for (const Tensor* p : parts)
+        {
+            const size_t n = p->numElements();
+            copyQuantized(quantBits(dtype()), p->data_->hostData_.data(), n, 0, dstData.data(), total, first, n);
+            first += n;
+        }
+    }
+    else
+    {
+        dstData.reserve(bytes);
+        for (const Tensor* p : parts)
+            dstData.insert(dstData.end(), p->data_->hostData_.begin(), p->data_->hostData_.end());
+    }
 
     Tensor out(shape, data_->dtype_);
     out.data_->hostData_ = std::move(dstData);
