@@ -1,4 +1,5 @@
 #include "quantize.h"
+#include "error.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -7,11 +8,10 @@
 
 namespace vai {
 
-// A quantized buffer holds every element's quant, row-major, then an fp16 scale
-// per block. Returns the bytes the quants take, which is where the scales start.
-static constexpr size_t quantBytes(Dtype dt, size_t count) noexcept
+// The bytes the quants of `count` elements take, which is where the scales start.
+static constexpr size_t quantBytes(uint32_t bits, size_t count) noexcept
 {
-    return dt == Dtype::Qint8 ? count : dt == Dtype::Qint4 ? count / 2 : 0;
+    return count * bits / 8;
 }
 
 
@@ -122,24 +122,48 @@ static float quantizeQint4(const float* x, int8_t* q)
 }
 
 
-bool quantizeBlocks(Dtype dt, const float* src, size_t count, void* buffer, size_t total, size_t first)
+size_t quantizedBytes(uint32_t bits, size_t count) noexcept
 {
-    VAI_ASSERT(isQuantized(dt));
+    return quantBytes(bits, count) + count / quantizeBlock * sizeof(uint16_t);
+}
+
+
+bool quantizeBlocks(uint32_t bits, const float* src, size_t count, void* buffer, size_t total, size_t first)
+{
+    VAI_ASSERT(bits == 8 || bits == 4);
     VAI_ASSERT(count % quantizeBlock == 0 && first % quantizeBlock == 0 && first + count <= total);
 
     auto quants = static_cast<int8_t*>(buffer);
-    auto scales = reinterpret_cast<uint16_t*>(quants + quantBytes(dt, total)) + first / quantizeBlock;
-    int8_t* q = quants + quantBytes(dt, first);
-    const size_t blockBytes = quantBytes(dt, quantizeBlock);
+    auto scales = reinterpret_cast<uint16_t*>(quants + quantBytes(bits, total)) + first / quantizeBlock;
+    int8_t* q = quants + quantBytes(bits, first);
+    const size_t blockBytes = quantBytes(bits, quantizeBlock);
     bool finite = true;
     for (size_t b = 0; b < count / quantizeBlock; ++b, src += quantizeBlock, q += blockBytes)
     {
         // The quants are rounded with the fp32 scale; the stored scale is fp16.
-        const float scale = dt == Dtype::Qint8 ? quantizeQint8(src, q) : quantizeQint4(src, q);
+        const float scale = bits == 8 ? quantizeQint8(src, q) : quantizeQint4(src, q);
         finite &= std::isfinite(scale);
         scales[b] = floatToHalfWithSubnormals(scale);
     }
     return finite;
+}
+
+
+void copyQuantized(
+    uint32_t bits, const void* src, size_t srcTotal, size_t srcFirst, void* dst, size_t dstTotal, size_t dstFirst,
+    size_t count)
+{
+    VAI_ASSERT(bits == 8 || bits == 4);
+    VAI_ASSERT(count % quantizeBlock == 0 && srcFirst % quantizeBlock == 0 && dstFirst % quantizeBlock == 0);
+    VAI_ASSERT(srcFirst + count <= srcTotal && dstFirst + count <= dstTotal);
+
+    auto from = static_cast<const int8_t*>(src);
+    auto to = static_cast<int8_t*>(dst);
+    std::copy_n(from + quantBytes(bits, srcFirst), quantBytes(bits, count), to + quantBytes(bits, dstFirst));
+
+    auto fromScales = reinterpret_cast<const uint16_t*>(from + quantBytes(bits, srcTotal));
+    auto toScales = reinterpret_cast<uint16_t*>(to + quantBytes(bits, dstTotal));
+    std::copy_n(fromScales + srcFirst / quantizeBlock, count / quantizeBlock, toScales + dstFirst / quantizeBlock);
 }
 
 

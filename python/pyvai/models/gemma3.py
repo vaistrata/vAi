@@ -19,7 +19,6 @@ from .._pyvai import (
     Gemma3Config,
     Device,
     Dtype,
-    QuantType,
     Resize,
     Tensor,
     gemma3_expand_image_placeholders,
@@ -72,7 +71,7 @@ class Gemma3(_CausalLM):
         device: Device | None = None,
         max_runtime_context: int | None = 4096,
         kv_cache_dtype: Dtype = Dtype.F16,
-        language_linear_quant_type: QuantType = QuantType.NONE,
+        language_linear_quant_type: Dtype | None = None,
     ):
         self.config = config if config is not None else Gemma3Config.preset("4B")
         super().__init__(

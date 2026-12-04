@@ -193,10 +193,11 @@ static void quantizeFloats(const float* src, void* dst, Dtype dstDtype, size_t c
 {
     VAI_ASSERT(count % quantizeBlock == 0);
 
+    const uint32_t bits = quantBits(dstDtype);
     std::atomic<bool> finite{ true };
     parallelChunks(count / quantizeBlock, [&](size_t begin, size_t end) {
         const size_t first = begin * quantizeBlock;
-        if (!quantizeBlocks(dstDtype, src + first, (end - begin) * quantizeBlock, dst, count, first))
+        if (!quantizeBlocks(bits, src + first, (end - begin) * quantizeBlock, dst, count, first))
             finite = false;
     });
 
@@ -262,8 +263,9 @@ static void convertStored(const char* src, const std::string& storedType, char* 
 static bool quantizeStored(
     const char* src, const std::string& storedType, char* dst, Dtype dstDtype, size_t total, size_t first, size_t count)
 {
+    const uint32_t bits = quantBits(dstDtype);
     if (storedType == "F32")
-        return quantizeBlocks(dstDtype, reinterpret_cast<const float*>(src), count, dst, total, first);
+        return quantizeBlocks(bits, reinterpret_cast<const float*>(src), count, dst, total, first);
 
     constexpr size_t piece = 8192;
     float wide[piece];
@@ -272,7 +274,7 @@ static bool quantizeStored(
     {
         const size_t m = std::min(piece, count - e);
         convertStored(src + e * sizeof(uint16_t), storedType, reinterpret_cast<char*>(wide), Dtype::Fp32, m);
-        finite &= quantizeBlocks(dstDtype, wide, m, dst, total, first + e);
+        finite &= quantizeBlocks(bits, wide, m, dst, total, first + e);
     }
     return finite;
 }
@@ -365,7 +367,6 @@ Tensor::Tensor(const SafetensorRef& ref, Dtype targetDtype)
 
 // Checkpoint tensors stacked along the leading axis, the inverse of split().
 // Each is read into its own part of one buffer, so the bytes are written once.
-// Stacks into a quantized dtype too, which Tensor::concat() refuses.
 Tensor concat(std::initializer_list<SafetensorRef> refs, Dtype targetDtype)
 {
     return concat(std::vector<SafetensorRef>(refs), targetDtype);
@@ -448,7 +449,6 @@ Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targe
 Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype)
 {
     VAI_ASSERT(targetDtype != Dtype::None);
-    VAI_ASSERT(!isQuantized(targetDtype));
 
     Tensor ta(a, Dtype::Fp32);
     Tensor tb(b, Dtype::Fp32);
@@ -517,8 +517,9 @@ Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype)
     if (out == pa && targetDtype == Dtype::Fp32)
         return ta.reshape(shape);
 
+    VAI_ASSERT(!isQuantized(targetDtype) || (shape.size() == 2 && shape[1] % quantizeBlock == 0));
     Tensor result(shape, targetDtype);
-    result.data_->hostData_.resize(count * bytesPerElement(targetDtype));
+    result.data_->hostData_.resize(result.numBytes());
     convertDtype(out, Dtype::Fp32, result.data_->hostData_.data(), targetDtype, count);
     return result;
 }

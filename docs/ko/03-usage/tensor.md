@@ -107,7 +107,7 @@ vai::Tensor quantized(ckpt["model.layers.0.mlp.down_proj.weight"], vai::Dtype::Q
 - **값 넣기**: `setFloats()`는 메모리에 있는 FP32 값을 양자화합니다.
 - **유한하지 않은 값**: NaN과 무한대는 양자화할 수 없습니다. 이런 값을 읽거나 넣으면 `std::runtime_error`를 던집니다.
 
-**양자화 텐서는 원소를 옮기거나 다르게 읽는 연산을 받지 않습니다.** `reshape()`, `view()`, `permute()`, `split()`, 멤버 `concat()`, `setData<T>()`는 양자화 텐서를 받지 않으며, 양자화 텐서를 다시 실수 dtype(`Fp32`, `Fp16`)으로 바꾸지 않습니다.
+**양자화 텐서는 블록을 그대로 두는 연산을 받습니다.** `split()`과 멤버 `concat()`은 실수 텐서처럼 첫 번째 축을 기준으로 동작하고, `reshape()`는 `K`가 32의 배수인 `[N, K]` 형상을 받습니다. 이 연산들은 quant와 scale을 그대로 옮기거나 공유하며, 다시 양자화하지 않습니다. `view()`, `permute()`, `setData<T>()`는 양자화 텐서를 받지 않으며, 양자화 텐서를 다시 실수 dtype(`Fp32`, `Fp16`)으로 바꾸지 않습니다.
 
 양자화 dtype은 가중치를 위한 것입니다. [`Linear`](../06-nodes.md#linear)와 [`TokenEmbedding`](../06-nodes.md#tokenembedding)은 `weight` 슬롯의 양자화 텐서를 읽습니다. 모델의 `wDefaultDtype`과 `oDefaultDtype`은 실수 dtype이어야 합니다.
 
@@ -159,7 +159,7 @@ tokenIds.setData(ids.data());
 | `split()` | 첫 번째 축을 기준으로 나눔 | 조각마다 새로 복사. CPU 데이터 필요 |
 | `concat()` | 첫 번째 축을 기준으로 결합 | 새로 복사. CPU 데이터 필요 |
 
-이 연산들은 실수 dtype의 텐서에 씁니다. [양자화 텐서](#23-양자화-dtype)는 이 연산들을 받지 않습니다.
+[양자화 텐서](#23-양자화-dtype)는 `reshape()`, `split()`, `concat()`을 받습니다. `view()`와 `permute()`는 실수 dtype의 텐서에만 씁니다.
 
 `view()`는 원본과 원소 수가 달라도 됩니다.
 

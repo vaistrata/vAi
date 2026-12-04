@@ -5,6 +5,7 @@
 #include "error.h"
 #include "safetensors-parser.h"
 #include "buffer-pool.h"
+#include "quantize.h"
 #include <array>
 #include <memory>
 #include <tuple>
@@ -40,18 +41,15 @@ constexpr size_t bytesPerElement(Dtype dt) noexcept
     return 4;
 }
 
-// A quantized count is a multiple of 32: 8 or 4 bits a quant, and every 32 elements carry a 2-byte scale.
-constexpr size_t tensorBytes(Dtype dt, size_t count) noexcept
+// The bits a quant of dtype `dt` takes: 0 for a float dtype.
+constexpr uint32_t quantBits(Dtype dt) noexcept
 {
-    switch (dt)
-    {
-    case Dtype::Qint8:
-        return count + count / 32 * 2;
-    case Dtype::Qint4:
-        return count / 2 + count / 32 * 2;
-    default:
-        return count * bytesPerElement(dt);
-    }
+    return dt == Dtype::Qint8 ? 8 : dt == Dtype::Qint4 ? 4 : 0;
+}
+
+inline size_t tensorBytes(Dtype dt, size_t count) noexcept
+{
+    return isQuantized(dt) ? quantizedBytes(quantBits(dt), count) : count * bytesPerElement(dt);
 }
 
 // Tensor dtype a safetensors dtype string loads as. BF16 is a file format
@@ -212,11 +210,11 @@ public:
      */
     Tensor reshape(const std::vector<uint32_t>& dims) const
     {
-        VAI_ASSERT(!isQuantized(dtype()));
         VAI_ASSERT(data_);
         size_t total = 1;
         for (auto d : dims) total *= d;
         VAI_ASSERT(numElements() == total);
+        VAI_ASSERT(!isQuantized(dtype()) || (dims.size() == 2 && dims[1] % quantizeBlock == 0));
         Tensor out = *this;
         out.shape_ = dims;
         return out;
@@ -443,7 +441,6 @@ template <typename... Ts>
 inline auto Tensor::split(Ts... offsets) const
 {
     static_assert((std::conjunction_v<std::is_integral<Ts>...>), "All offsets must be integral types");
-    VAI_ASSERT(!isQuantized(dtype()));
     VAI_ASSERT(data_ && !data_->hostData_.empty());
     VAI_ASSERT(!shape_.empty());
 
@@ -463,8 +460,16 @@ inline auto Tensor::split(Ts... offsets) const
         shape[0] = bounds[i] - begin;
 
         parts[i] = Tensor(shape, data_->dtype_);
-        parts[i].data_->hostData_.assign(data_->hostData_.begin() + begin * stride,
-                                         data_->hostData_.begin() + bounds[i] * stride);
+        if (isQuantized(dtype()))
+        {
+            HostBuffer& piece = parts[i].data_->hostData_;
+            const size_t n = parts[i].numElements(), first = begin * (numElements() / shape_[0]);
+            piece.resize(parts[i].numBytes());
+            copyQuantized(quantBits(dtype()), data_->hostData_.data(), numElements(), first, piece.data(), n, 0, n);
+        }
+        else
+            parts[i].data_->hostData_.assign(
+                data_->hostData_.begin() + begin * stride, data_->hostData_.begin() + bounds[i] * stride);
         begin = bounds[i];
     }
     return std::apply([](auto&... part) { return std::make_tuple(std::move(part)...); }, parts);
@@ -475,7 +480,6 @@ template <typename... Ts>
 inline Tensor Tensor::concat(const Ts&... others) const
 {
     static_assert((std::conjunction_v<std::is_same<Ts, Tensor>...>), "All arguments must be Tensors");
-    VAI_ASSERT(!isQuantized(dtype()));
     VAI_ASSERT(data_ && !data_->hostData_.empty());
     VAI_ASSERT(!shape_.empty());
 
@@ -497,9 +501,24 @@ inline Tensor Tensor::concat(const Ts&... others) const
     }
 
     HostBuffer dstData;
-    dstData.reserve(bytes);
-    for (const Tensor* p : parts)
-        dstData.insert(dstData.end(), p->data_->hostData_.begin(), p->data_->hostData_.end());
+    if (isQuantized(dtype()))
+    {
+        const size_t total = shape[0] * (numElements() / shape_[0]);
+        dstData.resize(bytes);
+        size_t first = 0;
+        for (const Tensor* p : parts)
+        {
+            const size_t n = p->numElements();
+            copyQuantized(quantBits(dtype()), p->data_->hostData_.data(), n, 0, dstData.data(), total, first, n);
+            first += n;
+        }
+    }
+    else
+    {
+        dstData.reserve(bytes);
+        for (const Tensor* p : parts)
+            dstData.insert(dstData.end(), p->data_->hostData_.begin(), p->data_->hostData_.end());
+    }
 
     Tensor out(shape, data_->dtype_);
     out.data_->hostData_ = std::move(dstData);

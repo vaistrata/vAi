@@ -3,9 +3,10 @@
 
 // Pre-checks shared across areas (node-only ones live in nodes/nodes.h).
 #include "python/bindings/common.h"
-#include "vai/engine/quantize.h"
+#include "vai/engine/tensor.h"
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,15 @@ inline void requireFloatDtype(vai::Dtype dtype, const std::string& what)
     if (vai::isQuantized(dtype))
         throw nb::value_error(
             (what + " must be Dtype.F32 or Dtype.F16; a quantized dtype is a weight tensor's").c_str());
+}
+
+// A model's quantization option: the quantized dtype its weights load as, or
+// None to leave them float. The loader reads a float dtype as None, so one is
+// refused here.
+inline void requireQuantizedDtype(std::optional<vai::Dtype> dtype, const std::string& what)
+{
+    if (dtype && !vai::isQuantized(*dtype))
+        throw nb::value_error((what + " must be Dtype.Q8, Dtype.Q4 or None").c_str());
 }
 
 // A quantized tensor is [N, K] with K whole scale blocks: the core asserts on

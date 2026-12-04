@@ -1,7 +1,6 @@
 #include "python/bindings/module.h"
 #include "python/bindings/checks.h"
 #include "python/bindings/convert.h"
-#include "vai/engine/quantize.h"
 #include "vai/engine/tensor.h"
 #include <cstdint>
 #include <optional>
@@ -88,7 +87,7 @@ nb::dlpack::dtype npDtypeOf(vai::Dtype dt)
 // numpy -> host bytes
 
 // A quantized tensor is quants and scales in one buffer: the core asserts on
-// the operations that move or view its elements.
+// the operations that reorder its elements or read them as values.
 void refuseQuantized(const vai::Tensor& t, const char* where, const char* why)
 {
     if (vai::isQuantized(t.dtype()))
@@ -275,12 +274,6 @@ void bindTensor(nb::module_& m)
         .value("Q8", vai::Dtype::Qint8, "A quantized weight: int8 quants.")
         .value("Q4", vai::Dtype::Qint4, "A quantized weight: 4-bit quants.");
 
-    nb::enum_<vai::QuantType>(
-        m, "QuantType", "The format a model quantizes its weights to as it loads them (language_linear_quant_type).")
-        .value("NONE", vai::QuantType::None)
-        .value("Q8", vai::QuantType::Qint8)
-        .value("Q4", vai::QuantType::Qint4);
-
     // dynamic_attr: a forward output holds its net in `_pyvai_net` (forward.h).
     nb::class_<vai::Tensor>(
         m,
@@ -400,7 +393,7 @@ void bindTensor(nb::module_& m)
                 // The core asserts on an empty tensor: it has no storage to share.
                 if (t.dtype() == vai::Dtype::None)
                     throw nb::value_error("Tensor.reshape: empty tensor (no data to view)");
-                refuseQuantized(t, "Tensor.reshape", "keeps its [N, K] shape");
+                requireQuantizedShape(t.dtype(), shape, "Tensor.reshape");
                 size_t total = 1;
                 for (uint32_t d : shape)
                     total *= d;

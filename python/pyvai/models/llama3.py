@@ -7,7 +7,7 @@ Llama 3 instruct template.
 
 from __future__ import annotations
 
-from .._pyvai import Llama3Model, Llama3Config, Device, Dtype, QuantType
+from .._pyvai import Llama3Model, Llama3Config, Device, Dtype
 from ._causal_lm import _CausalLM
 from .chat import ChatSession, ChatTemplate
 
@@ -44,7 +44,7 @@ class Llama3(_CausalLM):
         max_runtime_context: int | None = 4096,
         prefill_chunk: int = 0,
         kv_cache_dtype: Dtype = Dtype.F16,
-        language_linear_quant_type: QuantType = QuantType.NONE,
+        language_linear_quant_type: Dtype | None = None,
     ):
         self.config = config if config is not None else Llama3Config.preset("3.2-1B")
         super().__init__(

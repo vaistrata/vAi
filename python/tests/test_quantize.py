@@ -37,7 +37,7 @@ def _write_safetensors(path, tensors):
 )
 def test_quantized_tensor(rng, dtype, block_bytes):
     """A Q8 / Q4 tensor is [N, K] quants with a 2-byte scale per 32 elements; it takes
-    floats in and refuses what reads or moves its elements."""
+    floats in, reshapes on whole blocks and refuses what reads or reorders its elements."""
     values = rng.standard_normal((4, 64)).astype(np.float32)
     t = pyvai.Tensor.from_numpy(values, dtype=dtype)
     assert t.dtype is dtype and t.shape == (4, 64)
@@ -47,10 +47,15 @@ def test_quantized_tensor(rng, dtype, block_bytes):
     for refused in (t.to_numpy, lambda: np.asarray(t), t.to_u32):
         with pytest.raises(ValueError):
             refused()
-    with pytest.raises(ValueError, match="reshape"):
-        t.reshape([8, 32])
     with pytest.raises(ValueError, match="permute"):
         t.permute(1, 0)
+
+    # A reshape keeps [N, K] with K whole blocks.
+    view = t.reshape([8, 32])
+    assert view.dtype is dtype and view.shape == (8, 32) and view.num_bytes == t.num_bytes
+    for shape in ([16, 16], [2, 2, 64], [256]):
+        with pytest.raises(ValueError, match="multiple of 32"):
+            t.reshape(shape)
 
     # [N, K] with K whole blocks, and finite values.
     for shape in ((64,), (4, 60), (2, 2, 32)):
@@ -104,7 +109,7 @@ def test_weights_quantized_load(tmp_path, rng):
 @pytest.mark.parametrize("dtype", [pyvai.Dtype.Q8, pyvai.Dtype.Q4], ids=["q8", "q4"])
 def test_quantized_table_lookup(rng, dtype):
     """TokenEmbeddingNode gathers the rows of a quantized table: each quant times its
-    block's scale."""
+    block's scale. A table reshaped from [2V, D / 2] holds the same blocks."""
     vocab, dim = 50, 64
     table = quantized((vocab, dim), dtype)(rng).astype(np.float32)
 
@@ -114,8 +119,10 @@ def test_quantized_table_lookup(rng, dtype):
             self.embed = nodes.TokenEmbeddingNode(vocab_size=vocab, embed_dim=dim)
             self.input("ids") - self.embed - self.output("out0")
 
-    net = Net()
-    net.embed["weight"] = pyvai.Tensor.from_numpy(table, dtype=dtype)
+    halves = pyvai.Tensor.from_numpy(table.reshape(2 * vocab, dim // 2), dtype=dtype)
     ids = rng.integers(0, vocab, (2, 7)).astype(np.uint32)
-    got = net(ids=pyvai.Tensor.from_u32(ids)).to_numpy()
-    np.testing.assert_allclose(got, table[ids], rtol=1e-6, atol=0)
+    for weight in (pyvai.Tensor.from_numpy(table, dtype=dtype), halves.reshape([vocab, dim])):
+        net = Net()
+        net.embed["weight"] = weight
+        got = net(ids=pyvai.Tensor.from_u32(ids)).to_numpy()
+        np.testing.assert_allclose(got, table[ids], rtol=1e-6, atol=0)
