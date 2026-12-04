@@ -14,6 +14,10 @@
  partials reduce as in linear-slab, and thread 0 stores with the bias, the
  activation, s and the residual, read as there (bias B typeB, residual R typeO,
  either [M, N] or rows that repeat over M).
+ - glu = G > 0 (Linear's GLU; wgN even, no bias / residual / scale), as in
+   linear-slab: W's rows come gate and up in blocks of G (rowOf()), and O is
+   [M, N / 2]:
+     O[j, n / 2] = activation(A[j, n]) * A[j, n + 1]    n even
  - K % 32 == 0 (host).
  - Dispatch as linear-slab.
 =============================================================================*/
@@ -40,6 +44,7 @@ layout(constant_id = 6) const uint hasResidual = 0;    // 1: residual[M, N]
 layout(constant_id = 7) const uint residualElems = 0;  // 0: the residual covers O; else it repeats
 layout(constant_id = 8) const uint residualOrder = 0;  // 0: after the activation, 1: before it
 layout(constant_id = 9) const uint typeB = 0;          // bias dtype
+layout(constant_id = 10) const uint glu = 0;           // G > 0: O = activation(gate) * up (see above)
 
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) and residual dtype
 layout(constant_id = SPEC_ID_QUANTIZE) const uint quantize = DTYPE_Q8;  // W's quantized dtype
@@ -81,6 +86,16 @@ int dotChunk(uint e, int x0, int x1)
     return dotPacked4x8EXT(bW[e >> 2], x0) + dotPacked4x8EXT(bW[(e >> 2) + 1], x1);
 }
 
+// The W row of N position i. Under the GLU with blocks of G > 1, positions 2c and
+// 2c + 1 are the gate and the up of output c: rows 2G (c / G) + c % G and that + G.
+uint rowOf(uint i)
+{
+    if (glu <= 1u)
+        return i;
+    const uint c = i / 2u;
+    return 2u * glu * (c / glu) + c % glu + (i % 2u) * glu;
+}
+
 // One iteration: this thread's chunk at k0, dotted for every
 // (batch entry, N position) pair and scaled by both block scales.
 void dotKChunk(inout float sums[M][wgN], uint n0, uint nCount, uint tid, uint it)
@@ -96,6 +111,8 @@ void dotKChunk(inout float sums[M][wgN], uint n0, uint nCount, uint tid, uint it
         uint wRow = n0 * K;
         [[unroll]] for (uint n = 0; n < nCount; n++)
         {
+            if (glu > 1u)   // a gate and its up are a block apart
+                wRow = rowOf(n0 + n) * K;
             const int   q  = dotChunk(wRow + k0, x0, x1);
             const float dw = float(bWScale[SCALE_INDEX(quantize, N, K, wRow + k0)]);
             sums[j][n] += float(q) * dw * dx;
@@ -162,6 +179,13 @@ void computeOutputs(const uint n0, const uint nCount)
     }
 
     if (tid != 0) return;
+    if (glu != 0u)
+    {
+        [[unroll]] for (uint j = 0; j < M; j++)
+            [[unroll]] for (uint n = 0; n < nCount; n += 2u)   // wgN is even here
+                writeO(j * (N / 2u) + (n0 + n) / 2u, applyActivation(sums[j][n]) * sums[j][n + 1u]);
+        return;
+    }
     [[unroll]] for (uint j = 0; j < M; j++)
     {
         [[unroll]] for (uint n = 0; n < nCount; n++)
