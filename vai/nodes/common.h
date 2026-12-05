@@ -64,6 +64,8 @@ struct RopeConfig
     float highFreqFactor = 4.0f;   // Llama3
     std::array<uint32_t, 3> mropeSection = {};   // MRoPE: pairs on (t, h, w), interleaved
     uint32_t tileSize = 1;                       // Grid2D: tokens come in tileSize x tileSize tiles; 1 = raster
+    uint32_t prefixTokens = 0;                   // Grid2D: tokens ahead of the grid at (0, 0); it then starts at (1, 1)
+    bool sharedGridPos = false;                  // Grid2D: the grid tokens all at (1, 1)
 };
 
 

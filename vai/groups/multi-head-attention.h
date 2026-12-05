@@ -183,6 +183,14 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
         if (cacheMgr)
             cacheMgr->setGridWidth(width);
     }
+
+    // RoPE over grids this many rows high, one after another (Grid2D).
+    void setGridHeight(uint32_t height)
+    {
+        attn.setGridHeight(height);
+        if (cacheMgr)
+            cacheMgr->setGridHeight(height);
+    }
 };
 
 
@@ -301,6 +309,14 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
         attn.setGridWidth(width);
         if (cacheMgr)
             cacheMgr->setGridWidth(width);
+    }
+
+    // See MultiHeadAttention<Separate>::setGridHeight.
+    void setGridHeight(uint32_t height)
+    {
+        attn.setGridHeight(height);
+        if (cacheMgr)
+            cacheMgr->setGridHeight(height);
     }
 };
 

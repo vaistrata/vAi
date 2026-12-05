@@ -42,7 +42,9 @@ void bindRopeConfig(nb::module_& m)
                    float high_freq_factor,
                    std::array<uint32_t, 3>
                        mrope_section,
-                   uint32_t tile_size) {
+                   uint32_t tile_size,
+                   uint32_t prefix_tokens,
+                   bool shared_grid_pos) {
                     new (self) vai::RopeConfig{
                         .posType = pos_type,
                         .base = base,
@@ -52,6 +54,8 @@ void bindRopeConfig(nb::module_& m)
                         .highFreqFactor = high_freq_factor,
                         .mropeSection = mrope_section,
                         .tileSize = tile_size,
+                        .prefixTokens = prefix_tokens,
+                        .sharedGridPos = shared_grid_pos,
                     };
                 },
                 nb::arg("pos_type") = plainRope.posType,
@@ -62,13 +66,17 @@ void bindRopeConfig(nb::module_& m)
                 nb::arg("high_freq_factor") = plainRope.highFreqFactor,
                 nb::arg("mrope_section") = plainRope.mropeSection,
                 nb::arg("tile_size") = plainRope.tileSize,
+                nb::arg("prefix_tokens") = plainRope.prefixTokens,
+                nb::arg("shared_grid_pos") = plainRope.sharedGridPos,
                 "RoPE parameters of a model, HF's rope_parameters. factor 1 leaves the "
                 "frequencies alone, any other divides them; a nonzero original_max_pos makes "
                 "it Llama 3's band, read with the two frequency bounds. mrope_section gives "
                 "MROPE's pairs on (t, h, w). tile_size is GRID2D's token order: tokens in "
-                "tile_size x tile_size tiles, 1 for raster. Consumers require base > 0, "
-                "factor > 0, and low_freq_factor != high_freq_factor when original_max_pos "
-                "is set.")
+                "tile_size x tile_size tiles, 1 for raster. prefix_tokens tokens ahead of "
+                "GRID2D's grid sit at (0, 0), and the grid then starts at (1, 1); "
+                "shared_grid_pos puts every grid token at (1, 1). Consumers require base > 0, "
+                "factor > 0, low_freq_factor != high_freq_factor when original_max_pos is "
+                "set, and prefix_tokens >= 1 with shared_grid_pos.")
             .def_rw("pos_type", &vai::RopeConfig::posType)
             .def_rw("base", &vai::RopeConfig::base)
             .def_rw("factor", &vai::RopeConfig::factor)
@@ -77,20 +85,23 @@ void bindRopeConfig(nb::module_& m)
             .def_rw("high_freq_factor", &vai::RopeConfig::highFreqFactor)
             .def_rw("mrope_section", &vai::RopeConfig::mropeSection)
             .def_rw("tile_size", &vai::RopeConfig::tileSize)
+            .def_rw("prefix_tokens", &vai::RopeConfig::prefixTokens)
+            .def_rw("shared_grid_pos", &vai::RopeConfig::sharedGridPos)
             .def(
                 "__eq__",
                 [](const vai::RopeConfig& self, const vai::RopeConfig& other) {
                     return self.posType == other.posType && self.base == other.base && self.factor == other.factor &&
                            self.originalMaxPos == other.originalMaxPos && self.lowFreqFactor == other.lowFreqFactor &&
                            self.highFreqFactor == other.highFreqFactor && self.mropeSection == other.mropeSection &&
-                           self.tileSize == other.tileSize;
+                           self.tileSize == other.tileSize && self.prefixTokens == other.prefixTokens &&
+                           self.sharedGridPos == other.sharedGridPos;
                 },
                 nb::arg("other"),
                 nb::is_operator())
             .def("__repr__", [](const vai::RopeConfig& c) {
                 return nb::str("RopeConfig(pos_type={}, base={}, factor={}, original_max_pos={}, "
                                "low_freq_factor={}, high_freq_factor={}, mrope_section=[{}, {}, {}], "
-                               "tile_size={})")
+                               "tile_size={}, prefix_tokens={}, shared_grid_pos={})")
                     .format(
                         c.posType,
                         c.base,
@@ -101,7 +112,9 @@ void bindRopeConfig(nb::module_& m)
                         c.mropeSection[0],
                         c.mropeSection[1],
                         c.mropeSection[2],
-                        c.tileSize);
+                        c.tileSize,
+                        c.prefixTokens,
+                        c.sharedGridPos);
             });
     // A mutable value type with __eq__ is unhashable, as Python's rule has it.
     cls.attr("__hash__") = nb::none();
@@ -147,7 +160,13 @@ static void bindRope(nb::module_& m)
             },
             nb::arg("width"),
             "Set GRID2D's tokens per grid row. Required before its first forward; a new "
-            "width re-records.");
+            "width re-records.")
+        .def(
+            "set_grid_height",
+            [](vai::node::Rope& self, uint32_t height) { self.setGridHeight(height); },
+            nb::arg("height"),
+            "Set GRID2D's rows per grid: the tokens are then grids one after another. 0, the "
+            "default: one grid. A new height re-records.");
 }
 PYVAI_NODE_BINDING(bindRope);
 

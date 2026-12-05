@@ -71,7 +71,8 @@ namespace vai::node {
                 uint setStartPos() binds, read at dispatch time
     Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
                 a push constant, so a new width re-records, as a new image size
-                does anyway
+                does anyway. cfg.prefixTokens tokens come ahead of the grid, and
+                with setGridHeight() the grids come one after another
     MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
                 rope.comp picks the pair's axis from the sections
 =============================================================================*/
@@ -83,6 +84,7 @@ class Rope : public vai::Node
     eva::Buffer startPos_;
     eva::Buffer positions;
     uint32_t gridWidth_ = 0;
+    uint32_t gridHeight_ = 0;
 
 public:
     struct PipeParams {
@@ -103,6 +105,7 @@ public:
     void setStartPos(eva::Buffer buffer) { startPos_ = buffer; }
     void setPositions(eva::Buffer buffer) { positions = buffer; }
     void setGridWidth(uint32_t width);
+    void setGridHeight(uint32_t height);
 
 private:
     PipeParams pipeParams;
@@ -128,6 +131,14 @@ inline void Rope::setGridWidth(uint32_t width)
     ownedNet_->invalidateCommandBuffer();
 }
 
+inline void Rope::setGridHeight(uint32_t height)
+{
+    if (height == gridHeight_)
+        return;
+    gridHeight_ = height;
+    ownedNet_->invalidateCommandBuffer();
+}
+
 inline void Rope::prepare()
 {
     const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
@@ -147,7 +158,9 @@ inline void Rope::prepare()
             eva::constant_id<SPEC_ID_ROPE_POS_TYPE>((uint32_t) config_.cfg.posType),
             eva::constant_id<SPEC_ID_ROPE_SECTION_H>(section[1]),
             eva::constant_id<SPEC_ID_ROPE_SECTION_W>(section[2]),
-            eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(config_.cfg.tileSize)
+            eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(config_.cfg.tileSize),
+            eva::constant_id<SPEC_ID_ROPE_PREFIX_TOKENS>(config_.cfg.prefixTokens),
+            eva::constant_id<SPEC_ID_ROPE_SHARED_GRID_POS>(uint32_t(config_.cfg.sharedGridPos))
         });
         // clang-format on
         if (!descSet)
@@ -164,7 +177,10 @@ inline void Rope::prepare()
     {
         const uint32_t T = config_.cfg.tileSize;
         VAI_ASSERT(gridWidth_ > 0 && "Rope: setGridWidth() was never called");
-        VAI_ASSERT(Tq % gridWidth_ == 0 && gridWidth_ % T == 0 && (Tq / gridWidth_) % T == 0);
+        VAI_ASSERT(gridWidth_ % T == 0 && gridHeight_ % T == 0);
+        VAI_ASSERT(
+            gridHeight_ ? Tq % (config_.cfg.prefixTokens + gridWidth_ * gridHeight_) == 0
+                        : Tq >= config_.cfg.prefixTokens && (Tq - config_.cfg.prefixTokens) % (gridWidth_ * T) == 0);
     }
 
     (*this)["out0"] = Tensor(inTen.shape(), oDtype);
@@ -191,9 +207,9 @@ inline void Rope::run(eva::CommandBuffer cmdBuff)
     uint32_t H = outerSize(shape, 2);
 
     struct {
-        uint32_t H, Tq, Dh, gridW;
+        uint32_t H, Tq, Dh, gridW, gridH;
         int32_t posOffset;
-    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth_, 0 };
+    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth_, gridHeight_, 0 };
 
     cmdBuff
         .bindPipeline(pipe)

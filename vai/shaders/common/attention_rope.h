@@ -5,7 +5,7 @@
 // Tq + t. Grid2D and MRoPE read t's grid row / column and positions[t * 3 +
 // axis] as CacheManager reads them for the keys (common/rope_mixin.h).
 //
-// Include after keyCount() and the push constants, which carry Tq and gridW, with Dh in
+// Include after keyCount() and the push constants, which carry Tq, gridW and gridH, with Dh in
 // scope, GL_EXT_control_flow_attributes enabled and ROPE_BINDING_START
 // defined. ropePosType ROPE_NONE leaves Q as it is and
 // both bindings null.
@@ -27,7 +27,7 @@ vec4 ropeQ4(vec4 own, vec4 other, uint t, uint d)
     [[unroll]] for (uint i = 0u; i < 4u; ++i)
     {
         const uint e = 4u * d0 + i;
-        const vec2 r = ropeTurn(first ? vec2(own[i], other[i]) : vec2(other[i], own[i]), t, e, Dh / 2u, gridW);
+        const vec2 r = ropeTurn(first ? vec2(own[i], other[i]) : vec2(other[i], own[i]), t, e, Dh / 2u, gridW, gridH);
         y[i] = first ? r.x : r.y;
     }
     return y;

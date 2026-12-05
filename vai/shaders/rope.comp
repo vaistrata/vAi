@@ -48,6 +48,7 @@ layout(push_constant) uniform PushConstants {
     uint Tq;        // query tokens this forward
     uint Dh;        // head dimension (even)
     uint gridW;     // ROPE_GRID2D: tokens per grid row
+    uint gridH;     // ROPE_GRID2D: rows per grid; 0: one grid
     int posOffset;  // ROPE_SEQUENTIAL: added to posBase
 };
 
@@ -70,7 +71,7 @@ void main()
 
     uint idx1 = (h * Tq + tq) * Dh + d;
     uint idx2 = idx1 + halfDh;
-    vec2 y = ropeTurn(vec2(readI(idx1), readI(idx2)), tq, d, halfDh, gridW);
+    vec2 y = ropeTurn(vec2(readI(idx1), readI(idx2)), tq, d, halfDh, gridW, gridH);
     writeO(idx1, y.x);
     writeO(idx2, y.y);
 }

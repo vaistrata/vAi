@@ -151,6 +151,7 @@ class Attention : public vai::Node
 
     eva::Buffer positions_;            // Q's RoPE, MRoPE: (t, h, w) per query
     uint32_t gridWidth_ = 0;           // Q's RoPE, Grid2D: tokens per grid row
+    uint32_t gridHeight_ = 0;          // Q's RoPE, Grid2D: rows per grid; 0: one grid
     eva::ComputePipeline pipeRopeQ_;   // the naive and Xe3 paths' Q rotation (rope)
     eva::DescriptorSet descSetRopeQ_;
 
@@ -243,6 +244,7 @@ public:
     void setPositions(eva::Buffer buffer) { positions_ = buffer; }
     // A push constant, as Rope's: a new width re-records, as the new image size behind it does anyway.
     void setGridWidth(uint32_t width);
+    void setGridHeight(uint32_t height);
 
     // The ggml kernels' packed-decode push constant: the heads a tile packs, 0
     // when unpacked (the Intel kernel packs on its own and ignores it).
@@ -986,6 +988,14 @@ inline void Attention::setGridWidth(uint32_t width)
     ownedNet_->invalidateCommandBuffer();
 }
 
+inline void Attention::setGridHeight(uint32_t height)
+{
+    if (height == gridHeight_)
+        return;
+    gridHeight_ = height;
+    ownedNet_->invalidateCommandBuffer();
+}
+
 inline void Attention::prepare()
 {
     const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
@@ -1034,12 +1044,17 @@ inline void Attention::prepare()
     const uint32_t ropePosType = rope ? uint32_t(rope->posType) : 3u;
     const auto ropeSection = rope ? rope->mropeSection : std::array<uint32_t, 3>{};
     const uint32_t ropeTileSize = rope ? rope->tileSize : 1u;
+    const uint32_t ropePrefixTokens = rope ? rope->prefixTokens : 0u;
+    const uint32_t ropeSharedGridPos = rope ? uint32_t(rope->sharedGridPos) : 0u;
     if (rope && rope->posType == RopePosType::MRoPE)
         VAI_ASSERT(positions_ && positions_.size() >= uint64_t(Tq) * 3 * sizeof(uint32_t));
     if (rope && rope->posType == RopePosType::Grid2D)
     {
         VAI_ASSERT(gridWidth_ > 0 && "Attention: setGridWidth() was never called");
-        VAI_ASSERT(Tq % gridWidth_ == 0 && gridWidth_ % ropeTileSize == 0 && (Tq / gridWidth_) % ropeTileSize == 0);
+        VAI_ASSERT(gridWidth_ % ropeTileSize == 0 && gridHeight_ % ropeTileSize == 0);
+        VAI_ASSERT(
+            gridHeight_ ? Tq % (ropePrefixTokens + gridWidth_ * gridHeight_) == 0
+                        : Tq >= ropePrefixTokens && (Tq - ropePrefixTokens) % (gridWidth_ * ropeTileSize) == 0);
     }
 
     // FA or naive first; on the FA side the GQA packing, then the vendor's tile.
@@ -1239,6 +1254,8 @@ inline void Attention::prepare()
                     eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
                     eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
                     eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(ropeTileSize),
+                    eva::constant_id<SPEC_ID_ROPE_PREFIX_TOKENS>(ropePrefixTokens),
+                    eva::constant_id<SPEC_ID_ROPE_SHARED_GRID_POS>(ropeSharedGridPos),
                     eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
                 }, { .requiredSubgroupSize = t.sgSize });
             else if (intelKernels && t.coopmat)   // Intel's coopmat kernel, as verified there
@@ -1258,6 +1275,8 @@ inline void Attention::prepare()
                     eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
                     eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
                     eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(ropeTileSize),
+                    eva::constant_id<SPEC_ID_ROPE_PREFIX_TOKENS>(ropePrefixTokens),
+                    eva::constant_id<SPEC_ID_ROPE_SHARED_GRID_POS>(ropeSharedGridPos),
                     eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
                 }, { .requiredSubgroupSize = t.sgSize });
             else
@@ -1289,6 +1308,8 @@ inline void Attention::prepare()
                     eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
                     eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
                     eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(ropeTileSize),
+                    eva::constant_id<SPEC_ID_ROPE_PREFIX_TOKENS>(ropePrefixTokens),
+                    eva::constant_id<SPEC_ID_ROPE_SHARED_GRID_POS>(ropeSharedGridPos),
                     eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
                 }, {
                     .requiredSubgroupSize = t.sgSize,   // 0 = not forced
@@ -1360,6 +1381,8 @@ inline void Attention::prepare()
             eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
             eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
             eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(ropeTileSize),
+            eva::constant_id<SPEC_ID_ROPE_PREFIX_TOKENS>(ropePrefixTokens),
+            eva::constant_id<SPEC_ID_ROPE_SHARED_GRID_POS>(ropeSharedGridPos),
             eva::constant_id<0>(uint32_t(bool(keyCount_)))       // hasPosBase: the key count
         });
         // clang-format on
@@ -1394,9 +1417,9 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
         // Query t sits at keys - Tq + t: the key count (posBase) or kvRows, less Tq.
         struct
         {
-            uint32_t H, Tq, Dh, gridW;
+            uint32_t H, Tq, Dh, gridW, gridH;
             int32_t posOffset;
-        } constants = { H, Tq_, Dh, gridWidth_, int32_t(keyCount_ ? 0u : kvRows_) - int32_t(Tq_) };
+        } constants = { H, Tq_, Dh, gridWidth_, gridHeight_, int32_t(keyCount_ ? 0u : kvRows_) - int32_t(Tq_) };
         descSetRopeQ_.write({ turnedQ, Q, keyCount_, freqs, positions });
         cmdBuff.bindPipeline(pipeRopeQ_)
             .bindDescSets({ descSetRopeQ_ })
@@ -1534,11 +1557,13 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
         struct {
             uint32_t Dh, Hq, groupSize, Tq, kvRows, gqaRatio, kCount;
             float scale;
-            uint32_t gridW;
+            uint32_t gridW, gridH;
         } faConsts = {
-            config_.headDim, config_.numQHeads,        groupSize_,  Tq_,
-            kvRows_,         gqaRatioOf(pipeParamsFA), splitKCount, 1.0f / std::sqrt(float(config_.headDim)),
-            gridWidth_
+            config_.headDim, config_.numQHeads,
+            groupSize_,      Tq_,
+            kvRows_,         gqaRatioOf(pipeParamsFA),
+            splitKCount,     1.0f / std::sqrt(float(config_.headDim)),
+            gridWidth_,      gridHeight_
         };
 
         // One workgroup per (tileTokens tokens x tileHeads heads); split-K multiplies x.
