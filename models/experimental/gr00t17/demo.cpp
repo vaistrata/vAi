@@ -57,7 +57,8 @@ void setProfileTags(gr00t::Net& net)
     vision.patchEmbed.project.setProfileTag(lin("Vision", vision.patchEmbed.K, Dv));
     vision.posEmbed.setProfileTag("Vision.PosEmbed");
 
-    vision.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
+    if (auto& norm = vision.encoder.finalNorm)
+        norm->setProfileTag("Vision.LayerNorm");
     vision.connector.projector.fc1.setProfileTag(lin("Vision", 4 * Dv, 4 * Dv));
     vision.connector.projector.fc2.setProfileTag(lin("Vision", 4 * Dv, D));
     for (auto& c : vision.deepConnectors)
@@ -97,12 +98,11 @@ void setProfileTags(gr00t::Net& net)
     for (auto& add : net.languageEncoder.deepAdds)
         add.setProfileTag("Language.IndexAdd");
     net.embedding.setProfileTag("Language.Embedding");
-    net.languageEncoder.finalNorm.setProfileTag("Language.RmsNorm");
 
     // The action head's pass over the backbone tokens, and what the prefill leaves the steps
     const uint32_t Dvl = modelCfg.context.embedDim;
     const uint32_t Dvlff = modelCfg.context.ffnHiddenDim;
-    net.vlSelfAttention.norm.setProfileTag("VL.LayerNorm");
+    net.vlln.setProfileTag("VL.LayerNorm");
     for (auto& b : net.vlSelfAttention.blocks)
     {
         b.norm1.setProfileTag("VL.LayerNorm");

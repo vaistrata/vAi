@@ -195,7 +195,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadLin(block.ffn.fc2, prefix + "mlp.fc2");
         }
 
-        loadLayerNorm(net.visionEncoder.finalNorm, root + "post_layernorm");
+        if (auto& norm = net.visionEncoder.finalNorm)
+            loadLayerNorm(*norm, root + "post_layernorm");
     }
 
     // Multimodal projector
@@ -230,7 +231,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         loadRMSNorm(block.norm2, prefix + "post_attention_layernorm.weight");
         loadGemmaBlock(block, prefix);
     }
-    loadRMSNorm(net.languageEncoder.finalNorm, vlm + "language_model.norm.weight");
+    if (auto& norm = net.languageEncoder.finalNorm)
+        loadRMSNorm(*norm, vlm + "language_model.norm.weight");
 
     for (uint32_t i = 0; i < net.modelCfg.action.nBlocks; ++i)
     {

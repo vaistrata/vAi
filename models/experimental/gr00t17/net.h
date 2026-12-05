@@ -12,12 +12,13 @@
 #include "groups/action-encoder.h"
 #include "groups/transformer.h"
 #include "groups/vision-encoder.h"
-#include "groups/vl-self-attention.h"
 #include "nodes/index-select.h"
 #include "vai/groups/feed-forward.h"
+#include "vai/groups/transformer.h"
 #include "vai/nodes/concat.h"
 #include "vai/nodes/cyclic-table-reader.h"
 #include "vai/nodes/index-copy.h"
+#include "vai/nodes/layer-norm.h"
 #include "vai/nodes/linear.h"
 #include "vai/nodes/slice.h"
 #include "vai/nodes/token-embedding.h"
@@ -30,6 +31,9 @@
 
 
 namespace model::experimental::gr00t17 {
+
+
+using VlSelfAttention = vai::group::Transformer<vai::TransformerType::Classic>;
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -49,10 +53,10 @@ struct ModelConfig
     uint32_t actionChunk = 40;                           // actions one chunk carries
     uint32_t hiddenDim = 1024;                           // the DiT's output, the state encoder's and decoder's hidden
 
-    vai::TransformerConfig vision = vm(24, 1024, 4096);         // the vision tower
-    vai::TransformerConfig language = lm(16, 2048, 16, 6144);   // the language decoder, 16 blocks of Cosmos-Reason2-2B
-    vai::TransformerConfig context = head(4, 2048, 8192);       // the VL self-attention over the backbone's tokens
-    vai::TransformerConfig action = head(32, 1536, 6144);       // the action DiT
+    vai::TransformerConfig vision = vm(24, 1024, 4096);     // the vision tower
+    vai::TransformerConfig language = lm(16, 2048, 6144);   // the language decoder, 16 blocks of Cosmos-Reason2-2B
+    vai::TransformerConfig context = head(4, 2048, 8192);   // the VL self-attention over the backbone's tokens
+    vai::TransformerConfig action = head(32, 1536, 6144);   // the action DiT
 
     // Rows of the DiT's condition: scale and shift of every block's first norm, then
     // scale and shift of its final norm.
@@ -89,16 +93,14 @@ private:
         };
     }
 
-    // Qwen3's decoder: 128-wide heads over 8 KV heads, QK-normed, SwiGLU, and the
-    // interleaved MRoPE.
-    static constexpr vai::TransformerConfig lm(
-        uint32_t nBlocks, uint32_t embedDim, uint32_t numQHeads, uint32_t ffnHiddenDim)
+    // Qwen3's decoder at the 2B width: 16 heads over 8 KV heads, QK-normed, SwiGLU,
+    // and the interleaved MRoPE.
+    static constexpr vai::TransformerConfig lm(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim)
     {
         return {
             .nBlocks = nBlocks,
             .embedDim = embedDim,
-            .headDim = 128,
-            .numQHeads = numQHeads,
+            .headDim = embedDim / 16,
             .numKVHeads = 8,
             .ffnHiddenDim = ffnHiddenDim,
             .ffnActType = vai::ActType::Silu,
@@ -114,6 +116,8 @@ private:
     }
 
     // The action head's stacks, the VL self-attention and the DiT: 32 heads, gelu(tanh) MLP.
+    // Neither closes with a plain norm: the VL self-attention ends on its last block, and
+    // the DiT's closing norm is its own, set by the timestep.
     static constexpr vai::TransformerConfig head(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim)
     {
         return {
@@ -122,6 +126,7 @@ private:
             .headDim = embedDim / 32,
             .ffnHiddenDim = ffnHiddenDim,
             .ffnActType = vai::ActType::GeluTanh,
+            .finalNorm = false,
         };
     }
 };
@@ -142,13 +147,17 @@ struct Net : public vai::NeuralNet
     uint32_t actionChunk;   // runtimeCfg's, or the model's when it is 0
 
     group::VisionEncoder visionEncoder;
-    vai::node::TokenEmbedding embedding;
     vai::node::IndexCopy imageCopy;
+
+    vai::node::TokenEmbedding embedding;
     group::Transformer languageEncoder;
-    group::VlSelfAttention vlSelfAttention;
+
+    vai::node::LayerNorm vlln;         // the action head's norm on the backbone's tokens
+    VlSelfAttention vlSelfAttention;   // no position encoding, no mask: a set of tokens
     node::IndexSelect imageTokens;
     node::IndexSelect textTokens;
     std::vector<group::KvProjection> crossKv;   // one per cross-attention block of the DiT
+
     vai::group::FeedForward stateEncoder;
 
     vai::node::CyclicTableReader stepTable;
@@ -190,9 +199,8 @@ struct Net : public vai::NeuralNet
           .base = modelCfg.language,
           .deepstackCount = uint32_t(modelCfg.deepstack.size()),
       })
+    , vlln({ .eps = modelCfg.context.normEps })
     , vlSelfAttention({ .base = modelCfg.context })
-    , imageTokens({})
-    , textTokens({})
     , stateEncoder({
           .inDim = modelCfg.stateDim,
           .hiddenDim = modelCfg.hiddenDim,
@@ -235,7 +243,7 @@ struct Net : public vai::NeuralNet
         // clang-format off
         input("inTokenIds") - embedding -   "in0"/imageCopy;
         input("inImages") - visionEncoder - "in1"/imageCopy;
-        imageCopy - languageEncoder - vlSelfAttention;
+        imageCopy - languageEncoder - vlln - vlSelfAttention;
 
         for (size_t j = 0; j < modelCfg.deepstack.size(); ++j)
         {
@@ -243,8 +251,10 @@ struct Net : public vai::NeuralNet
             visionEncoder/tap - tap/languageEncoder;
         }
 
-        vlSelfAttention - imageTokens;   input("inImageRows") - "indices"/imageTokens;
-        vlSelfAttention - textTokens;    input("inTextRows")  - "indices"/textTokens;
+        input("inImageRows") - "indices"/imageTokens;
+        vlSelfAttention -                imageTokens;
+        input("inTextRows")  - "indices"/textTokens;
+        vlSelfAttention -                textTokens;
 
         for (uint32_t j = 0; j < crossBlocks; ++j)
         {
@@ -252,6 +262,7 @@ struct Net : public vai::NeuralNet
             (group::ActionDiT::readsImages(j) ? imageTokens : textTokens) - crossKv[j];
             crossKv[j]/"K" - output("outCrossK" + n);
             crossKv[j]/"V" - output("outCrossV" + n);
+
             input("inCrossK" + n) - ("K" + n)/actionDiT;
             input("inCrossV" + n) - ("V" + n)/actionDiT;
         }

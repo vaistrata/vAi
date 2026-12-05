@@ -277,7 +277,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
         // The checkpoint keeps the ViT's closing norm in its merger (our connector): each
         // patch normalized before the regroup. A DeepStack connector normalizes the regrouped row.
-        loadLayerNorm(vision.encoder.finalNorm, root + "merger.norm");
+        if (auto& norm = vision.encoder.finalNorm)
+            loadLayerNorm(*norm, root + "merger.norm");
         loadLin(vision.connector.projector.fc1, root + "merger.linear_fc1");
         loadLin(vision.connector.projector.fc2, root + "merger.linear_fc2");
 
@@ -323,14 +324,12 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                 vai::concat({ ckpt[prefix + "mlp.gate_proj.weight"], ckpt[prefix + "mlp.up_proj.weight"] }, wDt);
             loadLinNoBias(block.ffn.out, prefix + "mlp.down_proj");
         }
-
-        loadRMSNorm(net.languageEncoder.finalNorm, root + "norm.weight");
     }
 
     // The action head's pass over the backbone tokens
     {
         const std::string root = "action_head.vl_self_attention.transformer_blocks.";
-        loadLayerNorm(net.vlSelfAttention.norm, "action_head.vlln");
+        loadLayerNorm(net.vlln, "action_head.vlln");
 
         for (uint32_t i = 0; i < modelCfg.context.nBlocks; ++i)
         {

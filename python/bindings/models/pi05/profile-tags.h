@@ -45,7 +45,8 @@ void setProfileTags(pi05::Net& net)
     }
     net.patchEmbed.perPatches.setProfileTag("Vision.Permute");
     net.patchEmbed.project.setProfileTag(lin("Vision", net.patchEmbed.K, Dv));
-    net.visionEncoder.finalNorm.setProfileTag("Vision.LayerNorm");
+    if (auto& norm = net.visionEncoder.finalNorm)
+        norm->setProfileTag("Vision.LayerNorm");
     net.projector.setProfileTag(lin("Vision", Dv, modelCfg.language.embedDim));
 
     // The two Gemma stacks — same tag scheme, and their widths tell them apart.
@@ -69,11 +70,13 @@ void setProfileTags(pi05::Net& net)
             b.ffn.gatedMul.setProfileTag(std::string(tower) + ".GatedMul");
             b.ffn.out.setProfileTag(lin(tower, Dff, D));
         }
-        gemma.finalNorm.setProfileTag(std::string(tower) + ".RmsNorm");
     };
 
     tagGemma(net.languageEncoder, "Language", langCfg.embedDim, langCfg.ffnHiddenDim);
     tagGemma(net.actionDecoder, "Action", modelCfg.action.embedDim, modelCfg.action.ffnHiddenDim);
+    if (auto& norm = net.languageEncoder.finalNorm)
+        norm->setProfileTag("Language.RmsNorm");
+    net.actionDecoder.finalNorm.setProfileTag("Action.RmsNorm");
 
     // The expert's gated residuals, EleAffine in place of Gemma's folded adds.
     for (auto& b : net.actionDecoder.blocks)

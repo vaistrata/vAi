@@ -92,7 +92,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
         // The checkpoint keeps the ViT's closing norm in its merger (our connector): each
         // patch normalized before the regroup. A DeepStack connector normalizes the regrouped row.
-        loadLayerNorm(vision.encoder.finalNorm, root + "merger.norm");
+        if (auto& norm = vision.encoder.finalNorm)
+            loadLayerNorm(*norm, root + "merger.norm");
         loadLin(vision.connector.projector.fc1, root + "merger.linear_fc1");
         loadLin(vision.connector.projector.fc2, root + "merger.linear_fc2");
 

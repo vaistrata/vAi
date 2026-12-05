@@ -62,7 +62,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     }
 
     // Final layer norm
-    loadLN(net.decoder.finalNorm, "ln_f");
+    if (auto& norm = net.decoder.finalNorm)
+        loadLN(*norm, "ln_f");
 
     // LM Head (weight tying with token embeddings)
     net.lmHead["weight"] = net.embedding["weight"];

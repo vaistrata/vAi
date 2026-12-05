@@ -13,13 +13,16 @@ using TransformerBlock = vai::group::TransformerBlock<vai::TransformerType::Defa
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
-// Transformer - the backbone's Qwen3 decoder: the blocks, DeepStack and the closing norm
+// Transformer - the backbone's Qwen3 decoder cut at its last kept block: the blocks and DeepStack
 // Input: in0 [T, embedDim]
 //        deep0.. [B * tokensPerImage, embedDim], one DeepStack tap each
-// Output: out0 [T, embedDim], every row
+// Output: out0 [T, embedDim], every row, the last block's output
 //
 // Block j's output takes tap j at the image tokens' rows before block j + 1 reads
 // it. The policy reads every token's state once, so no block keeps a KV cache.
+// The model's final RMSNorm stays out: the action head reads the last kept
+// block's output, which is what hidden_states[-1] holds under the Transformers
+// release GR00T N1.7 was trained with.
 //
 // RoPE rotates by the positions the model writes per token: an image's tokens
 // share a row, so positions run behind the token index.
@@ -28,7 +31,6 @@ struct Transformer : public vai::NodeGroup
 {
     std::vector<TransformerBlock> blocks;
     std::vector<vai::node::IndexCopy> deepAdds;
-    vai::node::RmsNorm finalNorm;
 
     struct Config
     {
@@ -37,7 +39,6 @@ struct Transformer : public vai::NodeGroup
     };
 
     Transformer(Config config)
-    : finalNorm({ .eps = config.base.normEps })
     {
         const vai::TransformerConfig& base = config.base;
         VAI_ASSERT(config.deepstackCount < base.nBlocks);
@@ -58,11 +59,10 @@ struct Transformer : public vai::NodeGroup
             else
                 blocks[i - 1] - blocks[i];
         }
-        blocks.back() - finalNorm;
         // clang-format on
 
         defineSlot("in0", blocks[0].slot("in0"));
-        defineSlot("out0", finalNorm.slot("out0"));
+        defineSlot("out0", blocks.back().slot("out0"));
         for (size_t j = 0; j < deepAdds.size(); ++j)
             defineSlot("deep" + std::to_string(j), deepAdds[j].slot("in1"));
     }

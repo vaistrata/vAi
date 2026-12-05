@@ -36,6 +36,7 @@ struct TransformerConfig {
     vai::ActType ffnActType;   // the FFN's activation, its GLU variant when gated
     bool ffnFuseGlu = true;    // gated FFN: the GLU inside its first projection (GatedFeedForward::fuseGlu)
     float normEps = 1e-5f;     // every norm, QK included
+    bool finalNorm = true;     // a norm closes the stack
     bool withQkNorm = false;   // per-head RMS norm on Q and K, before RoPE
     std::optional<vai::RopeConfig> ropeCfg;   // absent: no position encoding
 };
@@ -164,7 +165,7 @@ template <> struct FinalNorm<TransformerType::Default> { using Type = vai::node:
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
-// Transformer - a stack of blocks and the norm that closes it
+// Transformer - a stack of blocks and, unless finalNorm is off, the norm that closes it
 // Input:  in0 [..., T, embedDim]
 // Output: out0 the shape of in0, its T 1 under sliceLastRow
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -177,7 +178,7 @@ struct Transformer : public vai::NodeGroup
     using Block = TransformerBlock<type, qkv>;
 
     std::vector<Block> blocks;
-    typename FinalNorm<type>::Type finalNorm;
+    std::optional<typename FinalNorm<type>::Type> finalNorm;
 
     // sliceLastRow and gatingLastOut apply to the last block.
     struct Config
@@ -190,10 +191,11 @@ struct Transformer : public vai::NodeGroup
     };
 
     Transformer(Config config)
-    : finalNorm({ .eps = config.base.normEps })
     {
         const uint32_t L = config.base.nBlocks;
         VAI_ASSERT(L >= 1);
+        if (config.base.finalNorm)
+            finalNorm.emplace(typename FinalNorm<type>::Type::Config{ .eps = config.base.normEps });
 
         blocks.reserve(L);
         for (uint32_t i = 0; i < L; ++i)
@@ -215,7 +217,7 @@ struct Transformer : public vai::NodeGroup
         // clang-format on
 
         defineSlot("in0", blocks[0].slot("in0"));
-        defineSlot("out0", finalNorm.slot("out0"));
+        defineSlot("out0", finalNorm ? finalNorm->slot("out0") : blocks.back().slot("out0"));
     }
 
     void setCausalMask(eva::Buffer buffer)

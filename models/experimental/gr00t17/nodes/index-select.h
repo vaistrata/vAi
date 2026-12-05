@@ -30,6 +30,7 @@ public:
     };
     const Config config_;
 
+    IndexSelect();
     explicit IndexSelect(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmd) override;
@@ -38,6 +39,11 @@ public:
 /////////////////////////////////////////////////////////////////////////////////////////
 // IndexSelect
 /////////////////////////////////////////////////////////////////////////////////////////
+inline IndexSelect::IndexSelect()
+: IndexSelect(Config())
+{
+}
+
 inline IndexSelect::IndexSelect(Config config)
 : config_(config)
 {

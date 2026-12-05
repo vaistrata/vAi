@@ -136,7 +136,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
             });
 
         // clang-format off
-        input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
+        input - projQ - splitQ - normQ - perQ                       - "Q"/attn;
         input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
         input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
         // clang-format on
@@ -263,7 +263,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
             });
 
         // clang-format off
-        projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/attn;
+        projQKV - splitHeads - perQKV - sliceQ - normQ                       - "Q"/attn;
                                perQKV - sliceK - normK - "K"/cacheMgr/"outK" - "K"/attn;
                                perQKV - sliceV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
         // clang-format on
