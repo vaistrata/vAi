@@ -1,0 +1,152 @@
+/*=============================================================================
+ ref-view-select.comp:
+     O[s] = 0 at the view that serves as the reference and 1 at the others,
+            picked from the class tokens c[s] = I[s, 0, :] of the S views
+
+       first             0
+       middle            S / 2
+       saddle_balanced   argmin over s of
+                           |n(sim[s]) - 0.5| + |n(norm[s]) - 0.5| + |n(var[s]) - 0.5|
+       saddle_sim_range  argmax over s of  max_t cos(s, t) - min_t cos(s, t)
+
+     cos(s, t) is the cosine similarity of c[s] and c[t], and a view's own
+     entry counts as 0. sim[s] is the mean of cos(s, t) over the other views,
+     norm[s] is |c[s]|, var[s] is the unbiased variance of c[s] / |c[s]| over
+     its D entries, and n(m) = (m - min m) / (max m - min m + 1e-8) over the
+     views. Ties go to the lower index.
+
+ - As Depth Anything 3's select_reference_view. Which input has enough views
+   for a choice is the host's call: the kernel picks among whatever it is given.
+ - One workgroup, one thread per view (S <= 64; more fall back to view 0). Each
+   thread reduces its own view, and thread 0 picks once all are in. first and
+   middle read no token.
+ - I (typeI) [S, T, D] is fp32 or fp16, accessed through same-binding buffer
+   aliases. The statistics are always fp32. O [S] is raw uint32.
+
+ Dispatch (host): dispatch(1).
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "common/spec_constants.h"
+
+const uint MAX_VIEWS = 64u;
+layout(local_size_x = 64) in;
+
+const uint STRATEGY_FIRST = 0u;
+const uint STRATEGY_MIDDLE = 1u;
+const uint STRATEGY_SADDLE_BALANCED = 2u;
+const uint STRATEGY_SADDLE_SIM_RANGE = 3u;
+
+layout(constant_id = 0) const uint strategy = 0u;
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;   // I (input) dtype
+
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_U32 { uint bO_u32[]; };
+layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F32 { float bI_f32[]; };
+layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F16 { float16_t bI_f16[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint S;   // views
+    uint T;   // tokens per view; the class token is the first
+    uint D;   // embedding dimension
+};
+
+float readI(uint i) { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+
+shared float sNorm[MAX_VIEWS];    // |c[s]|
+shared float sVar[MAX_VIEWS];     // variance of c[s] / |c[s]|
+shared float sSim[MAX_VIEWS];     // mean cosine similarity to the other views
+shared float sRange[MAX_VIEWS];   // widest minus narrowest cosine similarity
+
+// (m - min) / (max - min + 1e-8), then the distance from the middle.
+float offCenter(float m, float lo, float hi) { return abs((m - lo) / (hi - lo + 1e-8) - 0.5); }
+
+void main()
+{
+    const uint s = gl_LocalInvocationID.x;
+    const bool valid = S <= MAX_VIEWS;
+    const bool scored = strategy == STRATEGY_SADDLE_BALANCED || strategy == STRATEGY_SADDLE_SIM_RANGE;
+    const bool live = valid && scored && s < S;
+    const uint base = s * T * D;
+
+    if (live)
+    {
+        float sum = 0.0;
+        float sumSq = 0.0;
+        for (uint d = 0u; d < D; ++d)
+        {
+            const float x = readI(base + d);
+            sum += x;
+            sumSq += x * x;
+        }
+        const float norm = sqrt(sumSq);
+        const float mean = sum / norm / float(D);
+
+        // The unit vector's entries square to 1 in all, so their variance is this.
+        sNorm[s] = norm;
+        sVar[s] = (1.0 - float(D) * mean * mean) / float(D - 1u);
+    }
+    barrier();
+
+    if (live)
+    {
+        float total = 0.0;
+        float hi = 0.0;   // the view's own entry, 0, takes part in the range
+        float lo = 0.0;
+        for (uint t = 0u; t < S; ++t)
+        {
+            if (t == s) continue;
+
+            const uint other = t * T * D;
+            float dotProduct = 0.0;
+            for (uint d = 0u; d < D; ++d)
+                dotProduct += readI(base + d) * readI(other + d);
+
+            const float cosine = dotProduct / (sNorm[s] * sNorm[t]);
+            total += cosine;
+            hi = max(hi, cosine);
+            lo = min(lo, cosine);
+        }
+        sSim[s] = total / float(max(S, 2u) - 1u);
+        sRange[s] = hi - lo;
+    }
+    barrier();
+
+    if (s != 0u) return;
+
+    uint best = 0u;
+    if (valid && strategy == STRATEGY_MIDDLE)
+        best = S / 2u;
+    else if (valid && strategy == STRATEGY_SADDLE_SIM_RANGE)
+    {
+        for (uint v = 1u; v < S; ++v)
+            if (sRange[v] > sRange[best]) best = v;
+    }
+    else if (valid && strategy == STRATEGY_SADDLE_BALANCED)
+    {
+        float simLo = sSim[0], simHi = sSim[0];
+        float normLo = sNorm[0], normHi = sNorm[0];
+        float varLo = sVar[0], varHi = sVar[0];
+        for (uint v = 1u; v < S; ++v)
+        {
+            simLo = min(simLo, sSim[v]);    simHi = max(simHi, sSim[v]);
+            normLo = min(normLo, sNorm[v]); normHi = max(normHi, sNorm[v]);
+            varLo = min(varLo, sVar[v]);    varHi = max(varHi, sVar[v]);
+        }
+
+        float bestScore = 0.0;
+        for (uint v = 0u; v < S; ++v)
+        {
+            const float score = offCenter(sSim[v], simLo, simHi) + offCenter(sNorm[v], normLo, normHi) +
+                                offCenter(sVar[v], varLo, varHi);
+            if (v == 0u || score < bestScore)
+            {
+                best = v;
+                bestScore = score;
+            }
+        }
+    }
+
+    for (uint v = 0u; v < S; ++v)
+        bO_u32[v] = (v == best) ? 0u : 1u;
+}

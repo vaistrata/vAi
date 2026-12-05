@@ -1,0 +1,136 @@
+/*=============================================================================
+ conv-transpose.comp:
+     O[b, co, y, x] = bias[co] + sum_ci I[b, ci, y / k, x / k] * W[ci, co, y % k, x % k]
+
+ - A transposed 2D convolution whose stride is its kernel size k, padding 0, as
+   torch.nn.functional.conv_transpose2d: the input pixels' k x k tiles do not
+   overlap, so each output pixel reads one input pixel.
+ - Per plane b that is a matrix product, C[p, j] = sum_ci I[ci, p] * W[ci, j],
+   over the input pixels p and the columns j = (co, ky, kx). A workgroup takes a
+   TILE x TILE block of it and stages DEPTH input channels of both operands in
+   shared memory at a time; a thread keeps REG x REG sums in registers, in fp32,
+   for every LANES-th pixel and column of the block, so that neighbouring threads
+   write neighbouring outputs.
+ - O (typeO), I (typeI) and W, bias (typeW) are fp32 or fp16, accessed through
+   same-binding buffer aliases. Without hasBias the bias binding is not read.
+
+ Dispatch (host): dispatch(ceil(H * W / TILE), ceil(Co * k * k / TILE), planes).
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+#include "common/spec_constants.h"
+
+const uint LANES = 8u;             // threads along each side of the workgroup
+const uint TILE = 64u;             // pixels and columns a workgroup covers; ConvTranspose::tile
+const uint REG = TILE / LANES;     // pixels and columns a thread covers
+const uint DEPTH = 16u;            // input channels staged at a time
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(constant_id = 0) const uint hasBias = 1u;
+layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;   // O (output) dtype
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;   // I (input) dtype
+layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0u;   // W and bias dtype
+
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float bO_f32[]; };   // O [planes, Co, H * k, W * k]
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
+layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F32 { float bI_f32[]; };   // I [planes, Ci, H, W]
+layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F16 { float16_t bI_f16[]; };
+layout(set = 0, binding = 2) readonly buffer W_BUF_F32 { float bW_f32[]; };   // W [Ci, Co, k, k]
+layout(set = 0, binding = 2) readonly buffer W_BUF_F16 { float16_t bW_f16[]; };
+layout(set = 0, binding = 3) readonly buffer B_BUF_F32 { float bB_f32[]; };   // bias [Co]
+layout(set = 0, binding = 3) readonly buffer B_BUF_F16 { float16_t bB_f16[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint Ci;   // input channels
+    uint Co;   // output channels
+    uint H;    // input rows
+    uint W;    // input columns
+    uint k;    // kernel size, the stride as well
+};
+
+float readI(uint i)          { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+float readW(uint i)          { return (typeW == DTYPE_F32) ? bW_f32[i] : float(bW_f16[i]); }
+float readB(uint i)          { return (typeW == DTYPE_F32) ? bB_f32[i] : float(bB_f16[i]); }
+void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+
+shared vec4 sI[DEPTH][TILE / 4];   // input channels x pixels
+shared vec4 sW[DEPTH][TILE / 4];   // input channels x columns
+
+// Element e of a tile row belongs to thread e % LANES, which reads its elements
+// four at a time: they sit in the vec4s at slots e % LANES, + LANES, ...
+uint slotOf(uint e) { return (e / LANES / 4u) * LANES + e % LANES; }
+uint partOf(uint e) { return (e / LANES) % 4u; }
+
+void main()
+{
+    const uint P = H * W;        // pixels of a plane
+    const uint taps = k * k;
+    const uint J = Co * taps;    // columns
+    const uint tx = gl_LocalInvocationID.x;   // pixel lane
+    const uint ty = gl_LocalInvocationID.y;   // column lane
+    const uint thread = ty * LANES + tx;
+    const uint p0 = gl_WorkGroupID.x * TILE;
+    const uint j0 = gl_WorkGroupID.y * TILE;
+    const uint plane = gl_WorkGroupID.z;
+    const uint iBase = plane * Ci * P;
+
+    float acc[REG][REG];
+    [[unroll]] for (uint r = 0u; r < REG; ++r)
+        [[unroll]] for (uint c = 0u; c < REG; ++c)
+            acc[r][c] = 0.0;
+
+    for (uint c0 = 0u; c0 < Ci; c0 += DEPTH)
+    {
+        // Both operands run along their rows in memory, so a row of the tile is one
+        // contiguous read. Past an edge the tile holds zeros.
+        [[unroll]] for (uint q = 0u; q < (DEPTH * TILE) / (LANES * LANES); ++q)
+        {
+            const uint l = thread + LANES * LANES * q;
+            const uint d = l / TILE, e = l % TILE;
+            const uint ci = c0 + d;
+            sI[d][slotOf(e)][partOf(e)] = (ci < Ci && p0 + e < P) ? readI(iBase + ci * P + p0 + e) : 0.0;
+            sW[d][slotOf(e)][partOf(e)] = (ci < Ci && j0 + e < J) ? readW(ci * J + j0 + e) : 0.0;
+        }
+        barrier();
+
+        [[unroll]] for (uint d = 0u; d < DEPTH; ++d)
+        {
+            vec4 a[REG / 4], w[REG / 4];
+            [[unroll]] for (uint h = 0u; h < REG / 4u; ++h)
+            {
+                a[h] = sI[d][tx + LANES * h];
+                w[h] = sW[d][ty + LANES * h];
+            }
+            [[unroll]] for (uint r = 0u; r < REG; ++r)
+                [[unroll]] for (uint c = 0u; c < REG; ++c)
+                    acc[r][c] += a[r / 4u][r % 4u] * w[c / 4u][c % 4u];
+        }
+        barrier();
+    }
+
+    // Column j is tap (ky, kx) of output channel co; pixel p lands at the top-left of
+    // its k x k tile, (py * k, px * k).
+    const uint Wout = W * k;
+    const uint planeOut = H * k * Wout;
+    uint tileAt[REG];   // where pixel tx + LANES * r's tile starts in a plane of O
+    [[unroll]] for (uint r = 0u; r < REG; ++r)
+    {
+        const uint p = p0 + tx + LANES * r;
+        tileAt[r] = (p / W) * k * Wout + (p % W) * k;
+    }
+    [[unroll]] for (uint c = 0u; c < REG; ++c)
+    {
+        const uint j = j0 + ty + LANES * c;
+        if (j >= J)
+            continue;
+        const uint co = j / taps, t = j % taps;
+        const float b = (hasBias != 0u) ? readB(co) : 0.0;
+        const uint oBase = (plane * Co + co) * planeOut + (t / k) * Wout + t % k;
+        [[unroll]] for (uint r = 0u; r < REG; ++r)
+            if (p0 + tx + LANES * r < P)
+                writeO(oBase + tileAt[r], acc[r][c] + b);
+    }
+}
