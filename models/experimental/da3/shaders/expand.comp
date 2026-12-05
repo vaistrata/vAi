@@ -1,0 +1,68 @@
+/*=============================================================================
+ expand.comp:
+     O[idx] = I[ srcOffsetOf(idx) ]   (broadcast, output-driven gather)
+
+ - O is I repeated along its size-1 axes, as torch.Tensor.expand. The host
+   drops O's size-1 axes and merges each run of neighbouring axes that all
+   repeat, or that I all has, into one. That leaves rank axes: outDims[i]
+   elements of O along axis i, and inStrides[i] elements of I per step along
+   it, 0 where it repeats.
+ - rank is a specialization constant, so the axis loop unrolls at pipeline
+   build.
+ - O (typeO) and I (typeI) are fp32 or fp16, accessed through same-binding
+   buffer aliases.
+
+ Dispatch (host): dispatch2(totalElements) -- one thread per output element.
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+#include "common/spec_constants.h"
+
+layout(local_size_x = 64) in;
+
+const uint MAX_RANK = 8u;
+
+layout(constant_id = 0) const uint rank = 1u;                 // axes of O, runs merged
+layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;   // O (output) dtype
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;   // I (input) dtype
+
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float bO_f32[]; };
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
+layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F32 { float bI_f32[]; };
+layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F16 { float16_t bI_f16[]; };
+
+layout(push_constant, std430) uniform PushConstants {
+    uint outDims[MAX_RANK];     // O's dims, outer to inner
+    uint inStrides[MAX_RANK];   // I stride each of them contributes; 0 where it repeats
+    uint totalElements;
+};
+
+float readI(uint i) { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+
+// The element of I that element idx of O reads.
+uint srcOffsetOf(uint idx)
+{
+    uint rest = idx;
+    uint src = 0u;
+
+    // From the inner axis outward; what is left at axis 0 is its position.
+    [[unroll]] for (int i = int(rank) - 1; i >= 1; --i)
+    {
+        const uint pos = rest % outDims[i];
+        rest = rest / outDims[i];
+        src += pos * inStrides[i];
+    }
+
+    return src + rest * inStrides[0];
+}
+
+void main()
+{
+    const uint idx = gl_GlobalInvocationID.x;   // one thread per output element
+    if (idx >= totalElements) return;
+
+    writeO(idx, readI(srcOffsetOf(idx)));
+}
