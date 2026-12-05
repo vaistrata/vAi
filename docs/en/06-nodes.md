@@ -1150,7 +1150,8 @@ Sequential  token tq at startPos + tq, startPos the first token's position, one
 uint setStartPos() binds, read at dispatch time
 Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
 a push constant, so a new width re-records, as a new image size
-does anyway
+does anyway. cfg.prefixTokens tokens come ahead of the grid, and
+with setGridHeight() the grids come one after another
 MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
 rope.comp picks the pair's axis from the sections
 

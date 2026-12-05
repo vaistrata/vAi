@@ -45,6 +45,8 @@ inline void checkRopeConfig(const vai::RopeConfig& cfg, const char* who, const c
         fail("low_freq_factor and high_freq_factor must differ");
     if (cfg.tileSize == 0)
         fail("tile_size must be >= 1");
+    if (cfg.sharedGridPos && cfg.prefixTokens == 0)
+        fail("shared_grid_pos needs prefix_tokens >= 1");
 }
 
 }   // namespace pyvai

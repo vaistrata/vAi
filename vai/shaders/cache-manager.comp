@@ -53,6 +53,7 @@ layout(push_constant) uniform PushConstants {
     uint rows;       // cache rows
     uint zeroRows;   // V rows zeroed past the new end (0 with ring)
     uint gridW;      // ROPE_GRID2D: tokens per grid row
+    uint gridH;      // ROPE_GRID2D: rows per grid; 0: one grid
 };
 
 float readK(uint i)           { return (typeI == DTYPE_F32) ? bK_f32[i] : float(bK_f16[i]); }
@@ -78,7 +79,7 @@ void main()
         uint src = (h * Tkv + r) * Dh;
         uint dst = (ropeOnly != 0u) ? src : (h * rows + ((ring != 0u) ? (c + r) % rows : c + r)) * Dh;
 
-        vec2 x = ropeTurn(vec2(readK(src + d), readK(src + d + halfDh)), r, d, halfDh, gridW);
+        vec2 x = ropeTurn(vec2(readK(src + d), readK(src + d + halfDh)), r, d, halfDh, gridW, gridH);
         writeKc(dst + d, x.x);
         writeKc(dst + d + halfDh, x.y);
         if (ropeOnly == 0u)

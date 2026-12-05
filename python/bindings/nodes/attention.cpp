@@ -136,7 +136,13 @@ static void bindAttention(nb::module_& m)
             },
             nb::arg("width"),
             "Set GRID2D's tokens per grid row. Required before its first forward; a new "
-            "width re-records.");
+            "width re-records.")
+        .def(
+            "set_grid_height",
+            [](PyAttention& self, uint32_t height) { self.setGridHeight(height); },
+            nb::arg("height"),
+            "Set GRID2D's rows per grid: the tokens are then grids one after another. 0, the "
+            "default: one grid. A new height re-records.");
 }
 PYVAI_NODE_BINDING(bindAttention);
 

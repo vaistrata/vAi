@@ -66,6 +66,12 @@ static void bindCacheManager(nb::module_& m)
             "Set GRID2D's tokens per grid row. Required before its first forward; a new "
             "width re-records.")
         .def(
+            "set_grid_height",
+            [](vai::node::CacheManager& self, uint32_t height) { self.setGridHeight(height); },
+            nb::arg("height"),
+            "Set GRID2D's rows per grid: the tokens are then grids one after another. 0, the "
+            "default: one grid. A new height re-records.")
+        .def(
             "set_start_pos",
             [](vai::node::CacheManager& self, vai::node::CacheManager& other) { self.setStartPos(other.endPos()); },
             nb::arg("other"),

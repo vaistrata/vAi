@@ -104,6 +104,7 @@ layout(push_constant) uniform PushConstants {
     uint kCount;   // KV splits (1 = no split; > 1 = two-pass with the reduce kernel)
     float scale;
     uint gridW;    // Q's RoPE, Grid2D: tokens per grid row
+    uint gridH;    // Q's RoPE, Grid2D: rows per grid; 0: one grid
 };
 
 #define CAUSAL_MASK_BINDING 7

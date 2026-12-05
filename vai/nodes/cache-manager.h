@@ -41,6 +41,7 @@ class CacheManager : public vai::Node
     eva::Buffer done_;         // workgroups finished, reset by the last one
     eva::Buffer positions_;    // MRoPE (t, h, w) per K row
     uint32_t gridWidth_ = 0;   // Grid2D tokens per row
+    uint32_t gridHeight_ = 0;   // Grid2D rows per grid; 0: one grid
     bool borrowedStart_ = false;
     uint32_t Tkv_ = 0;
     uint32_t heads_ = 0;   // KV heads, times the sequences without a cache
@@ -75,6 +76,7 @@ public:
     void setPositions(eva::Buffer buffer) { positions_ = buffer; }
     // A push constant, as Rope's: a new width re-records, as the new image size behind it does anyway.
     void setGridWidth(uint32_t width);
+    void setGridHeight(uint32_t height);
     eva::Buffer endPos() const { return endPos_; }
     eva::Buffer startPos() const { return startPos_; }
 
@@ -138,6 +140,14 @@ inline void CacheManager::setGridWidth(uint32_t width)
     ownedNet_->invalidateCommandBuffer();
 }
 
+inline void CacheManager::setGridHeight(uint32_t height)
+{
+    if (height == gridHeight_)
+        return;
+    gridHeight_ = height;
+    ownedNet_->invalidateCommandBuffer();
+}
+
 inline void CacheManager::prepare()
 {
     const Tensor& K = (*this)["K"];
@@ -156,9 +166,12 @@ inline void CacheManager::prepare()
     if (config_.ropeCfg && config_.ropeCfg->posType == RopePosType::Grid2D)
     {
         VAI_ASSERT(gridWidth_ > 0 && "CacheManager: setGridWidth() was never called");
+        VAI_ASSERT(gridWidth_ % config_.ropeCfg->tileSize == 0 && gridHeight_ % config_.ropeCfg->tileSize == 0);
         VAI_ASSERT(
-            Tkv_ % gridWidth_ == 0 && gridWidth_ % config_.ropeCfg->tileSize == 0 &&
-            (Tkv_ / gridWidth_) % config_.ropeCfg->tileSize == 0);
+            gridHeight_
+                ? Tkv_ % (config_.ropeCfg->prefixTokens + gridWidth_ * gridHeight_) == 0
+                : Tkv_ >= config_.ropeCfg->prefixTokens &&
+                      (Tkv_ - config_.ropeCfg->prefixTokens) % (gridWidth_ * config_.ropeCfg->tileSize) == 0);
     }
 
     if (caching)
@@ -184,6 +197,8 @@ inline void CacheManager::prepare()
         const uint32_t posType = config_.ropeCfg ? uint32_t(config_.ropeCfg->posType) : 3u;   // 3: no rotation
         const auto section = config_.ropeCfg ? config_.ropeCfg->mropeSection : std::array<uint32_t, 3>{};
         const uint32_t tileSize = config_.ropeCfg ? config_.ropeCfg->tileSize : 1u;
+        const uint32_t prefixTokens = config_.ropeCfg ? config_.ropeCfg->prefixTokens : 0u;
+        const uint32_t sharedGridPos = config_.ropeCfg ? uint32_t(config_.ropeCfg->sharedGridPos) : 0u;
         // clang-format off
         pipe_ = pipelinePool().request("cache-manager", {
             eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype),                                  // typeI (K / V)
@@ -192,6 +207,8 @@ inline void CacheManager::prepare()
             eva::constant_id<SPEC_ID_ROPE_SECTION_H>(section[1]),
             eva::constant_id<SPEC_ID_ROPE_SECTION_W>(section[2]),
             eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(tileSize),
+            eva::constant_id<SPEC_ID_ROPE_PREFIX_TOKENS>(prefixTokens),
+            eva::constant_id<SPEC_ID_ROPE_SHARED_GRID_POS>(sharedGridPos),
             eva::constant_id<0>(uint32_t(config_.kvCacheRing)),                          // ring
             eva::constant_id<1>(uint32_t(!caching))                                      // ropeOnly
         });
@@ -215,8 +232,10 @@ inline void CacheManager::run(eva::CommandBuffer cmdBuff)
     const uint32_t zeroRows = caching && !config_.kvCacheRing ? Attention::kvZeroTail : 0u;
     struct
     {
-        uint32_t Dh, Tkv, rows, zeroRows, gridW;
-    } constants = { config_.headDim, Tkv_, caching ? config_.kvCacheSize : Tkv_, zeroRows, gridWidth_ };
+        uint32_t Dh, Tkv, rows, zeroRows, gridW, gridH;
+    } constants = {
+        config_.headDim, Tkv_, caching ? config_.kvCacheSize : Tkv_, zeroRows, gridWidth_, gridHeight_,
+    };
 
     descSet_.write({ K, V, Kc, Vc, startPos_, endPos_, done_, freqs, mrope ? positions_ : eva::Buffer() });
     cmdBuff.bindPipeline(pipe_)

@@ -35,11 +35,13 @@
 #define SPEC_ID_RESIDUAL_ELEMS 116
 #define SPEC_ID_RESIDUAL_ORDER 117
 #define SPEC_ID_SCALE_BITS 118
-// RoPE (common/rope_mixin.h): 119-122.
+// RoPE (common/rope_mixin.h): 119-124.
 #define SPEC_ID_ROPE_POS_TYPE 119
 #define SPEC_ID_ROPE_SECTION_H 120
 #define SPEC_ID_ROPE_SECTION_W 121
 #define SPEC_ID_ROPE_TILE_SIZE 122
+#define SPEC_ID_ROPE_PREFIX_TOKENS 123
+#define SPEC_ID_ROPE_SHARED_GRID_POS 124
 
 // Shared shape limits: sized arrays a push-constant or uniform block and its host
 // mirror must agree on.
