@@ -182,10 +182,17 @@ inline void Expand::run(eva::CommandBuffer cmdBuff)
     std::copy(inStrides_.begin(), inStrides_.end(), constants.inStrides);
     constants.totalElements = uint32_t((*this)["out0"].numElements());
 
+    // One thread per element; workgroups past the x limit fold into y (expand.comp re-linearizes).
+    constexpr uint32_t wgSize = 64;   // = local_size_x of expand
+    const uint32_t groups = CEIL_DIV(constants.totalElements, wgSize);
+    const uint32_t limX = device().maxComputeWorkGroupCount()[0];
+    const uint32_t gy = std::max(1u, CEIL_DIV(groups, limX));
+    const uint32_t gx = CEIL_DIV(groups, gy);
+
     cmdBuff.bindPipeline(pipe_)
         .bindDescSets({ descSet_ })
         .setPushConstants(0, sizeof(constants), &constants)
-        .dispatch2(constants.totalElements)
+        .dispatch(gx, gy)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 

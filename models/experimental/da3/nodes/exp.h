@@ -2,6 +2,7 @@
 #define EXPERIMENTAL_DA3_NODES_EXP_H
 
 #include "vai/nodes/common.h"
+#include <algorithm>
 
 namespace model::experimental::da3::node {
 
@@ -91,10 +92,17 @@ inline void Exp::run(eva::CommandBuffer cmdBuff)
         float offset;
     } constants = { uint32_t((*this)["out0"].numElements()), config_.offset };
 
+    // One thread per element; workgroups past the x limit fold into y (exp.comp re-linearizes).
+    constexpr uint32_t wgSize = 256;   // = local_size_x of exp
+    const uint32_t groups = CEIL_DIV(constants.N, wgSize);
+    const uint32_t limX = device().maxComputeWorkGroupCount()[0];
+    const uint32_t gy = std::max(1u, CEIL_DIV(groups, limX));
+    const uint32_t gx = CEIL_DIV(groups, gy);
+
     cmdBuff.bindPipeline(pipe_)
         .bindDescSets({ descSet_ })
         .setPushConstants(0, sizeof(constants), &constants)
-        .dispatch2(constants.N)
+        .dispatch(gx, gy)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 

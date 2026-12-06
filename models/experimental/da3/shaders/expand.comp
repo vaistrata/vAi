@@ -12,7 +12,8 @@
  - O (typeO) and I (typeI) are fp32 or fp16, accessed through same-binding
    buffer aliases.
 
- Dispatch (host): dispatch2(totalElements) -- one thread per output element.
+ Dispatch (host): one thread per output element, workgroups past the x limit
+ folded into (x, y): idx = y * (numX * 64) + x * 64 + local.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -61,7 +62,7 @@ uint srcOffsetOf(uint idx)
 
 void main()
 {
-    const uint idx = gl_GlobalInvocationID.x;   // one thread per output element
+    const uint idx = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     if (idx >= totalElements) return;
 
     writeO(idx, readI(srcOffsetOf(idx)));

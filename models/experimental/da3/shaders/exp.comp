@@ -6,7 +6,8 @@
  - O (typeO) and I (typeI) are fp32 or fp16, accessed through same-binding
    buffer aliases. The exponential itself is always fp32.
 
- Dispatch (host): dispatch2(N).
+ Dispatch (host): one thread per element, workgroups past the x limit folded
+ into (x, y): i = y * (numX * 256) + x * 256 + local.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -33,7 +34,7 @@ void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f1
 
 void main()
 {
-    const uint i = gl_GlobalInvocationID.x;
+    const uint i = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     if (i >= N) return;
 
     writeO(i, exp(readI(i)) + offset);
