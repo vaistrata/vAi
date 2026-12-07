@@ -168,7 +168,11 @@ plugins:
                 - 커스텀 노드와 커널 작성: ko/05-build/nodes.md
                 - 커스텀 그룹 작성: ko/05-build/groups.md
             - Vulkan 기본 개념: ko/09-vulkan-objects.md
-            - 기여하기: ko/contributing/README.md
+            - 기여하기:
+                - ko/contributing/README.md
+                - 모델 기여 규칙: ko/contributing/models.md
+                - 노드 기여 규칙: ko/contributing/nodes.md
+                - 그룹 기여 규칙: ko/contributing/groups.md
 
 # Regenerates chapter 6 from the header stamps on every build.
 hooks:
