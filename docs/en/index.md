@@ -86,9 +86,9 @@ Start by running MNIST with the [Quickstart](02-quickstart.md), then read [Node]
 
 | What to change | Documentation and code locations |
 |---|---|
-| Model composition and connections | [MNIST example](../../examples/mnist/main.cpp), [supported models](../../models/), [Writing custom models](contributing/models.md) |
-| Blocks shared by multiple models | [Common groups](../../vai/groups/), [NodeGroup](03-usage/node-group.md), [Writing custom groups](contributing/groups.md) |
-| Shape handling and GPU computation for an operation | [Nodes](../../vai/nodes/) and [shaders](../../vai/shaders/), [Writing custom nodes and kernels](contributing/nodes.md) |
+| Model composition and connections | [MNIST example](../../examples/mnist/main.cpp), [supported models](../../models/), [Writing custom models](05-build/models.md) |
+| Blocks shared by multiple models | [Common groups](../../vai/groups/), [NodeGroup](03-usage/node-group.md), [Writing custom groups](05-build/groups.md) |
+| Shape handling and GPU computation for an operation | [Nodes](../../vai/nodes/) and [shaders](../../vai/shaders/), [Writing custom nodes and kernels](05-build/nodes.md) |
 | Graph execution and buffer management | [neural-net.cpp](../../vai/engine/neural-net.cpp), [Execution pipeline](03-usage/execution-pipeline.md) |
 
 ## 3. Common code conventions

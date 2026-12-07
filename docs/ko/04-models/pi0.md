@@ -237,7 +237,7 @@ HuggingFace 저장소의 **Files and versions** 탭에서 직접 내려받거나
 ### 가중치 로딩
 
 체크포인트를 그래프 슬롯에 매핑하는 코드는 [`models/production/pi0/lerobot-weights.h`](../../../models/production/pi0/lerobot-weights.h)에 있습니다.
-실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립합니다(`VAI_DATA_DIR "/ckpts/pi0/lerobot/" + modelCfg.variant`). 배포명 태그의 원리는 [커스텀 모델 작성의 가중치 로딩 함수 작성](../contributing/models.md#33-가중치-로딩-함수-작성) 참조.
+실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립합니다(`VAI_DATA_DIR "/ckpts/pi0/lerobot/" + modelCfg.variant`). 배포명 태그의 원리는 [커스텀 모델 작성의 가중치 로딩 함수 작성](../05-build/models.md#33-가중치-로딩-함수-작성) 참조.
 
 ```cpp
 loadWeights<"lerobot">(net);

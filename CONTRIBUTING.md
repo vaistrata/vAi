@@ -8,10 +8,10 @@ The contribution guide is part of the documentation:
   branches, commit messages and versions.
 - [Common code conventions](docs/en/index.md#3-common-code-conventions)
   ([한국어](docs/ko/index.md#3-공통-코드-컨벤션)): names, braces and namespaces.
-- Writing [a model](docs/en/contributing/models.md),
-  [a node and its kernel](docs/en/contributing/nodes.md), with the Python
+- Writing [a model](docs/en/05-build/models.md),
+  [a node and its kernel](docs/en/05-build/nodes.md), with the Python
   binding and the test a new node comes with, and
-  [a group](docs/en/contributing/groups.md).
+  [a group](docs/en/05-build/groups.md).
 
 ## Setup
 

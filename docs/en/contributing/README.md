@@ -7,9 +7,9 @@ For writing the code itself, see the document for what you are adding.
 
 | What you are adding | Document |
 |---|---|
-| Model | [Writing custom models](models.md) |
-| `Node` and kernel | [Writing custom nodes and kernels](nodes.md) |
-| Group | [Writing custom groups](groups.md) |
+| Model | [Writing custom models](../05-build/models.md) |
+| `Node` and kernel | [Writing custom nodes and kernels](../05-build/nodes.md) |
+| Group | [Writing custom groups](../05-build/groups.md) |
 
 ## 1. One-time setup
 

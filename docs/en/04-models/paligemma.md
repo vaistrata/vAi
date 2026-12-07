@@ -198,7 +198,7 @@ Download the files directly from the HuggingFace repository's **Files and versio
 ### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/paligemma/google-weights.h`](../../../models/production/paligemma/google-weights.h).
-Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/paligemma/google/" + modelCfg.variant`), so only the resolution needs to be selected. For distribution tags, see [Writing the weight-loading function in Writing custom models](../contributing/models.md#33-writing-the-weight-loading-function).
+Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/paligemma/google/" + modelCfg.variant`), so only the resolution needs to be selected. For distribution tags, see [Writing the weight-loading function in Writing custom models](../05-build/models.md#33-writing-the-weight-loading-function).
 
 ```cpp
 loadWeights<"google">(net);

@@ -70,12 +70,12 @@ nav:
       - ACT: en/04-models/act.md
       - Whisper: en/04-models/whisper.md
   - Built-in nodes: en/06-nodes.md
-  - Contributing:
-      - en/contributing/README.md               # Contribution workflow and automated checks
-      - Writing custom models: en/contributing/models.md
-      - Writing custom nodes and kernels: en/contributing/nodes.md
-      - Writing custom groups: en/contributing/groups.md
+  - Building with vAi:
+      - Writing custom models: en/05-build/models.md
+      - Writing custom nodes and kernels: en/05-build/nodes.md
+      - Writing custom groups: en/05-build/groups.md
   - Vulkan basic concepts: en/09-vulkan-objects.md
+  - Contributing: en/contributing/README.md     # Contribution workflow and automated checks
 
 # A file under docs/ gets a page and is searchable even when it is not in nav.
 # Everything is published, and only what is hidden is listed (.gitignore syntax).
@@ -163,12 +163,12 @@ plugins:
                 - π0: ko/04-models/pi0.md
                 - ACT: ko/04-models/act.md
             - 제공 노드들: ko/06-nodes.md
-            - 기여하기:
-                - ko/contributing/README.md
-                - 커스텀 모델 작성: ko/contributing/models.md
-                - 커스텀 노드와 커널 작성: ko/contributing/nodes.md
-                - 커스텀 그룹 작성: ko/contributing/groups.md
+            - 직접 만들기:
+                - 커스텀 모델 작성: ko/05-build/models.md
+                - 커스텀 노드와 커널 작성: ko/05-build/nodes.md
+                - 커스텀 그룹 작성: ko/05-build/groups.md
             - Vulkan 기본 개념: ko/09-vulkan-objects.md
+            - 기여하기: ko/contributing/README.md
 
 # Regenerates chapter 6 from the header stamps on every build.
 hooks:
