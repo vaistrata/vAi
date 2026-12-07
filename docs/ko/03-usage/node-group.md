@@ -3,38 +3,15 @@
 `NodeGroup`은 노드 여러 개를 감싸 하나처럼 쓰는 서브그래프입니다. 트랜스포머
 블록처럼 반복되는 구조를 한 단위로 묶을 때 씁니다.
 
-먼저 [`vai/groups`](../../../vai/groups/)에 재사용 가능한 그룹이 있는지 확인합니다.
+제공 그룹은 [`vai/groups`](../../../vai/groups/)에 있습니다.
 
-```cpp
-struct FeedForward : public vai::NodeGroup {
-    vai::node::Linear fc1, fc2;                 // 1
+그룹은 안에 든 `Node`들을 이어 두고, 밖에서 연결할 슬롯을 공개합니다. 그룹의 슬롯은 새 슬롯이 아니라 내부 `Node`의 슬롯에 붙인 이름입니다.
+예를 들어 `FeedForward`는 두 `Linear`(`fc1`, `fc2`)를 잇고, 그룹의 `in0`을 `fc1`의 `in0`에, `out0`을 `fc2`의 `out0`에 대응시킵니다. 밖에서 그룹의 `in0`에 연결하면 실제로는 `fc1`의 `in0`에 연결됩니다.
 
-    // ... Config 정의
+`NodeGroup`에는 `prepare()`도 `run()`도 없습니다. 실행되는 것은 안에 든 `Node`들입니다.
 
-    FeedForward(Config config)
-    : fc1({ .inDim = config.inDim, .outDim = config.hiddenDim, .actType = config.actType })
-    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim, .acceptResidual = config.acceptResidual })
-    {
-        fc1 - fc2;                            // 2
-
-        defineSlot("in0", fc1.slot("in0"));   // 3
-        if (config.acceptResidual)
-            defineSlot("residual", fc2.slot("residual"));
-        defineSlot("out0", fc2.slot("out0"));
-    }
-};
-```
-
-1. 멤버로 노드를 선언하고,
-2. 생성자에서 내부를 잇고,
-3. 밖에 노출할 슬롯을 정합니다.
-
-`NodeGroup::defineSlot`은 새 슬롯을 만드는 것이 아니라 내부 `Node`드의 슬롯에 외부 이름을
-붙이는 것입니다. 밖에서 그룹의 `in0`에 연결하면 실제로는 `fc1`의 `in0` 슬롯에
-잇습니다.
-
-`NodeGroup`에는 `prepare()`도 `run()`도 없습니다. 실행되는 것은 안에 든 `Node`들이고,
-`NodeGroup`은 여러 `Node`를 하나의 서브그래프로 묶어, 반복되는 구조를 재사용할 수 있게 합니다.
+[제공 모델](../04-models/README.md) 문서의 NodeGroup 절은 모델이 쓰는 그룹과 각 그룹의 내부 연결을 `-` 표기로 보여 줍니다. 예를 들어 [GPT-2](../04-models/gpt2.md#nodegroup)는 `Transformer`가 `TransformerBlock`을 쌓고, `TransformerBlock`이 `MultiHeadAttention`과 `FeedForward`를 담는 구조입니다.
+그룹을 직접 정의하는 방법은 [커스텀 그룹 작성](../05-build/groups.md)에서 다룹니다.
 
 ## 1. 연결
 
@@ -46,7 +23,7 @@ ffn1 - ffn2;                // 그룹 - 그룹
 ```
 
 `/`로 슬롯을 지정하는 규칙도 같습니다. 그룹 앞이면 들어가는 슬롯, 뒤면 나가는
-슬롯이고, 쓸 수 있는 이름은 `defineSlot`으로 노출한 것뿐입니다. `Node`와 마찬가지로
+슬롯이고, 쓸 수 있는 이름은 그룹이 공개한 것뿐입니다. `Node`와 마찬가지로
 `/`를 생략하면 `in0`과 `out0`으로 간주합니다.
 
 ## 2. 중첩
@@ -121,8 +98,6 @@ blocks.push_back(std::make_unique<Block>(blockCfg));
 ```
 
 vAi는 2번 방식도 허용하지만 1번을 권장합니다.
-
-그룹을 추가할 때는 기존 그룹을 재사용 가능한지 확인하세요.
 
 `std::deque`, `std::list`, `std::map` 등 다른 STL 컨테이너도 마찬가지로 담긴
 원소가 만들어진 자리에 머물러야 합니다. 어느 연산에서 원소가 옮겨지는지는

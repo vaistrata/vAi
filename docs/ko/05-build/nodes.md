@@ -76,6 +76,23 @@ inline Activation::Activation(Config config)
 
 용도가 `persistent`인 `Tensor`는 생성자나 가중치 로더에서 형상과 dtype을 정합니다. 엔진은 첫 `prepare()` 전에 GPU 버퍼를 연결하고, CPU에 있는 값을 업로드합니다. 초기값이 필요한 캐시는 사용 전에 그 값을 채우도록 합니다.
 
+설정에 따라 필요한 슬롯만 등록할 수 있습니다. 다음은 `Linear`와 `CacheManager`의 생성자에서 발췌한 코드입니다. `Linear`는 `acceptResidual`일 때만 `residual` 입력을 등록합니다. `CacheManager`는 캐시를 쓸 때(`kvCacheSize > 0`)만 캐시 슬롯을 등록하고, 그 `Tensor`를 생성자에서 직접 만듭니다.
+
+```cpp
+// Linear
+if (config_.acceptResidual) addSlot("residual", NodeSlot::input);
+
+// CacheManager
+if (caching)
+{
+    const uint32_t Hkv = config_.numKVHeads;
+    addSlot("K_cache", NodeSlot::persistent);
+    addSlot("V_cache", NodeSlot::persistent);
+    (*this)["K_cache"] = Tensor({ Hkv, config_.kvCacheSize, config_.headDim }, config_.kvCacheDtype);
+    (*this)["V_cache"] = Tensor({ Hkv, config_.kvCacheSize, config_.headDim }, config_.kvCacheDtype);
+}
+```
+
 <a id="prepare"></a>
 
 ### 2.2 `prepare()`의 입력 검사와 출력 설정

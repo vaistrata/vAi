@@ -3,59 +3,23 @@
 ![Linear 노드 셋의 출력이 Attention의 Q, K, V 슬롯으로 이어진 그래프](../../assets/node-slots.svg)
 
 `Node`는 연산 하나를 나타내는 단위입니다. 이름 있는 슬롯으로 `Tensor`를 받아 연산하고 슬롯으로 내보냅니다.
-한 노드가 여러 GPU 커널을 기록할 수도 있고, `Identity`·`Flatten`처럼 버퍼를 공유하고
+한 노드가 여러 GPU 커널을 기록할 수도 있고, `Identity`, `Flatten`처럼 버퍼를 공유하고
 계산 명령을 기록하지 않는 노드도 있습니다.
 
-```cpp
-vai::node::Linear linear({.inDim = inDim, .outDim = outDim});
-vai::node::Attention attn({
-    .headDim = 64,
-    .numQHeads = 8,
-    .numKVHeads = 2,   // GQA: 생략하면 numQHeads와 같아진다
-    .kvCacheSize = 1024,
-});
-```
+그림처럼 `Attention`은 `Q`, `K`, `V` 세 입력 슬롯을 갖고, 연결할 때 슬롯 이름으로 대상을 고릅니다.
 
-각 노드는 생성자에서 자기 슬롯을 정의합니다. 위 그림의 두 노드는 아래와 같이 정의합니다:
+제공 노드는 `Config`로 설정을 넘겨 만들고 `-`로 잇습니다. 다음은 [MNIST 예제](../../../examples/mnist/main.cpp)에서 발췌한 코드입니다.
 
 ```cpp
-Linear::Linear(Config config)
-: config_(config)
-{
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("weight", NodeSlot::persistent);
-    addSlot("partial", NodeSlot::temporary);   // reduce 패스를 탈 때만 할당된다
-    addSlot("bias", NodeSlot::persistent);
-    if (config_.acceptResidual) addSlot("residual", NodeSlot::input);
-}
+vai::node::Flatten flatten;
+vai::node::Linear linear({ .inDim = 7 * 7 * 64, .outDim = 10 });
+
+flatten - linear;   // flatten의 out0을 linear의 in0에 잇는다
 ```
 
-```cpp
-Attention::Attention(Config config)
-: config_(config)
-{
-    addSlot("out0", NodeSlot::output);
-    addSlot("Q", NodeSlot::input);
-    addSlot("K", NodeSlot::input);
-    addSlot("V", NodeSlot::input);
-    addSlot("partialO", NodeSlot::temporary);    // split-K 부분합, kCount > 1일 때만 할당된다
-    addSlot("partialML", NodeSlot::temporary);
-
-    // ... Hkv 계산
-    if (config_.kvCacheSize > 0)
-    {
-        addSlot("K_cache", NodeSlot::persistent);
-        addSlot("V_cache", NodeSlot::persistent);
-        // ... 캐시 텐서 생성
-    }
-}
-```
-
-슬롯 구성은 옵션에 따라 달라지기도 합니다. `Linear`의 `residual`은
-`acceptResidual`일 때만 생깁니다. `bias` 슬롯은 항상 있고, 가중치가 채워졌을 때만 적용됩니다.
-Attention의 캐시 슬롯은 `kvCacheSize > 0`일 때만 생깁니다. 그림에 없는
-`partial`은 연산 내부의 버퍼입니다.그래프의 입출력 연결에는 사용하지 않습니다.
+노드마다 슬롯 구성이 다르고, 설정에 따라 달라지기도 합니다. `Linear`의 `residual` 입력은 `acceptResidual`일 때만 생깁니다.
+`bias` 슬롯은 항상 있고, 가중치가 채워졌을 때만 적용됩니다. `Linear`의 `partial`처럼 연산 내부에서만 쓰고 그래프 연결에는 쓰지 않는 슬롯도 있습니다.
+노드별 슬롯은 [제공 노드들](../06-nodes.md)의 슬롯 표에 있습니다.
 
 ## 1. 슬롯
 
@@ -92,13 +56,8 @@ linear["weight"] = vai::Tensor(ckpt["fc.weight"], wDt);
 linear["bias"]   = vai::Tensor(ckpt["fc.bias"], wDt);
 ```
 
-**2. 나머지는 노드가 스스로 준비합니다**: `Attention`의 `K_cache`, `V_cache`,
-`Rope`의 `freqs`가 이에 해당합니다.
-
-```cpp
-// Attention 생성자: 노드가 캐시를 직접 만든다.
-(*this)["K_cache"] = Tensor({Hkv, config_.kvCacheSize, config_.headDim}, config_.kvCacheDtype);
-```
+**2. 나머지는 노드가 스스로 준비합니다**: `CacheManager`의 `K_cache`, `V_cache`,
+`Rope`의 `freqs`가 이에 해당합니다. `CacheManager`는 `kvCacheSize`가 0보다 크면 만들어질 때 캐시 `Tensor`를 함께 만듭니다.
 
 가중치처럼 고정된 값이든 KV 캐시처럼 매 스텝 쌓이는 상태든 버퍼가 실행 사이에
 살아 있다는 점이 `persistent`의 공통점입니다. `input`, `output` 버퍼는 실행마다
@@ -113,7 +72,7 @@ linear["bias"]   = vai::Tensor(ckpt["fc.bias"], wDt);
 
 ### 2.1 슬롯 이름
 
-슬롯은 생성자에서 `Node::addSlot`으로 선언합니다. 사용자가 밖에서 새 이름을 붙일 수 없고, 없는 이름으로 접근하면 예외가 발생합니다.
+슬롯은 노드가 만들어질 때 정해집니다. 사용자가 밖에서 새 이름을 붙일 수 없고, 없는 이름으로 접근하면 예외가 발생합니다.
 
 ```cpp
 linear.slot("weight");   // OK
@@ -217,5 +176,5 @@ input - projV - splitV - perV - "V"/attn;
 나중에 GPU가 그 명령서를 실행할 때 일어납니다. vAi가 매 추론마다 그래프를 다시
 순회하지 않는 이유가 여기 있습니다. 한 번 만들고 기록 조건이 같으면 커맨드 버퍼를 재사용합니다.
 
-입력 형상이 바뀌면 `Node::prepare()`를 다시 호출니다. 형상에 따라 커널이 갈리는 노드는
-이때 파이프라인을 다시 고릅니다. 더 자세한 내용은 [커스텀 노드와 커널 작성의 prepare()](../05-build/nodes.md#prepare) 참조.
+입력 형상이 바뀌면 `Node::prepare()`를 다시 호출합니다. 형상에 따라 커널이 갈리는 노드는
+이때 파이프라인을 다시 고릅니다. `prepare()`와 `run()`을 직접 작성하는 방법은 [커스텀 노드와 커널 작성](../05-build/nodes.md)에서 다룹니다.
