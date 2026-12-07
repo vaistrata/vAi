@@ -164,6 +164,7 @@ plugins:
                 - ACT: ko/04-models/act.md
             - 제공 노드들: ko/06-nodes.md
             - 직접 만들기:
+                - ko/05-build/README.md
                 - 커스텀 모델 작성: ko/05-build/models.md
                 - 커스텀 노드와 커널 작성: ko/05-build/nodes.md
                 - 커스텀 그룹 작성: ko/05-build/groups.md
