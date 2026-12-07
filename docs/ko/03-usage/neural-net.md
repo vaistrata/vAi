@@ -4,7 +4,7 @@
 
 `NeuralNet`은 여러 `Node`와 `NodeGroup`을 연결한 그래프의 **실행 단위**입니다. 외부 입력·출력 경계를 정의하고, 노드의 실행 순서를 확정하며, 현재 입력과 분기 조건에 맞는 GPU 명령을 제출합니다.
 
-이 문서는 그래프 구성, `NodeSlot`의 구조와 연결 규칙, 그래프 분석과 실행 경로 제어를 설명합니다. Tensor의 저장 구조·Shape · Dtype · Host / Device 전송·메모리 소유권은 [Tensor](tensor.md)를, 첫 실행 비용과 커맨드버퍼 재기록 조건은 [실행 파이프라인](execution-pipeline.md)을 참조하십시오.
+이 문서는 그래프 구성, `NodeSlot`의 구조와 연결 규칙, 그래프 분석과 실행 경로 제어를 설명합니다. Tensor의 저장 구조·Shape · Dtype · Host / Device 전송·메모리 소유권은 [Tensor](tensor.md)를, 첫 실행 비용과 커맨드버퍼 재기록 조건은 [실행 흐름](execution-pipeline.md)을 참조하십시오.
 
 ## 2. 주요 객체와 책임
 
@@ -253,7 +253,7 @@ Gate 상태는 그래프 정렬을 다시 수행할 이유가 아니라, **이�
 | 실행 제출 | `operator()` | GPU 큐에 커맨드버퍼 제출, 요청된 출력 핸들 대입 |
 | 완료 대기 | `sync()` | 해당 NeuralNet에서 제출한 GPU 작업 완료 대기 |
 
-`NeuralNetConfig`에는 사용할 디바이스, 기본 가중치·출력 dtype, 버퍼 풀, 파이프라인 풀, 업로드 청크 크기를 지정할 수 있습니다. GPU 메모리 할당·재사용 및 커맨드버퍼 재기록 판단은 [Tensor](tensor.md)와 [실행 파이프라인](execution-pipeline.md)에서 다룹니다.
+`NeuralNetConfig`에는 사용할 디바이스, 기본 가중치·출력 dtype, 버퍼 풀, 파이프라인 풀, 업로드 청크 크기를 지정할 수 있습니다. GPU 메모리 할당·재사용 및 커맨드버퍼 재기록 판단은 [Tensor](tensor.md)와 [실행 흐름](execution-pipeline.md)에서 다룹니다.
 
 **명령 기록과 GPU 계산은 다른 시점에 수행됩니다.** 같은 기록 조건이면 기존 커맨드버퍼를 재사용할 수 있으며, 이때 매 호출마다 `Node::prepare()`와 `Node::run()`을 다시 호출하지 않습니다. 반면 GPU 계산은 제출마다 수행됩니다.
 

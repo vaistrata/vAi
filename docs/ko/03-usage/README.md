@@ -1,4 +1,4 @@
-# vAi 사용법
+# vAi의 구조
 
 vAi로 신경망을 만들고 돌리는 데 필요한 것들입니다.
 
@@ -8,5 +8,5 @@ vAi로 신경망을 만들고 돌리는 데 필요한 것들입니다.
 | [노드그룹(NodeGroup)](node-group.md)          | 노드 여러 개를 하나처럼 묶은 서브그래프   |
 | [신경망(NeuralNet)](neural-net.md)           | 그래프 전체. 실행과 버퍼를 관리합니다    |
 | [텐서(Tensor)](tensor.md)                   | 노드 사이를 흐르는 데이터           |
-| [실행 파이프라인](execution-pipeline.md)          | `model(...)` 한 번에 일어나는 일 |
+| [실행 흐름](execution-pipeline.md)              | `model(...)` 한 번에 일어나는 일 |
 | [프로파일링](profiling.md)                      | 구간별 시간 측정                |

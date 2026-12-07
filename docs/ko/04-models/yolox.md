@@ -31,7 +31,7 @@ yolox::Net net({
 
 YOLOX는 기본값을 그대로 씁니다. conv 가중치와 BN 파라미터 모두 `wDefaultDtype`(fp16)으로
 저장됩니다. BN의 `scale`·`bias`를 가중치 로더가 CPU에서 계산하므로 별도 정밀도 설정이 없습니다.
-세부사항은 [vAi 사용법 > NeuralNet](../03-usage/neural-net.md) 참조.
+세부사항은 [vAi의 구조 > NeuralNet](../03-usage/neural-net.md) 참조.
 
 ### ModelConfig
 
@@ -61,7 +61,7 @@ YOLOX는 기본값을 그대로 씁니다. conv 가중치와 BN 파라미터 모
 
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은 [vAi 사용법 > 노드](../03-usage/node.md)와 [노드그룹](../03-usage/node-group.md) 문서를 참조.
+vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은 [vAi의 구조 > 노드](../03-usage/node.md)와 [노드그룹](../03-usage/node-group.md) 문서를 참조.
 
 Focus를 처리하는 stem은 전용 `node::FocusConv`가, 나머지 conv는 빌트인
 [`Convolution`](../06-nodes.md#convolution)가 맡습니다. Conv-BN-SiLU 블록은

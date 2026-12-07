@@ -144,13 +144,13 @@ plugins:
           nav:
             - 개요: ko/index.md
             - 빠른 실행: ko/02-quickstart.md
-            - vAi 사용법:
+            - vAi의 구조:
                 - ko/03-usage/README.md
                 - 노드(Node): ko/03-usage/node.md
                 - 노드그룹(NodeGroup): ko/03-usage/node-group.md
                 - 신경망(NeuralNet): ko/03-usage/neural-net.md
                 - 텐서(Tensor): ko/03-usage/tensor.md
-                - 실행 파이프라인 요약: ko/03-usage/execution-pipeline.md
+                - 실행 흐름: ko/03-usage/execution-pipeline.md
                 - 프로파일링: ko/03-usage/profiling.md
             - 제공 모델:
                 - ko/04-models/README.md

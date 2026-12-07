@@ -29,7 +29,7 @@ lfm2vl::Net net({
 ### NeuralNetConfig
 
 기본값을 사용합니다. 가중치는 `wDefaultDtype`(FP16), norm 계수는 FP32, 활성값은 `oDefaultDtype`(FP16)입니다.
-자세한 내용은 [vAi 사용법 > NeuralNet](../03-usage/neural-net.md)을 참조하세요.
+자세한 내용은 [vAi의 구조 > NeuralNet](../03-usage/neural-net.md)을 참조하세요.
 
 ### ModelConfig
 
@@ -54,7 +54,7 @@ lfm2vl::Net net({
 
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 연결한 DAG입니다. 자세한 내용은 [vAi 사용법 > Node](../03-usage/node.md)와 [NodeGroup](../03-usage/node-group.md)을 참조하세요.
+vAi에서 모델은 노드를 `-`로 연결한 DAG입니다. 자세한 내용은 [vAi의 구조 > Node](../03-usage/node.md)와 [NodeGroup](../03-usage/node-group.md)을 참조하세요.
 
 *`N`: 뷰 하나의 패치 수, `T`: forward 하나의 행 수(뷰의 이미지 토큰 뒤에 텍스트 토큰).*
 

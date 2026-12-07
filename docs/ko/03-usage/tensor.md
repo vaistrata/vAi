@@ -338,7 +338,7 @@ Host → Device 전송 과정에서는 CPU 메모리 복사와 GPU 데이터 전
 
 **Device 버퍼 할당과 데이터 전송은 서로 다른 작업입니다.** 기존 Device 버퍼를 재사용하면서 새로운 Host 데이터만 전송할 수 있습니다.
 
-입력 및 가중치 업로드가 실행되는 시점과 반복 추론에서의 리소스 재사용 조건은 [실행 파이프라인](execution-pipeline.md)을 참조하십시오.
+입력 및 가중치 업로드가 실행되는 시점과 반복 추론에서의 리소스 재사용 조건은 [실행 흐름](execution-pipeline.md)을 참조하십시오.
 
 ## 6. Host 전용 Tensor 연산
 
@@ -491,7 +491,7 @@ Device 버퍼가 연결된 Tensor는 해당 버퍼를 다른 GPU 연산의 입�
 
 다만 여러 연산이 동일한 Device 버퍼를 사용하는 경우에는 데이터가 덮어써지지 않도록 GPU 실행 순서와 리소스 수명을 관리해야 합니다.
 
-GPU 결과의 전달 방식과 실행 간 동기화에 대한 자세한 내용은 [실행 파이프라인](execution-pipeline.md)을 참조하십시오.
+GPU 결과의 전달 방식과 실행 간 동기화에 대한 자세한 내용은 [실행 흐름](execution-pipeline.md)을 참조하십시오.
 
 ## 8. 대표적인 Tensor 흐름 및 생명주기
 
@@ -520,7 +520,7 @@ Host 데이터가 존재하면 `TensorUploader`를 사용하여 Device 버퍼로
 
 이미 Device 버퍼가 연결된 가중치는 `uploadModelParams()`에서 다시 업로드하지 않습니다.
 
-가중치 업로드 시점과 실행 준비 과정에 대한 자세한 내용은 [실행 파이프라인](execution-pipeline.md)을 참조하십시오.
+가중치 업로드 시점과 실행 준비 과정에 대한 자세한 내용은 [실행 흐름](execution-pipeline.md)을 참조하십시오.
 
 ### 8.2 입력 Tensor
 
@@ -543,7 +543,7 @@ Shape와 Dtype을 지정하여 Tensor 생성
 
 또한 입력 Tensor의 Shape, Device 버퍼 및 Offset이 동일하면 입력값이 변경되더라도 기존 Command Buffer를 재사용할 수 있습니다. 다만 다른 재기록 조건도 변경되지 않아야 합니다.
 
-반복 추론에서의 Command Buffer 재사용 조건은 [실행 파이프라인](execution-pipeline.md)을 참조하십시오.
+반복 추론에서의 Command Buffer 재사용 조건은 [실행 흐름](execution-pipeline.md)을 참조하십시오.
 
 ### 8.3 중간 연산 결과 Tensor
 
@@ -695,4 +695,4 @@ Tensor의 생성, 복사, 이동, 데이터 전송 및 버퍼 반환 과정에�
 
 이 포인터는 `NeuralNet`의 소유권을 갖지 않습니다. 따라서 출력 Tensor를 사용하는 동안 관련 GPU 리소스의 수명과 실행 완료 순서를 관리해야 합니다.
 
-`NeuralNet`의 실행 동기화, Command Buffer 재사용 및 GPU 리소스 관리에 대한 자세한 내용은 [실행 파이프라인](execution-pipeline.md)을 참조하십시오.
+`NeuralNet`의 실행 동기화, Command Buffer 재사용 및 GPU 리소스 관리에 대한 자세한 내용은 [실행 흐름](execution-pipeline.md)을 참조하십시오.
