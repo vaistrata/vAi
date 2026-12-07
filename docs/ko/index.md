@@ -89,4 +89,4 @@ docs/
 | 모델의 구성·배선 | [MNIST 예제](../../examples/mnist/main.cpp), [제공 모델](../../models/), [커스텀 모델 작성](05-build/models.md) |
 | 여러 모델이 공유하는 블록 | [공통 그룹](../../vai/groups/), [노드그룹](03-usage/node-group.md) , [커스텀 그룹 작성](05-build/groups.md) |
 | 연산의 형상 처리·GPU 계산 | [노드](../../vai/nodes/)와 [셰이더](../../vai/shaders/), [커스텀 노드와 커널 작성](05-build/nodes.md) |
-| 그래프 실행·버퍼 관리 | [neural-net.cpp](../../vai/engine/neural-net.cpp), [실행 흐름](03-usage/execution-pipeline.md) |
+| 그래프 실행과 버퍼 관리 | [neural-net.cpp](../../vai/engine/neural-net.cpp), [vAi의 구조](03-usage/README.md) |

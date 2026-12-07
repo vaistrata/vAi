@@ -150,8 +150,6 @@ plugins:
                 - 노드그룹(NodeGroup): ko/03-usage/node-group.md
                 - 신경망(NeuralNet): ko/03-usage/neural-net.md
                 - 텐서(Tensor): ko/03-usage/tensor.md
-                - 실행 흐름: ko/03-usage/execution-pipeline.md
-                - 프로파일링: ko/03-usage/profiling.md
             - 제공 모델:
                 - ko/04-models/README.md
                 - YOLOX: ko/04-models/yolox.md
@@ -163,17 +161,18 @@ plugins:
                 - π0: ko/04-models/pi0.md
                 - ACT: ko/04-models/act.md
             - 제공 노드들: ko/06-nodes.md
+            - 프로파일링: ko/03-usage/profiling.md
             - 직접 만들기:
                 - ko/05-build/README.md
                 - 커스텀 모델 작성: ko/05-build/models.md
                 - 커스텀 노드와 커널 작성: ko/05-build/nodes.md
                 - 커스텀 그룹 작성: ko/05-build/groups.md
-            - Vulkan 기본 개념: ko/09-vulkan-objects.md
             - 기여하기:
                 - ko/contributing/README.md
                 - 모델 기여 규칙: ko/contributing/models.md
                 - 노드 기여 규칙: ko/contributing/nodes.md
                 - 그룹 기여 규칙: ko/contributing/groups.md
+            - Vulkan 기본 개념: ko/09-vulkan-objects.md
 
 # Regenerates chapter 6 from the header stamps on every build.
 hooks:

@@ -4,7 +4,7 @@
 
 **Host**는 CPU에서 실행되는 프로그램 측, **Device**는 GPU에서 작업을 수행하는 장치 측을 뜻합니다.
 
-vAi는 Vulkan을 감싼 C++ 라이브러리인 [EVA](https://github.com/vaistrata/eva)를 사용합니다. 각 절에서는 Vulkan 개념을 먼저 설명하고 EVA 코드와 연결합니다. vAi의 추론 호출 순서는 [실행 흐름](03-usage/execution-pipeline.md), 텐서의 데이터 공유와 버퍼 관리는 [Tensor](03-usage/tensor.md)에서 다룹니다.
+vAi는 Vulkan을 감싼 C++ 라이브러리인 [EVA](https://github.com/vaistrata/eva)를 사용합니다. 각 절에서는 Vulkan 개념을 먼저 설명하고 EVA 코드와 연결합니다. vAi가 명령을 기록하고 재사용하는 방식은 [vAi의 구조](03-usage/README.md), 텐서의 데이터 공유와 버퍼 관리는 [Tensor](03-usage/tensor.md)에서 다룹니다.
 
 ```mermaid
 %%{init: {"themeVariables": {"edgeLabelBackground": "transparent"}}}%%
@@ -237,7 +237,7 @@ device_.queue() << cmdBuffer_ / timeline_(++submitCount_);
 
 `submitCount_`는 제출할 때마다 증가합니다. `/`는 커맨드 버퍼와 signal 정보를 묶고, `<<`는 큐에 제출하는 EVA 표현입니다. 이 제출의 명령이 완료되면 타임라인 값이 지정한 값에 도달합니다.
 
-`NeuralNet::sync()`는 마지막 제출 값에 도달할 때까지 CPU를 기다리게 합니다. 추론 제출, 완료 대기, 명령 재사용의 전체 흐름은 [실행 흐름](03-usage/execution-pipeline.md)에서 설명합니다.
+`NeuralNet::sync()`는 마지막 제출 값에 도달할 때까지 CPU를 기다리게 합니다. 완료 대기와 명령 재사용은 [신경망: 동기화](03-usage/neural-net.md#8-동기화)와 [기록 재사용](03-usage/neural-net.md#7-기록-재사용)에서 다룹니다.
 
 ## 4. 셰이더 파라미터
 
@@ -306,7 +306,7 @@ cmdBuff
 
 `descSet.write()`는 Host에서 연결 정보를 갱신합니다. 이어지는 `bindPipeline()`부터 `barrier()`까지는 커맨드 버퍼에 명령을 기록합니다. 디스패치는 선택한 셰이더와 버퍼, 원소 수를 사용하고 마지막 배리어는 출력 쓰기를 후속 컴퓨트 읽기에 연결합니다. 실제 GPU 실행은 이후 `NeuralNet`이 이 커맨드 버퍼를 큐에 제출할 때 요청합니다.
 
-스테이징 버퍼를 사용하는 입력 전송은 이 연산 전에 수행합니다. 입력 복사와 연산을 연결하는 명령 구성은 [실행 흐름](03-usage/execution-pipeline.md)을 참조하십시오.
+스테이징 버퍼를 사용하는 입력 전송은 이 연산 전에 수행합니다. 입력을 언제 올리는지는 [텐서: 값 넣기](03-usage/tensor.md#3-값-넣기)에 있습니다.
 
 [Activation 셰이더](../../vai/shaders/activation.comp)의 워크그룹 크기는 256입니다. `dispatch2(N)`은 이 크기에 맞춰 그룹 수를 계산하고, 셰이더의 `if (i >= N) return;`이 범위를 벗어난 인보케이션을 종료합니다.
 
@@ -327,4 +327,4 @@ GPU가 사용 중인 버퍼나 디스크립터 셋을 변경하거나, 실행 �
 
 디스크립터의 연결 정보를 바꿀 때는 그 셋을 사용하는 커맨드 버퍼도 다시 기록합니다. 셋만 갱신한 뒤 기존 명령을 그대로 재제출하면 명령이 무효화되어 있을 수 있습니다. [디스크립터 갱신 규칙](https://docs.vulkan.org/refpages/latest/refpages/source/vkUpdateDescriptorSets.html)
 
-vAi가 입력 변경을 감지하고 이전 작업을 기다린 뒤 재기록하는 조건은 [실행 흐름](03-usage/execution-pipeline.md)의 반복 추론과 명령 재사용 절을 참조하십시오.
+vAi가 다시 기록하는 조건은 [신경망: 다시 기록하는 조건](03-usage/neural-net.md#71-다시-기록하는-조건)에 있습니다.
