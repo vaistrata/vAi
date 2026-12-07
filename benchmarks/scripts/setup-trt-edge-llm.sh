@@ -9,6 +9,10 @@
 # benchmarks/pi05/scripts/export-trt.sh builds the engines, with the exporter
 # it installs from the source this script keeps.
 #
+# Patches that source's exporter to export pi05_libero at the checkpoint's
+# 50-action chunk, which the benches run, instead of openpi's 10. The patch
+# changes Python only, so the libraries and tools are upstream's.
+#
 # Needs Linux, git, cmake, a CUDA-compatible C++17 compiler, Python 3 with venv
 # (Ubuntu: python3-venv), CUDA 12 or 13 (nvcc; CUDA_HOME if it is not on PATH),
 # a TensorRT C++ SDK built for that CUDA, with its plugins and ONNX parser
@@ -126,6 +130,47 @@ link_install() {
     ln -sfnT "$PREFIX" "$LINK"
 }
 
+# pi05_libero's action horizon in the exporter: the checkpoint's 50-action chunk.
+# Upstream has no option for it, and refuses a horizon that differs from the
+# checkpoint's n_action_steps (10) unless it matches its chunk_size (50).
+HORIZON_PATCH=$(cat <<'PATCH'
+diff --git a/tensorrt_edgellm/models/pi05/policy_assets.py b/tensorrt_edgellm/models/pi05/policy_assets.py
+--- a/tensorrt_edgellm/models/pi05/policy_assets.py
++++ b/tensorrt_edgellm/models/pi05/policy_assets.py
+@@ -82,7 +82,8 @@ OPENPI_POLICY_CONTRACTS = {
+         "adapter": "libero",
+         "state_dim": 8,
+         "action_dim": 7,
+-        "action_horizon": 10,
++        # vAi benches: the checkpoint's 50-action chunk (LeRobot chunk_size), not openpi's 10.
++        "action_horizon": 50,
+         "discrete_state_input": False,
+         "cameras":
+         (("observation/image", True), ("observation/wrist_image", True)),
+@@ -302,7 +303,8 @@ def _check_horizon(checkpoint: str, config: dict, name: str) -> None:
+     if declared is None:
+         return
+     expected = OPENPI_POLICY_CONTRACTS[name]["action_horizon"]
+-    if int(declared) != expected:
++    # vAi benches: also accept the checkpoint's chunk_size, 50 on pi05_libero_base.
++    if int(declared) != expected and int(config.get("chunk_size", -1)) != expected:
+         raise ValueError(
+             f"{checkpoint} declares an action horizon of {int(declared)}, but "
+             f"{name} is a {expected}-step configuration; the checkpoint and the "
+PATCH
+)
+
+# Each of these does nothing when the patch is already in that state.
+patch_exporter() {
+    git -C "$SRC" apply --reverse --check - <<<"$HORIZON_PATCH" 2>/dev/null && return
+    git -C "$SRC" apply - <<<"$HORIZON_PATCH"
+    echo "      patched the exporter: pi05_libero exports at a 50-action chunk"
+}
+unpatch_exporter() {
+    git -C "$SRC" apply --reverse --check - <<<"$HORIZON_PATCH" 2>/dev/null || return 0
+    git -C "$SRC" apply --reverse - <<<"$HORIZON_PATCH"
+}
+
 #------------------------------------------------------------------------------
 # Already installed?
 #
@@ -135,6 +180,8 @@ if [ -f "$PREFIX/.installed" ]; then
     installedArch="$(cat "$PREFIX/.cuda-arch" 2>/dev/null || true)"
     if [ $FORCE -eq 0 ] && [ "$installedArch" = "$CUDA_ARCH" ]; then
         link_install    # restore the link if it was removed by hand
+        # An install made before the patch existed gets it here, without a rebuild.
+        if [ -d "$SRC/.git" ]; then patch_exporter; fi
         echo "TensorRT Edge-LLM $TAG (SM $CUDA_ARCH) is already installed at $PREFIX ($(cat "$PREFIX/.installed"))"
         echo "(re-run with --force to rebuild it)"
         exit 0
@@ -195,6 +242,8 @@ if [ -d "$SRC/.git" ]; then
     [ "$(git -C "$SRC" remote get-url origin)" = "https://github.com/NVIDIA/TensorRT-Edge-LLM.git" ] || {
         echo "unexpected origin in $SRC" >&2; exit 1;
     }
+    # The patch is this script's own change, so it does not count as a local change.
+    unpatch_exporter
     git -C "$SRC" diff --quiet && git -C "$SRC" diff --cached --quiet || {
         echo "tracked source changes in $SRC; commit or stash them before updating" >&2; exit 1;
     }
@@ -219,6 +268,7 @@ COMMIT="$(git -C "$SRC" rev-parse HEAD)"
 echo "      $TAG commit: $COMMIT"
 
 git -C "$SRC" submodule update --init --recursive --depth 1
+patch_exporter
 
 #------------------------------------------------------------------------------
 # Build: the CuTe DSL kernels, in an isolated build-only Python environment,
