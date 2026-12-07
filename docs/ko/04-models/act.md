@@ -133,7 +133,7 @@ input -            mhAttn - norm1 -            ffn - norm2;
 input - "residual"/mhAttn;  norm1 - "residual"/ffn;
 ```
 
-별도 `Add`를 두지 않고 `mhAttn`과 `ffn`의 마지막 투영이 `acceptResidual`로 잔차를 받아 더한 뒤, `norm1`과 `norm2`가 정규화합니다.
+별도 `Add`를 두지 않고 `mhAttn`과 `ffn`의 마지막 투영이 `residual` 슬롯으로 잔차를 받아 더한 뒤, `norm1`과 `norm2`가 정규화합니다.
 
 #### MultiHeadAttention
 

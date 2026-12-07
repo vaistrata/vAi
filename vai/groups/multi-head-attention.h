@@ -37,7 +37,6 @@ struct MultiHeadAttentionConfig
     float qkNormEps = 0.0f;      // per-head RMS norm on Q and K, before RoPE; 0 = none
     std::optional<vai::RopeConfig> ropeCfg;   // absent: no position encoding (e.g. a ViT)
     bool crossAttention = false;              // true: Q / K / V open as separate inputs in place of in0 (Separate only)
-    bool acceptResidual = false; // open "residual" and fold its addend into the output projection
 };
 
 
@@ -112,7 +111,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
           .ropeCfg = config.ropeCfg,
       })
     , mergeOut({ Hq * Dh }, 2)
-    , projOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
+    , projOut({ .inDim = Hq * Dh, .outDim = D })
     {
         if (!config.crossAttention)
             input.emplace();
@@ -153,8 +152,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
             defineSlot("V", projV.slot("in0"));
         }
 
-        if (config.acceptResidual)
-            defineSlot("residual", projOut.slot("residual"));
+        defineSlot("residual", projOut.slot("residual"));
 
         defineSlot("out0", projOut.slot("out0"));
     }
@@ -236,7 +234,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
           .vHeadOffset = laysOutKv(config) ? 0u : Hq + Hkv,
       })
     , mergeOut({ Hq * Dh }, 2)
-    , projOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
+    , projOut({ .inDim = Hq * Dh, .outDim = D })
     {
         // One projection reads one input, so it has no Q / K / V of its own.
         VAI_ASSERT(!config.crossAttention);
@@ -276,8 +274,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
 
         defineSlot("in0", projQKV.slot("in0"));
 
-        if (config.acceptResidual)
-            defineSlot("residual", projOut.slot("residual"));
+        defineSlot("residual", projOut.slot("residual"));
 
         defineSlot("out0", projOut.slot("out0"));
     }

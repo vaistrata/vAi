@@ -60,21 +60,19 @@ struct DecoderLayer : public vai::NodeGroup
           .numKVHeads = base.numKVHeads,
           .kvCacheSize = kvCacheSize,
           .kvCacheDtype = kvCacheDtype,
-          .acceptResidual = true,
       })
     , crossNorm({ .eps = base.normEps })
     , crossQ({ .inDim = base.embedDim, .outDim = base.embedDim })
     , splitQ(std::vector<int64_t>{ -1, base.numQHeads, base.headDim })
     , crossAttn({ .headDim = base.headDim, .numQHeads = base.numQHeads })
     , mergeOut(std::vector<int64_t>{ -1, base.embedDim })
-    , crossOut({ .inDim = base.embedDim, .outDim = base.embedDim, .acceptResidual = true })
+    , crossOut({ .inDim = base.embedDim, .outDim = base.embedDim })
     , ffnNorm({ .eps = base.normEps })
     , ffn({
           .inDim = base.embedDim,
           .hiddenDim = base.ffnHiddenDim,
           .outDim = base.embedDim,
           .actType = base.ffnActType,
-          .acceptResidual = true,
       })
     {
         // clang-format off

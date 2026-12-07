@@ -133,7 +133,7 @@ input -            mhAttn - norm1 -            ffn - norm2;
 input - "residual"/mhAttn;  norm1 - "residual"/ffn;
 ```
 
-Instead of a separate `Add`, the last projections of `mhAttn` and `ffn` accept the residual through `acceptResidual` and add it, and `norm1` and `norm2` normalize the sums.
+Instead of a separate `Add`, the last projections of `mhAttn` and `ffn` take the residual through their `residual` slot and add it, and `norm1` and `norm2` normalize the sums.
 
 #### MultiHeadAttention
 

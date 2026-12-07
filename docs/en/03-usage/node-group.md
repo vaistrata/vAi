@@ -12,18 +12,12 @@ struct FeedForward : public vai::NodeGroup {
 
     FeedForward(Config config)
     : fc1({ .inDim = config.inDim, .outDim = config.hiddenDim, .actType = config.actType })
-    , fc2({
-          .inDim = config.hiddenDim,
-          .outDim = config.outDim,
-          .acceptResidual = config.acceptResidual,
-          .scalarScale = config.scalarScale,
-      })
+    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim, .scalarScale = config.scalarScale })
     {
         fc1 - fc2;                            // 2
 
         defineSlot("in0", fc1.slot("in0"));   // 3
-        if (config.acceptResidual)
-            defineSlot("residual", fc2.slot("residual"));
+        defineSlot("residual", fc2.slot("residual"));
         defineSlot("out0", fc2.slot("out0"));
     }
 };

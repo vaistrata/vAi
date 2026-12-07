@@ -34,7 +34,7 @@ namespace vai::group {
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // ConvNorm - a conv, its norm, and the activation after them
-// Input : in0 [..., Ci, H, W], residual [..., Co, H / stride, W / stride] when accepted
+// Input : in0 [..., Ci, H, W], residual [..., Co, H / stride, W / stride] when wired
 // Output: out0 [..., Co, H / stride, W / stride]
 //
 // out0 = activation(norm(conv(in0)) + residual)
@@ -48,14 +48,13 @@ struct ConvNorm : public vai::NodeGroup
     std::optional<vai::node::GroupNorm> norm;
 
     ConvNorm(const ResNetConfig& config, uint32_t inChannels, uint32_t outChannels, uint32_t kernelSize,
-             uint32_t stride, vai::ActType actType, bool acceptResidual = false)
+             uint32_t stride, vai::ActType actType)
     : conv(config.norm == ResNetNorm::BatchNorm
         ? vai::node::Convolution::Config{
             .inChannels = inChannels,
             .outChannels = outChannels,
             .kernelSize = kernelSize,
             .stride = stride,
-            .acceptResidual = acceptResidual,
             .residualOrder = vai::ResidualOrder::BeforeActivation,
             .actType = actType,
         }
@@ -71,7 +70,6 @@ struct ConvNorm : public vai::NodeGroup
             norm.emplace(vai::node::GroupNorm::Config{
                 .groups = outChannels / config.groupNormWidth,
                 .eps = config.normEps,
-                .acceptResidual = acceptResidual,
                 .residualOrder = vai::ResidualOrder::BeforeActivation,
                 .actType = actType,
                 .inPlace = true,
@@ -84,8 +82,7 @@ struct ConvNorm : public vai::NodeGroup
 
         vai::Node& last = norm ? static_cast<vai::Node&>(*norm) : conv;
         defineSlot("in0", conv.slot("in0"));
-        if (acceptResidual)
-            defineSlot("residual", last.slot("residual"));
+        defineSlot("residual", last.slot("residual"));
         defineSlot("out0", last.slot("out0"));
     }
 };
@@ -109,7 +106,7 @@ struct BasicBlock : public vai::NodeGroup
 
     BasicBlock(const ResNetConfig& config, uint32_t inChannels, uint32_t planes, uint32_t stride)
     : conv1(config, inChannels, planes, 3, stride, vai::ActType::Relu)
-    , conv2(config, planes, planes, 3, 1, vai::ActType::Relu, true)
+    , conv2(config, planes, planes, 3, 1, vai::ActType::Relu)
     {
         if (stride != 1u || inChannels != planes)
             shortcut.emplace(config, inChannels, planes, 1, stride, vai::ActType::None);
@@ -148,7 +145,7 @@ struct Bottleneck : public vai::NodeGroup
     Bottleneck(const ResNetConfig& config, uint32_t inChannels, uint32_t planes, uint32_t stride)
     : conv1(config, inChannels, planes, 1, 1, vai::ActType::Relu)
     , conv2(config, planes, planes, 3, stride, vai::ActType::Relu)
-    , conv3(config, planes, planes * expansion, 1, 1, vai::ActType::Relu, true)
+    , conv3(config, planes, planes * expansion, 1, 1, vai::ActType::Relu)
     {
         if (stride != 1u || inChannels != planes * expansion)
             shortcut.emplace(config, inChannels, planes * expansion, 1, stride, vai::ActType::None);

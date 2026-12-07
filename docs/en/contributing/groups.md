@@ -10,7 +10,7 @@ The main example in this guide is [`FeedForward`](../../../vai/groups/feed-forwa
 
 First decide which `Node` objects to combine into a group. Then define the inputs that supply data to the group and the outputs that return results. Specify a name, shape, and dtype for each input and output.
 
-For example, `FeedForward` combines two `Linear` `Node` objects and an activation computation. Its basic computation is `fc2(activation(fc1(in0)))`. This section starts with the simple configuration `acceptResidual = false`; section 5 covers the additional input.
+For example, `FeedForward` combines two `Linear` `Node` objects and an activation computation. Its basic computation is `fc2(activation(fc1(in0)))`. This section starts without the `residual` input; section 5 covers it.
 
 | Item | `FeedForward` example |
 |---|---|
@@ -18,7 +18,7 @@ For example, `FeedForward` combines two `Linear` `Node` objects and an activatio
 | Intermediate result | `[..., hiddenDim]` |
 | Output | `out0 [..., outDim]` |
 | dtype | The `Linear` outputs in this example use the engine's default output dtype |
-| Computation settings | Input, hidden, and output dimensions, activation function, and whether to accept a residual input |
+| Computation settings | Input, hidden, and output dimensions, activation function, and the scale of `fc2` |
 
 `...` means that the leading axes are preserved. For example, an input of `[T, inDim]` produces an output of `[T, outDim]`. Specify any dtype and dimension size restrictions according to the conditions supported by the internal `Node` objects.
 
@@ -38,7 +38,6 @@ struct Config {
     uint32_t hiddenDim;
     uint32_t outDim;
     vai::ActType actType = vai::ActType::None;
-    bool acceptResidual = false;
     float scalarScale = 1.0f;
 };
 ```
@@ -132,12 +131,7 @@ struct FeedForward : public vai::NodeGroup
 
     FeedForward(Config config)
     : fc1({ .inDim = config.inDim, .outDim = config.hiddenDim, .actType = config.actType })
-    , fc2({
-          .inDim = config.hiddenDim,
-          .outDim = config.outDim,
-          .acceptResidual = config.acceptResidual,
-          .scalarScale = config.scalarScale,
-      })
+    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim, .scalarScale = config.scalarScale })
     {
         // ... Connections from section 4 and slot exposure from section 5
     }
@@ -284,8 +278,7 @@ The first argument of `defineSlot()` is the name used outside the group. The sec
 
 ```cpp
 defineSlot("in0", fc1.slot("in0"));
-if (config.acceptResidual)
-    defineSlot("residual", fc2.slot("residual"));
+defineSlot("residual", fc2.slot("residual"));
 defineSlot("out0", fc2.slot("out0"));
 ```
 
@@ -295,21 +288,21 @@ defineSlot("out0", fc2.slot("out0"));
 |---|---|---|
 | `in0` | `in0` of `fc1` | Always exposed |
 | `out0` | `out0` of `fc2` | Always exposed |
-| `residual` | `residual` of `fc2` | `acceptResidual = true` |
+| `residual` | `residual` of `fc2` | Always exposed, applied only when connected |
 
 Register one internal slot per external name. Registering the same name again does not add a connection target. To split input into multiple paths, connect one internal output to multiple inputs as in section 4.
 
-### 5.2 Expose and connect conditional inputs
+### 5.2 Expose and connect optional inputs
 
-Expose a slot added by a setting only when that condition is met. In this example, constructing the group with `acceptResidual = true` adds the `residual` input. Its value is added to the result of `fc2`. The model or parent group must also connect a path that supplies a value to this additional exposed input.
+An input the internal `Node` applies only when connected, such as `residual`, is exposed without a setting. Its value is added to the result of `fc2` when the model or parent group connects a path that supplies it. The slot of a member constructed only under a setting (section 3.3) is exposed under the same condition.
 
-The following example illustrates an external connection. `ffn` is a group constructed with `acceptResidual = true`, and `residualSource` is a `Node` that outputs the value to add.
+The following example illustrates an external connection. `residualSource` is a `Node` that outputs the value to add.
 
 ```cpp
 residualSource - "residual"/ffn;
 ```
 
-With `acceptResidual = false`, this input is not exposed. Specify the input's shape and dtype conditions along with the condition for exposing it. These conditions follow the requirements of the connected internal `Node`. In this example, `residual` uses the same dtype as the group output. See the [`Linear` implementation](../../../vai/nodes/linear.h) for supported shapes.
+Left unconnected, `fc2` adds nothing. Specify the input's shape and dtype conditions. These conditions follow the requirements of the connected internal `Node`. In this example, `residual` uses the same dtype as the group output. See the [`Linear` implementation](../../../vai/nodes/linear.h) for supported shapes.
 
 ### 5.3 Expose subgroup slots
 

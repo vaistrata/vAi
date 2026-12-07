@@ -13,7 +13,7 @@ namespace vai::node {
   scale / shift   [D] (or [1, D] as an input), each applied when present: a
                  parameter the loader filled, or an input wired upstream under
                  Config::coeffsAsInputs (e.g. pi0.5's adaRMS)
-  residual       [..., D] as out0, an input under Config::acceptResidual
+  residual       [..., D] as out0, added to the output when wired
 
   O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[j]) (+ residual[i, j])
 
@@ -42,6 +42,7 @@ public:
         vai::Dtype wDtype   = vai::Dtype::None;
         bool hasScale = false;
         bool hasShift = false;
+        bool hasResidual = false;
 
         bool operator==(const PipeParams&) const = default;
     };
@@ -49,7 +50,6 @@ public:
     struct Config {
         float eps = 1e-5f;
         bool coeffsAsInputs = false;   // scale / shift are inputs, not parameters
-        bool acceptResidual = false;   // input "residual", added to the output
         bool inPlace = false;          // out0 is in0
         uint32_t rowOffset = 0;        // with rowCount: rows of each [N, D] ahead of the first normalized
         uint32_t rowCount = 0;         // rows normalized of each [N, D]; 0: every row
@@ -62,6 +62,8 @@ public:
     // The loader filled it, or under coeffsAsInputs it is wired.
     bool hasScale() const { return (*this)["scale"].validShape(); }
     bool hasShift() const { return (*this)["shift"].validShape(); }
+    // The graph wires it.
+    bool hasResidual() const { return (*this)["residual"].validShape(); }
 
 private:
     PipeParams pipeParams;
@@ -103,8 +105,7 @@ inline RmsNorm::RmsNorm(Config config)
     const NodeSlot::Type wSlot = config_.coeffsAsInputs ? NodeSlot::input : NodeSlot::persistent;
     addSlot("scale", wSlot);
     addSlot("shift", wSlot);
-    if (config_.acceptResidual)
-        addSlot("residual", NodeSlot::input);
+    addSlot("residual", NodeSlot::input);
 }
 
 inline void RmsNorm::prepare()
@@ -148,7 +149,7 @@ inline void RmsNorm::prepare()
     const Dtype iDtype = inTen.dtype();
     if (config_.inPlace)   // in-place reads and writes the same buffer
         VAI_ASSERT(oDtype == iDtype);
-    if (config_.acceptResidual)
+    if (hasResidual())
     {
         const Tensor& rTen = (*this)["residual"];
         VAI_ASSERT(rTen.shape() == (config_.inPlace ? shape : outShape));
@@ -158,6 +159,7 @@ inline void RmsNorm::prepare()
     PipeParams p = rmsTuning(featSize, iDtype, wDtype, config_.inPlace ? iDtype : oDtype, device());
     p.hasScale = scaleTen != nullptr;
     p.hasShift = shiftTen != nullptr;
+    p.hasResidual = hasResidual();
     if (!pipe || p != pipeParams)
     {
         pipeParams = p;
@@ -167,7 +169,7 @@ inline void RmsNorm::prepare()
             eva::constant_id<1>(p.sgReduce ? 1u : 0u),           // sgReduce
             eva::constant_id<2>(p.hasScale ? 1u : 0u),           // hasScale
             eva::constant_id<3>(p.hasShift ? 1u : 0u),           // hasShift
-            eva::constant_id<4>(config_.acceptResidual ? 1u : 0u),  // hasResidual
+            eva::constant_id<4>(p.hasResidual ? 1u : 0u),        // hasResidual
             eva::constant_id<5>(config_.inPlace ? 1u : 0u),      // inPlace
             eva::constant_id<SPEC_ID_TYPE_O>(config_.inPlace ? iDtype : oDtype),   // typeO
             eva::constant_id<SPEC_ID_TYPE_I>(iDtype),            // typeI
@@ -188,7 +190,7 @@ inline void RmsNorm::run(eva::CommandBuffer cmdBuff)
     auto inBuf = config_.inPlace ? eva::Buffer() : (*this)["in0"].buffer();
     auto scaleBuf = pipeParams.hasScale ? (*this)["scale"].buffer() : eva::Buffer();
     auto shiftBuf = pipeParams.hasShift ? (*this)["shift"].buffer() : eva::Buffer();
-    auto resBuf = config_.acceptResidual ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
+    auto resBuf = pipeParams.hasResidual ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
 
     descSet.write({ outBuf, inBuf, scaleBuf, shiftBuf, resBuf });
 

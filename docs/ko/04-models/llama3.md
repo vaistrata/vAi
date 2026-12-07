@@ -76,7 +76,7 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `acceptResidual`로 받아 커널 안에서 더합니다.
+별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `residual` 슬롯으로 받아 커널 안에서 더합니다.
 `lastRow`와 `gate`는 설정에 따라 생기는 `optional` 멤버이고, 없으면 연결에서 빠집니다. Llama 3는 마지막 블록에만 `lastRow`를 두어, 다음 토큰을 정하는 마지막 행만 FFN으로 보냅니다. `gate`는 `prefillChunk`를 지정했을 때 마지막 블록에 생기고, 토큰을 내지 않는 조각에서는 닫혀서 FFN 이후의 계산을 건너뜁니다.
 
 #### MultiHeadAttention
@@ -91,7 +91,7 @@ input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - pro
 
 `normQ`와 `normK`는 QK 정규화를 쓰는 모델에서만 생기는 `optional` 멤버이고, Llama 3에서는 생기지 않습니다.
 
-`projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
+`projOut`이 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
 
 모델은 이번 입력의 첫 토큰 위치를 `Rope::setStartPos()`로 연결합니다. RoPE는 이 시작 위치에 입력 안의 토큰 인덱스를 더해 회전 위치를 구합니다.
 
@@ -103,7 +103,7 @@ input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - pro
 gateValue - gatedMul - out;   // 2048 -> 16384 -> 8192 -> 2048
 ```
 
-`out`도 `acceptResidual = true`로, 블록의 잔차를 `residual`로 받습니다.
+`out`도 블록의 잔차를 `residual`로 받습니다.
 
 ### 사용 노드
 

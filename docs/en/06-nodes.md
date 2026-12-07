@@ -409,7 +409,6 @@ Source: [`vai/nodes/convolution.h`](../../vai/nodes/convolution.h)
 | `outChannels` | `uint32_t` | Not specified |  |
 | `kernelSize` | `uint32_t` | Not specified |  |
 | `stride` | `uint32_t` | Not specified |  |
-| `acceptResidual` | `bool` | `false` | input "residual" |
 | `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 
@@ -418,7 +417,7 @@ Source: [`vai/nodes/convolution.h`](../../vai/nodes/convolution.h)
 The "scale" and "bias" slots always exist; each applies only when the weight
 loader filled it. Odd kernels use symmetric same-padding, so each spatial
 output size is ceil(inputSize / stride).
-acceptResidual opens the "residual" input (input dtype), added after the activation
+The "residual" input (input dtype) applies when wired, added after the activation
 or, with ResidualOrder::BeforeActivation, before it.
 The axes ahead of Ci are a batch of images. The plan is one image's; every
 dispatch stacks the images on its z axis, and each kernel offsets its buffers
@@ -652,7 +651,6 @@ Source: [`vai/nodes/group-norm.h`](../../vai/nodes/group-norm.h)
 | `groups` | `uint32_t` | Not specified |  |
 | `eps` | `float` | `1e-5f` |  |
 | `coeffsAsInputs` | `bool` | `false` | scale / shift are inputs, not parameters |
-| `acceptResidual` | `bool` | `false` | input "residual" |
 | `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `inPlace` | `bool` | `false` | out0 is in0 |
@@ -662,8 +660,8 @@ Source: [`vai/nodes/group-norm.h`](../../vai/nodes/group-norm.h)
 The channel axis is third from the end; the axes before it are independent
 samples. scale / shift [C] are parameters, or inputs under coeffsAsInputs
 (e.g. AdaGN's timestep modulation); shift applies when present, filled by
-the loader or wired. acceptResidual opens the "residual" input (input
-dtype), added after the activation or, with ResidualOrder::BeforeActivation,
+the loader or wired. The "residual" input (input dtype) applies when wired,
+added after the activation or, with ResidualOrder::BeforeActivation,
 before it. The channels split into `groups` consecutive groups; each group's statistics
 are computed at run time over its C/groups channels and all of their spatial
 positions (unlike BatchNorm, which reads μ/σ² trained offline). One
@@ -828,7 +826,6 @@ Source: [`vai/nodes/layer-norm.h`](../../vai/nodes/layer-norm.h)
 |---|---|---|---|
 | `eps` | `float` | `1e-5f` |  |
 | `coeffsAsInputs` | `bool` | `false` | scale / shift are inputs, not parameters |
-| `acceptResidual` | `bool` | `false` | input "residual", added to the output |
 | `inPlace` | `bool` | `false` | out0 is in0 |
 
 **Behavior and constraints**
@@ -836,6 +833,7 @@ Source: [`vai/nodes/layer-norm.h`](../../vai/nodes/layer-norm.h)
 scale / shift   [D] (or [1, D] as an input); parameters, or inputs computed
 upstream under Config::coeffsAsInputs (e.g. DiT's adaLN).
 shift applies when present: filled by the loader, or wired.
+residual        [..., D] as out0, added to the output when wired.
 
 O[i, j] = (I[i, j] - mean(I[i, :])) * rsqrt(var(I[i, :]) + eps) * scale[j] + shift[j]
 
@@ -878,7 +876,7 @@ Source: [`vai/nodes/linear.h`](../../vai/nodes/linear.h)
 | Slot | Type | Notes |
 |---|---|---|
 | `in0` | input |  |
-| `residual` | input | Present depending on config |
+| `residual` | input |  |
 | `out0` | output |  |
 | `bias` | persistent |  |
 | `weight` | persistent |  |
@@ -891,7 +889,6 @@ Source: [`vai/nodes/linear.h`](../../vai/nodes/linear.h)
 |---|---|---|---|
 | `inDim` | `uint32_t` | Not specified |  |
 | `outDim` | `uint32_t` | Not specified |  |
-| `acceptResidual` | `bool` | `false` | input "residual" |
 | `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `scalarScale` | `float` | `1.0f` | s, right after the activation |
@@ -943,8 +940,8 @@ s is Config::scalarScale (e.g. dt of an Euler step x + dt · v), 1 by default.
 
 "bias" (its own dtype) is a parameter and "residual" R (oDtype) an input. Each is
 [M, N] or rows that repeat over M: [N], or one image's position table under
-a batch. The "bias" slot always exists; the bias applies only when the
-weight loader filled it.
+a batch. Both slots always exist; the bias applies only when the weight loader
+filled it, the residual only when it is wired.
 
 **Kernels**
 
@@ -1150,7 +1147,6 @@ Source: [`vai/nodes/rms-norm.h`](../../vai/nodes/rms-norm.h)
 |---|---|---|---|
 | `eps` | `float` | `1e-5f` |  |
 | `coeffsAsInputs` | `bool` | `false` | scale / shift are inputs, not parameters |
-| `acceptResidual` | `bool` | `false` | input "residual", added to the output |
 | `inPlace` | `bool` | `false` | out0 is in0 |
 | `rowOffset` | `uint32_t` | `0` | with rowCount: rows of each [N, D] ahead of the first normalized |
 | `rowCount` | `uint32_t` | `0` | rows normalized of each [N, D]; 0: every row |
@@ -1160,7 +1156,7 @@ Source: [`vai/nodes/rms-norm.h`](../../vai/nodes/rms-norm.h)
 scale / shift   [D] (or [1, D] as an input), each applied when present: a
 parameter the loader filled, or an input wired upstream under
 Config::coeffsAsInputs (e.g. pi0.5's adaRMS)
-residual       [..., D] as out0, an input under Config::acceptResidual
+residual       [..., D] as out0, added to the output when wired
 
 O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[j]) (+ residual[i, j])
 

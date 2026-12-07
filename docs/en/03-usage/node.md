@@ -25,7 +25,7 @@ Linear::Linear(Config config)
     addSlot("weight", NodeSlot::persistent);
     addSlot("partial", NodeSlot::temporary);   // Allocated only when using the reduce pass
     addSlot("bias", NodeSlot::persistent);
-    if (config_.acceptResidual) addSlot("residual", NodeSlot::input);
+    addSlot("residual", NodeSlot::input);
 }
 ```
 
@@ -50,7 +50,7 @@ Attention::Attention(Config config)
 }
 ```
 
-The slot configuration can depend on the options. `Linear` has `residual` only when `acceptResidual` is set. Its `bias` slot always exists and applies only when the weights fill it. Attention's cache slots exist only when `kvCacheSize > 0`. The `partial` slot, omitted from the diagram, is an internal buffer for the operation. It is not used for graph input or output connections.
+The slot configuration can depend on the options. Attention's cache slots exist only when `kvCacheSize > 0`. `Linear`'s `bias` and `residual` slots always exist: the bias applies only when the weights fill it, and the residual only when it is connected. The `partial` slot, omitted from the diagram, is an internal buffer for the operation. It is not used for graph input or output connections.
 
 ## 1. Slots
 

@@ -111,7 +111,6 @@ struct TransformerBlock : public vai::NodeGroup
                 .hiddenDim = base.ffnHiddenDim,
                 .outDim = base.embedDim,
                 .actType = base.ffnActType,
-                .acceptResidual = true,
             };
         else
             return GatedFeedForward::Config{
@@ -119,7 +118,6 @@ struct TransformerBlock : public vai::NodeGroup
                 .hiddenDim = base.ffnHiddenDim,
                 .outDim = base.embedDim,
                 .actType = base.ffnActType,
-                .acceptResidual = true,
                 .fuseGlu = base.ffnFuseGlu,
             };
     }
@@ -135,7 +133,6 @@ struct TransformerBlock : public vai::NodeGroup
           .kvCacheDtype = config.kvCacheDtype,
           .qkNormEps = config.base.withQkNorm ? config.base.normEps : 0.0f,
           .ropeCfg = config.base.ropeCfg,
-          .acceptResidual = true,
       })
     , norm2({ .eps = config.base.normEps })
     , ffn(ffnConfig(config.base))

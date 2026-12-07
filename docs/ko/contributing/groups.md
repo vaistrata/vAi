@@ -10,7 +10,7 @@
 
 먼저 어떤 `Node`를 하나의 그룹으로 묶을지 정합니다. 그런 다음 그룹에 데이터를 넣을 입력과 결과를 받을 출력을 정합니다. 각 입력과 출력에는 이름, 형상, dtype을 명시합니다.
 
-예를 들어 `FeedForward`는 두 `Linear` `Node`와 활성화 계산을 묶어서 사용합니다. 기본 계산은 `fc2(activation(fc1(in0)))`입니다. 이 절에서는 먼저 `acceptResidual = false`인 간단한 구성을 설명하고 이후 추가 입력은 5절에서 다루겠습니다.
+예를 들어 `FeedForward`는 두 `Linear` `Node`와 활성화 계산을 묶어서 사용합니다. 기본 계산은 `fc2(activation(fc1(in0)))`입니다. 이 절에서는 먼저 `residual` 입력 없이 설명하고, 이 입력은 5절에서 다루겠습니다.
 
 | 항목 | `FeedForward` 예시 |
 |---|---|
@@ -18,7 +18,7 @@
 | 중간 결과 | `[..., hiddenDim]` |
 | 출력 | `out0 [..., outDim]` |
 | dtype | 예제의 `Linear` 출력은 엔진의 기본 출력 dtype 사용 |
-| 계산 설정 | 입력·중간·출력 차원, 활성화 함수, 잔차 입력 사용 여부 |
+| 계산 설정 | 입력·중간·출력 차원, 활성화 함수, `fc2`의 스케일 |
 
 `...`는 앞쪽의 축을 유지한다는 뜻입니다. 예를 들어 입력이 `[T, inDim]`이면 출력은 `[T, outDim]`입니다. dtype과 차원 크기에 제한이 있으면 내부 `Node`가 지원하는 조건에 맞춰 명시합니다.
 
@@ -38,7 +38,6 @@ struct Config {
     uint32_t hiddenDim;
     uint32_t outDim;
     vai::ActType actType = vai::ActType::None;
-    bool acceptResidual = false;
     float scalarScale = 1.0f;
 };
 ```
@@ -132,12 +131,7 @@ struct FeedForward : public vai::NodeGroup
 
     FeedForward(Config config)
     : fc1({ .inDim = config.inDim, .outDim = config.hiddenDim, .actType = config.actType })
-    , fc2({
-          .inDim = config.hiddenDim,
-          .outDim = config.outDim,
-          .acceptResidual = config.acceptResidual,
-          .scalarScale = config.scalarScale,
-      })
+    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim, .scalarScale = config.scalarScale })
     {
         // ... 4절의 연결과 5절의 슬롯 공개
     }
@@ -284,8 +278,7 @@ splitQ - normQ - "Q"/attn;
 
 ```cpp
 defineSlot("in0", fc1.slot("in0"));
-if (config.acceptResidual)
-    defineSlot("residual", fc2.slot("residual"));
+defineSlot("residual", fc2.slot("residual"));
 defineSlot("out0", fc2.slot("out0"));
 ```
 
@@ -295,21 +288,21 @@ defineSlot("out0", fc2.slot("out0"));
 |---|---|---|
 | `in0` | `fc1`의 `in0` | 항상 공개 |
 | `out0` | `fc2`의 `out0` | 항상 공개 |
-| `residual` | `fc2`의 `residual` | `acceptResidual = true` |
+| `residual` | `fc2`의 `residual` | 항상 공개, 연결됐을 때만 적용 |
 
 하나의 외부 이름에는 하나의 내부 슬롯을 등록합니다. 같은 이름을 다시 등록해도 연결 대상이 추가되지는 않습니다. 입력을 여러 경로로 나누려면 4절처럼 내부에서 하나의 출력을 여러 입력에 연결합니다.
 
-### 5.2 조건부 입력의 공개와 연결
+### 5.2 선택 입력의 공개와 연결
 
-설정에 따라 추가되는 슬롯은 해당 조건에서만 공개합니다. 예제에서는 `acceptResidual = true`로 그룹을 생성하면 `residual` 입력이 추가됩니다. 이 입력으로 받은 값은 `fc2`의 결과에 더합니다. 모델이나 부모 그룹은 공개된 추가 입력에도 값을 전달할 경로를 연결해야 합니다.
+`residual`처럼 내부 `Node`가 연결됐을 때만 적용하는 입력은 설정 없이 공개합니다. 모델이나 부모 그룹이 값을 전달할 경로를 연결하면, 그 값을 `fc2`의 결과에 더합니다. 설정에 따라서만 생성되는 멤버(3.3절)의 슬롯은 같은 조건에서 공개합니다.
 
-다음은 외부 연결을 설명하기 위한 작성 예시입니다. `ffn`은 `acceptResidual = true`로 생성한 그룹이고, `residualSource`는 더할 값을 출력하는 `Node`입니다.
+다음은 외부 연결을 설명하기 위한 작성 예시입니다. `residualSource`는 더할 값을 출력하는 `Node`입니다.
 
 ```cpp
 residualSource - "residual"/ffn;
 ```
 
-`acceptResidual = false`이면 이 입력은 공개되지 않습니다. 공개하는 조건과 함께 입력의 형상과 dtype 조건도 명시해야 합니다.  이 조건은 연결되는 내부 `Node`가 요구하는 조건을 따릅니다. 예제의 `residual`은 그룹 출력과 같은 dtype을 사용합니다. 허용하는 형상은 [`Linear` 구현](../../../vai/nodes/linear.h)을 참조합니다.
+연결하지 않으면 `fc2`는 아무것도 더하지 않습니다. 입력의 형상과 dtype 조건도 명시해야 합니다. 이 조건은 연결되는 내부 `Node`가 요구하는 조건을 따릅니다. 예제의 `residual`은 그룹 출력과 같은 dtype을 사용합니다. 허용하는 형상은 [`Linear` 구현](../../../vai/nodes/linear.h)을 참조합니다.
 
 ### 5.3 하위 그룹의 슬롯 공개
 

@@ -67,7 +67,6 @@ struct DecoderBlock : public vai::NodeGroup
           .hiddenDim = config.ffnHiddenDim,
           .outDim = config.embedDim,
           .actType = vai::ActType::Relu,
-          .acceptResidual = true,
       })
     , norm2({ .eps = config.normEps, .inPlace = true })
     {

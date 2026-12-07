@@ -219,21 +219,20 @@ struct Net : public vai::NeuralNet
     , stepTable({ .numRows = runtimeCfg.denoiseSteps })
     , ditCond({ .start = 0, .count = modelCfg.condRows() })
     , timeBias({ .start = modelCfg.condRows() })
-    , actionEncoder({ 
-        .actionDim = modelCfg.actionDim, 
-        .embedDim = modelCfg.action.embedDim,
-     })
-    , actionDiT({ 
-        .base = modelCfg.action, 
-        .outDim = modelCfg.hiddenDim, 
-        .actionChunk = actionChunk,
-     })
+    , actionEncoder({
+          .actionDim = modelCfg.actionDim,
+          .embedDim = modelCfg.action.embedDim,
+      })
+    , actionDiT({
+          .base = modelCfg.action,
+          .outDim = modelCfg.hiddenDim,
+          .actionChunk = actionChunk,
+      })
     , actionDecoder({
           .inDim = modelCfg.hiddenDim,
           .hiddenDim = modelCfg.hiddenDim,
           .outDim = modelCfg.actionDim,
           .actType = vai::ActType::Relu,
-          .acceptResidual = true,
           .scalarScale = 1.0f / runtimeCfg.denoiseSteps,
       })
     {

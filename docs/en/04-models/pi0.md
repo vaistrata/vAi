@@ -151,7 +151,7 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-Instead of a separate `Add`, the last projection of each sublayer accepts the residual through `acceptResidual` and adds it within the kernel.
+Instead of a separate `Add`, the last projection of each sublayer takes the residual through its `residual` slot and adds it within the kernel.
 `lastRow` and `gate` are `optional` members created by configuration; when absent, they drop out of the connection. π0 does not use `lastRow`, and places `gate` only in `languageEncoder`'s last block.
 
 #### MultiHeadAttention
@@ -165,7 +165,7 @@ input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - pro
 - **`visionEncoder`**: Q, K and V all have 16 heads. It has neither RoPE nor a KV cache, so `cacheMgr` is not created.
 - **`languageEncoder`, `actionDecoder`**: with GQA, 8 query heads share 1 K/V head, and RoPE applies only to Q and K. With an input width of 1024, `actionDecoder`'s `projQ` maps 1024 → 2048, `projK` and `projV` map 1024 → 256, and `projOut` maps 2048 back to 1024.
 
-None of the three uses QK normalization, so `normQ` and `normK` are not created. Because `projOut` has `acceptResidual = true`, it receives the block residual through `residual` and adds it to the projection result.
+None of the three uses QK normalization, so `normQ` and `normK` are not created. `projOut` receives the block residual through `residual` and adds it to the projection result.
 
 `Rope` reads the KV cache token counter, so in a decode the state and action tokens rotate by their absolute positions after the prefix.
 
@@ -177,7 +177,7 @@ The FFN of `visionEncoder`. It connects two `Linear` nodes, and GELU (tanh appro
 fc1 - fc2;   // 1152 -> 4304 -> 1152
 ```
 
-`fc2` has `acceptResidual = true` and receives the block residual through `residual`.
+`fc2` receives the block residual through `residual`.
 
 #### GatedFeedForward
 
@@ -188,7 +188,7 @@ gateValue - gatedMul - out;   // languageEncoder: 2048 -> 32768 -> 16384 -> 2048
                               // actionDecoder:   1024 -> 8192  -> 4096  -> 1024
 ```
 
-`out` also has `acceptResidual = true` and receives the block residual through `residual`.
+`out` also receives the block residual through `residual`.
 
 ### Nodes used
 

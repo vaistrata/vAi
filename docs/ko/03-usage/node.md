@@ -27,7 +27,7 @@ Linear::Linear(Config config)
     addSlot("weight", NodeSlot::persistent);
     addSlot("partial", NodeSlot::temporary);   // reduce 패스를 탈 때만 할당된다
     addSlot("bias", NodeSlot::persistent);
-    if (config_.acceptResidual) addSlot("residual", NodeSlot::input);
+    addSlot("residual", NodeSlot::input);
 }
 ```
 
@@ -52,9 +52,8 @@ Attention::Attention(Config config)
 }
 ```
 
-슬롯 구성은 옵션에 따라 달라지기도 합니다. `Linear`의 `residual`은
-`acceptResidual`일 때만 생깁니다. `bias` 슬롯은 항상 있고, 가중치가 채워졌을 때만 적용됩니다.
-Attention의 캐시 슬롯은 `kvCacheSize > 0`일 때만 생깁니다. 그림에 없는
+슬롯 구성은 옵션에 따라 달라지기도 합니다. Attention의 캐시 슬롯은 `kvCacheSize > 0`일 때만 생깁니다.
+`Linear`의 `bias`와 `residual` 슬롯은 항상 있고, bias는 가중치가 채워졌을 때만, residual은 연결됐을 때만 적용됩니다. 그림에 없는
 `partial`은 연산 내부의 버퍼입니다.그래프의 입출력 연결에는 사용하지 않습니다.
 
 ## 1. 슬롯

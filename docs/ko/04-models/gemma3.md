@@ -89,7 +89,7 @@ input - norm1 - mhAttn - norm2 - lastRow - gate/"then" - norm3 - ffn - norm4;
 input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
 ```
 
-각 서브층은 입력(`norm1`, `norm3`)과 출력(`norm2`, `norm4`) 양쪽에서 정규화합니다. 출력 쪽 norm이 `acceptResidual`로 잔차를 받아, 별도 `Add` 없이 커널 안에서 정규화한 뒤에 더합니다.
+각 서브층은 입력(`norm1`, `norm3`)과 출력(`norm2`, `norm4`) 양쪽에서 정규화합니다. 출력 쪽 norm이 `residual` 슬롯으로 잔차를 받아, 별도 `Add` 없이 커널 안에서 정규화한 뒤에 더합니다.
 `lastRow`와 `gate`는 마지막 블록에만 있습니다. `lastRow`는 다음 토큰을 정하는 마지막 행만 FFN으로 보내고, `gate`는 토큰을 내지 않는 조각에서 닫혀서 `norm3` 이후의 계산을 건너뜁니다.
 
 #### MultiHeadAttention

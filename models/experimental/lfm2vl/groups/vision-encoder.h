@@ -92,7 +92,6 @@ struct VisionEncoder : public vai::NodeGroup
     : patchEmbed({
           .inDim = 3 * config.patchSize * config.patchSize,
           .outDim = config.base.embedDim,
-          .acceptResidual = true,
       })
     , encoder({ .base = config.base })
     , connector({

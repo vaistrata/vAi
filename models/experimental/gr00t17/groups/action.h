@@ -48,7 +48,6 @@ struct ActionEncoder : public vai::NodeGroup
     : w12({
           .inDim = config.actionDim,
           .outDim = config.embedDim,
-          .acceptResidual = true,
           .residualOrder = vai::ResidualOrder::BeforeActivation,
           .actType = vai::ActType::Silu,
       })
@@ -66,7 +65,7 @@ struct ActionEncoder : public vai::NodeGroup
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
-// KvProjection -the keys and values of every cross-attention block reading one context
+// KvProjection - the keys and values of every cross-attention block reading one context
 // Input: in0 [N, contextDim]
 // Output: out0 [2 * blocks * H, N, Dh], head-major: block m's H K heads, then its H V heads
 //
@@ -138,7 +137,6 @@ struct CrossAttention : public vai::NodeGroup
     , projOut({
           .inDim = config.base.numQHeads * config.base.headDim,
           .outDim = config.base.embedDim,
-          .acceptResidual = true,
       })
     {
         // clang-format off
@@ -194,7 +192,6 @@ struct ActionDiTBlock : public vai::NodeGroup
           .hiddenDim = config.base.ffnHiddenDim,
           .outDim = config.base.embedDim,
           .actType = config.base.ffnActType,
-          .acceptResidual = true,
       })
     {
         if (config.crossAttention)
@@ -205,7 +202,6 @@ struct ActionDiTBlock : public vai::NodeGroup
                 .headDim = config.base.headDim,
                 .numQHeads = config.base.numQHeads,
                 .numKVHeads = config.base.numKVHeads,
-                .acceptResidual = true,
             });
 
         // clang-format off

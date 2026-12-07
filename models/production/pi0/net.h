@@ -123,7 +123,6 @@ struct Net : public vai::NeuralNet
     , actionTimeIn({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.action.embedDim,
-          .acceptResidual = true,
           .residualOrder = vai::ResidualOrder::BeforeActivation,
           .actType = vai::ActType::Silu,
       })
@@ -143,7 +142,6 @@ struct Net : public vai::NeuralNet
     , velocityHead({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.actionDim,
-          .acceptResidual = true,
           .scalarScale = -1.0f / runtimeCfg.denoiseSteps,
       })
     {

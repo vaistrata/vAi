@@ -61,7 +61,6 @@ struct CSPLayer : public vai::NodeGroup
             .outChannels = config.hiddenChannels(),
             .kernelSize = 3,
             .stride = 1,
-            .acceptResidual = true,
             .actType = vai::ActType::Silu })
     {
         input - conv1 - repVgg0 - repVgg1 - repVgg2;

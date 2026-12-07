@@ -73,7 +73,6 @@ def test_linear_residual(m, order, tol):
         lambda: nodes.LinearNode(
             in_dim=k,
             out_dim=n,
-            accept_residual=True,
             residual_order=getattr(pyvai.ResidualOrder, order),
             act_type=pyvai.ActType.RELU,
         ),

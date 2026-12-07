@@ -75,7 +75,7 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `acceptResidual`로 받아 커널 안에서 더합니다.
+별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `residual` 슬롯으로 받아 커널 안에서 더합니다.
 `lastRow`와 `gate`는 설정에 따라 생기는 `optional` 멤버이고, 없으면 연결에서 빠집니다. GPT-2는 마지막 블록에만 `lastRow`를 두어, 다음 토큰을 정하는 마지막 행만 FFN으로 보냅니다.
 
 #### MultiHeadAttention
@@ -92,7 +92,7 @@ qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 
 `normQK`는 Q와 K의 헤드를 제자리에서 RMS 정규화하는 `optional` 멤버입니다. GPT-2는 QK 정규화를 쓰지 않으므로 생기지 않고, `qkv`는 `splitHeads`입니다.
 
-`projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
+`projOut`이 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
 
 #### FeedForward
 
@@ -102,7 +102,7 @@ qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 fc1 - fc2;   // 768 -> 3072 -> 768
 ```
 
-`fc2`도 `acceptResidual = true`로, 블록의 잔차를 `residual`로 받습니다.
+`fc2`도 블록의 잔차를 `residual`로 받습니다.
 
 ### 사용 노드
 

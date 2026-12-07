@@ -25,7 +25,7 @@ def test_layer_norm_no_shift():
 
 def test_layer_norm_residual():
     check_node(
-        lambda: nodes.LayerNormNode(eps=1e-5, accept_residual=True),
+        lambda: nodes.LayerNormNode(eps=1e-5),
         {"in0": (5, 64), "residual": (5, 64)},
         lambda in0, residual, scale, shift: F.layer_norm(in0, (64,), scale, shift, 1e-5) + residual,
         params={"scale": (64,), "shift": (64,)},

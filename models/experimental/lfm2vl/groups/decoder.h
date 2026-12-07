@@ -50,7 +50,7 @@ struct ShortConvMixer : public vai::NodeGroup
     ShortConvMixer(uint32_t embedDim, uint32_t convLen)
     : inProj({ .inDim = embedDim, .outDim = 3 * embedDim })
     , shortConv({ .channels = embedDim, .convLen = convLen })
-    , outProj({ .inDim = embedDim, .outDim = embedDim, .acceptResidual = true })
+    , outProj({ .inDim = embedDim, .outDim = embedDim })
     {
         inProj - shortConv - outProj;
 
@@ -91,7 +91,6 @@ struct ShortConvBlock : public vai::NodeGroup
           .hiddenDim = base.ffnHiddenDim,
           .outDim = base.embedDim,
           .actType = base.ffnActType,
-          .acceptResidual = true,
           .fuseGlu = base.ffnFuseGlu,
       })
     {

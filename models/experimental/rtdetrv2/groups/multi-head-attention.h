@@ -35,7 +35,6 @@ struct MultiHeadAttentionConfig
     float qkNormEps = 0.0f;                    // per-head RMS norm on Q and K, before RoPE; 0 = none
     std::optional<vai::RopeConfig> ropeCfg;    // absent: no position encoding (e.g. a ViT)
     std::optional<node::Add::Config> posCfg;   // Separate only: add position before Q/K projections
-    bool acceptResidual = false;               // open "residual" and fold its addend into the output projection
 };
 }   // namespace model::experimental::rtdetrv2
 
@@ -102,7 +101,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
     , splitK({ .axis = 1, .start = Hq, .count = Hkv })
     , attn({ .headDim = Dh, .numQHeads = Hq, .numKVHeads = Hkv, .ropeCfg = config.ropeCfg })
     , mergeOut({ Hq * Dh }, 2)
-    , toOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
+    , toOut({ .inDim = Hq * Dh, .outDim = D })
     {
         // Built in place: a node's slots point back at it, so it cannot be moved in.
         if (config.posCfg)
@@ -127,8 +126,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
         defineSlot("in0", input.slot("in0"));
         if (posAdd)
             defineSlot("position", posAdd->slot("in1"));
-        if (config.acceptResidual)
-            defineSlot("residual", toOut.slot("residual"));
+        defineSlot("residual", toOut.slot("residual"));
         defineSlot("out0", toOut.slot("out0"));
     }
 };
@@ -179,7 +177,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
     , sliceV({ .axis = 1, .start = Hq + Hkv, .count = Hkv })
     , attn({ .headDim = Dh, .numQHeads = Hq, .numKVHeads = Hkv, .ropeCfg = config.ropeCfg })
     , mergeOut({ Hq * Dh }, 2)
-    , toOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
+    , toOut({ .inDim = Hq * Dh, .outDim = D })
     {
         // Built in place: a node's slots point back at it, so it cannot be moved in.
         if (config.qkNormEps > 0.0f)
@@ -200,8 +198,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
         perQKV - sliceV - "V" / attn - mergeOut - toOut;
 
         defineSlot("in0", toQKV.slot("in0"));
-        if (config.acceptResidual)
-            defineSlot("residual", toOut.slot("residual"));
+        defineSlot("residual", toOut.slot("residual"));
         defineSlot("out0", toOut.slot("out0"));
     }
 };
