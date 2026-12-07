@@ -9,7 +9,7 @@ Runs pi0.5 under vAi and a comparison framework on the same GPU and compares the
 - Conditions, and where the frameworks differ: [benchmarks/README.md](../README.md#vla-benchmarks). Their GPU APIs, precision and command submission differ, which may affect latency.
 
 > [!IMPORTANT]
-> Every bench checks one prediction against a PyTorch FP32 reference before it times any, and prints no latency when it fails the tolerances.
+> Every bench checks one prediction against a PyTorch FP32 reference before it times any. It prints the latency with the error either way; a row outside the tolerances is marked FAIL and the bench exits with status 1.
 
 ## Model preparation
 
