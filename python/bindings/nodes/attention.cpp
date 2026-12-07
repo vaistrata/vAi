@@ -46,10 +46,13 @@ static void bindAttention(nb::module_& m)
                uint32_t num_q_heads,
                uint32_t head_dim,
                uint32_t num_kv_heads,
+               bool kv_head_first,
                bool ring_keys,
                bool causal,
                std::optional<vai::RopeConfig>
-                   rope) {
+                   rope,
+               uint32_t k_head_offset,
+               uint32_t v_head_offset) {
                 requireCurrentNet("AttentionNode");
                 // The core's own check divides by the head count.
                 if (num_q_heads == 0 || head_dim == 0)
@@ -63,24 +66,35 @@ static void bindAttention(nb::module_& m)
                         throw nb::value_error("AttentionNode: head_dim must be even with rope");
                     checkRopeConfig(*rope, "AttentionNode", "rope");
                 }
+                if (kv_head_first && (k_head_offset || v_head_offset))
+                    throw nb::value_error("AttentionNode: head offsets need token-major K / V (kv_head_first=False)");
                 new (self) PyAttention(
                     vai::node::Attention::Config{
                         .headDim = head_dim,
                         .numQHeads = num_q_heads,
                         .numKVHeads = num_kv_heads ? num_kv_heads : num_q_heads,
+                        .kvHeadFirst = kv_head_first,
                         .ringKeys = ring_keys,
                         .ropeCfg = rope,
+                        .kHeadOffset = k_head_offset,
+                        .vHeadOffset = v_head_offset,
                     },
                     causal ? 1u : 0u);
             },
             nb::arg("num_q_heads"),
             nb::arg("head_dim"),
             nb::arg("num_kv_heads") = 0u,
+            nb::arg("kv_head_first") = true,
             nb::arg("ring_keys") = false,
             nb::arg("causal") = true,
             nb::arg("rope") = nb::none(),
-            "Attention over Q [..., Hq, Tq, head_dim] and K / V [..., Hkv, Tk, "
-            "head_dim], leading axes a batch, each at whatever dtype arrives; out0 is "
+            nb::arg("k_head_offset") = 0u,
+            nb::arg("v_head_offset") = 0u,
+            "Attention over token-major Q [..., Tq, H, head_dim] (H = Hq, or more: Q's heads "
+            "lead each row) and K / V [..., Hkv, Tk, head_dim] (kv_head_first, as a "
+            "CacheManagerNode lays them out), else token-major [..., Tk, H, head_dim] with K's "
+            "and V's heads k_head_offset / v_head_offset into each row; leading axes a batch, "
+            "each at whatever dtype arrives. out0 is "
             "token-major [..., Tq, Hq, head_dim]. Every row of K / V is a key, or with "
             "set_key_count() the first count rows (K / V a whole cache, one sequence). "
             "Queries align with the keys at their ends. causal=False lets a query see "

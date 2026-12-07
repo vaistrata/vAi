@@ -119,7 +119,7 @@ struct ActionDecoder : public vai::NodeGroup
     };
 
     ActionDecoder(Config config)
-    : finalNorm({ .eps = config.base.normEps, .coeffsAsInputs = true })
+    : finalNorm({ .eps = config.base.normEps, .coeffsAsInputs = true, .inPlace = true })
     {
         const uint32_t L = config.base.nBlocks;
         VAI_ASSERT(L >= 1);

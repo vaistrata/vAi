@@ -39,11 +39,13 @@ struct Config {
     uint32_t outDim;
     vai::ActType actType = vai::ActType::None;
     bool acceptResidual = false;
+    float scalarScale = 1.0f;
 };
 ```
 
 `inDim`, `hiddenDim`, `outDim`은 생성할 `Linear` `Node`의 크기를 정합니다.
 `actType`은 첫 `Linear`가 적용할 활성화 함수입니다. 기본값 `None`은 활성화 함수를 적용하지 않습니다.
+`scalarScale`은 residual을 더하기 전에 `fc2`의 결과에 곱하는 값입니다. 기본값 1은 결과를 바꾸지 않습니다.
 그룹이 값을 중복해서 정하지 않도록, 공통 값은 한 번 받아 필요한 구성요소에 전달합니다.
 
 구성의 차이는 다음 기준으로 표현합니다.
@@ -130,7 +132,12 @@ struct FeedForward : public vai::NodeGroup
 
     FeedForward(Config config)
     : fc1({ .inDim = config.inDim, .outDim = config.hiddenDim, .actType = config.actType })
-    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim, .acceptResidual = config.acceptResidual })
+    , fc2({
+          .inDim = config.hiddenDim,
+          .outDim = config.outDim,
+          .acceptResidual = config.acceptResidual,
+          .scalarScale = config.scalarScale,
+      })
     {
         // ... 4절의 연결과 5절의 슬롯 공개
     }
@@ -173,8 +180,8 @@ std::optional<vai::node::RmsNorm> normQ, normK;
 // ... 생성자 본문
 if (config.qkNormEps > 0.0f)
 {
-    normQ.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps});
-    normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps});
+    normQ.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps, .inPlace = true});
+    normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps, .inPlace = true});
 }
 ```
 
@@ -256,10 +263,10 @@ input - projV;
 `input`은 입력값을 그대로 출력하는 `Identity` `Node`의 멤버 이름입니다. 세 줄 모두 같은 `input`의 `out0`을 사용합니다. 이 출력을 `projQ`, `projK`, `projV`의 `in0`에 각각 연결해 세 경로로 나눕니다. 3절의 `optional` 멤버도 같은 연결식에 넣을 수 있습니다. 다음은 같은 구현에서 `normQ` 앞뒤의 연결만 발췌한 코드입니다.
 
 ```cpp
-splitQ - normQ - perQ;
+splitQ - normQ - "Q"/attn;
 ```
 
-`normQ`에 `Node`가 있으면 `splitQ`의 출력이 `normQ`를 거쳐 `perQ`로 전달되도록 연결합니다. 비어 있으면 `splitQ`의 `out0`을 `perQ`의 `in0`에 직접 연결합니다. 이 연결은 생성자에서 그래프를 연결할 때 정해지므로, 설정 조합마다 연결식을 따로 작성할 필요가 없습니다.
+`normQ`에 `Node`가 있으면 `splitQ`의 출력이 `normQ`를 거쳐 `attn`의 `Q`로 전달되도록 연결합니다. 비어 있으면 `splitQ`의 `out0`을 `attn`의 `Q`에 직접 연결합니다. 이 연결은 생성자에서 그래프를 연결할 때 정해지므로, 설정 조합마다 연결식을 따로 작성할 필요가 없습니다.
 
 ### 4.5 형상·dtype 조건과 계산 순서
 

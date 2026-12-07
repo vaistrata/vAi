@@ -84,9 +84,9 @@ The final projection in each sublayer accepts the residual through `acceptResidu
 With GQA, K and V are projected into fewer heads than the queries (`H == 32`, `Hkv == 8`). RoPE applies only to Q and K; V passes through unchanged.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
-input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 `normQ` and `normK` are `optional` members created only for models with QK normalization, so Llama 3 does not create them.
@@ -111,7 +111,6 @@ gateValue - gatedMul - out;   // 2048 -> 16384 -> 8192 -> 2048
 [`RmsNorm`](../06-nodes.md#rmsnorm),
 [`Linear`](../06-nodes.md#linear),
 [`Reshape`](../06-nodes.md#reshape),
-[`Permute`](../06-nodes.md#permute),
 [`Rope`](../06-nodes.md#rope),
 [`Attention`](../06-nodes.md#attention),
 [`GatedMul`](../06-nodes.md#gatedmul),

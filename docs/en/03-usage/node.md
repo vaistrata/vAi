@@ -177,9 +177,9 @@ gate/"else" - passthrough - "in0"/merge;
 Some nodes use entirely different slot names. `Attention` receives `Q`, `K`, and `V`, so all three must be specified.
 
 ```cpp
-input - projQ - splitQ - perQ - "Q"/attn - mergeOut - projOut;
-input - projK - splitK - perK - "K"/attn;
-input - projV - splitV - perV - "V"/attn;
+input - projQ - splitQ                       - "Q"/attn - mergeOut - projOut;
+input - projK - splitK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV - "V"/cacheMgr/"outV" - "V"/attn;
 ```
 
 ## 4. Node lifecycle

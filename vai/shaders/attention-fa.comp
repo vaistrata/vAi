@@ -8,6 +8,10 @@
      are fp32 or fp16 through same-binding vec4 aliases. Softmax state is fp32;
      the O accumulator follows accF16.
 
+ Q is token-major, its token rows qStride apart (Hq * Dh, or more when Q sits
+ in a wider tensor). K / V are [B, Hkv, kvRows, Dh] (kvHeadFirst), else token
+ rows kvStride apart with K's first head at kOffset and V's at vOffset.
+
  Decomposition (wgRows / wgKv / dhSplit / rowGroups = ggml Br / Bc / D_split /
  row_split): a workgroup owns a wgRows-row Q tile of one head; rowGroups split
  the rows, dhSplit adjacent lanes split the head dim, and the rest stripe the
@@ -77,6 +81,7 @@ layout(constant_id = 9) const uint limitShmem   = 0;    // unused shared memory,
 // The packed exchange also sidesteps the broken f16vec4 shuffle upstream
 // works around on old AMD Windows drivers (OLD_AMD_WINDOWS).
 layout(constant_id = 10) const uint accF16            = 0;
+layout(constant_id = 11) const uint kvHeadFirst     = 1;    // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys        = 0;    // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint typeI           = 0;    // Q dtype
 layout(constant_id = 15) const uint hasKeyCount     = 0;    // 1: the keys are the first keyCount rows
@@ -88,11 +93,11 @@ layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { vec4 bO_f32[]; };   // attention O [B, Tq, Hq, Dh]
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F16 { f16vec4 bO_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
-layout(set = 0, binding = 1) readonly buffer Q_BUF_F32 { vec4 bQ_f32[]; };   // query Q [B, Hq, Tq, Dh]
+layout(set = 0, binding = 1) readonly buffer Q_BUF_F32 { vec4 bQ_f32[]; };   // query Q [B, Tq, Hq, Dh]
 layout(set = 0, binding = 1) readonly buffer Q_BUF_F16 { f16vec4 bQ_f16[]; };
-layout(set = 0, binding = 2) readonly buffer K_BUF_F32 { vec4 bK_f32[]; };   // key   K [B, Hkv, kvRows, Dh]
+layout(set = 0, binding = 2) readonly buffer K_BUF_F32 { vec4 bK_f32[]; };   // key   K [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 2) readonly buffer K_BUF_F16 { f16vec4 bK_f16[]; };
-layout(set = 0, binding = 3) readonly buffer V_BUF_F32 { vec4 bV_f32[]; };   // value V [B, Hkv, kvRows, Dh]
+layout(set = 0, binding = 3) readonly buffer V_BUF_F32 { vec4 bV_f32[]; };   // value V [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 3) readonly buffer V_BUF_F16 { f16vec4 bV_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 4) uniform UB { uint keyCountValue; };   // hasKeyCount only
@@ -110,6 +115,10 @@ layout(push_constant) uniform PushConstants {
     uint kCount;     // KV splits (1 = no split; > 1 = two-pass with the reduce kernel)
     float scale;
     uint gridW;      // Q's RoPE, Grid2D: tokens per grid row
+    uint qStride;    // elements from one Q token row to the next
+    uint kvStride;   // elements from one K / V token row to the next (kvHeadFirst == 0)
+    uint kOffset;    // elements to K's first head in a token row (kvHeadFirst == 0)
+    uint vOffset;    // elements to V's first head in a token row (kvHeadFirst == 0)
 };
 
 #define CAUSAL_MASK_BINDING 7
@@ -184,8 +193,8 @@ vec4 readKv4(bool isV, uint i)     { return isV ? readV4(i) : readK4(i); }
 
 // K or V tile to shared (shmemStaging): a full tile copies straight, the boundary tile reads its last key
 // for the keys past it, which the exclusion compare drops. Keep the `idx = idx0 + tid` idiom ([[unroll]]
-// batching; the Q loop intentionally keeps the runtime-bound form).
-void stageKvTile(bool isV, uint jBase, bool fullTile, uint keys, uint tileBase, uint tid)
+// batching; the Q loop intentionally keeps the runtime-bound form). kvStep: vec4s from one key row to the next.
+void stageKvTile(bool isV, uint jBase, bool fullTile, uint keys, uint tileBase, uint kvStep, uint tid)
 {
     [[unroll]] for (uint idx0 = 0u; idx0 < wgKv * DH4; idx0 += wgSize)
     {
@@ -193,7 +202,7 @@ void stageKvTile(bool isV, uint jBase, bool fullTile, uint keys, uint tileBase, 
         if (idx0 + wgSize <= wgKv * DH4 || idx < wgKv * DH4)
         {
             uint c = idx / DH4, d = idx % DH4;
-            uint g = tileBase + (fullTile ? jBase + c : min(jBase + c, keys - 1u)) * DH4 + d;
+            uint g = tileBase + (fullTile ? jBase + c : min(jBase + c, keys - 1u)) * kvStep + d;
             if (stagingF16 != 0u) s_kv16[c * SHMEM_STRIDE + d] = readKv4h(isV, g);
             else s_kv32[c * SHMEM_STRIDE + d] = readKv4(isV, g);
         }
@@ -233,10 +242,13 @@ void main()
     // The sequence rode in on the grid's z, which this kernel never used, so
     // the head index stays the model's and nothing has to be divided apart.
     const uint b           = gl_WorkGroupID.z;
-    const uint qHeadBase   = b * Hq;
     const uint Hkv         = Hq / groupSize;   // KV heads one sequence's block holds
-    const uint kvHead      = b * Hkv + (packed ? wgY : wgY / groupSize);
-    const uint kvBase      = kvHead * kvRows * DH4;        // vec4 units
+    const uint kvh         = packed ? wgY : wgY / groupSize;
+    // K / V in vec4 units: one key row to the next, and this KV head's row 0 of each.
+    const uint kvStep      = (kvHeadFirst != 0u) ? DH4 : kvStride / 4u;
+    const uint kBase       = (kvHeadFirst != 0u) ? (b * Hkv + kvh) * kvRows * DH4
+                                               : (b * kvRows * kvStride + kOffset) / 4u + kvh * DH4;
+    const uint vBase       = (kvHeadFirst != 0u) ? kBase : (b * kvRows * kvStride + vOffset) / 4u + kvh * DH4;
     const uint rowBase     = rowGroup * ROWS_PER_THREAD;   // first row of my row-group (tile-local)
 
     // Q tile to shared, unscaled and turned by RoPE; rows past Tq zero-filled. NOTE: ggml
@@ -244,7 +256,7 @@ void main()
     [[unroll]] for (uint idx = tid; idx < wgRows * DH4; idx += wgSize)
     {
         uint row = idx / DH4, d = idx % DH4;
-        uint qRow = (qHeadBase + ROW_HEAD(row)) * Tq * DH4 + ROW_TOK(row) * DH4;
+        uint qRow = (b * Tq + ROW_TOK(row)) * (qStride / 4u) + ROW_HEAD(row) * DH4;
         if (ropePosType != ROPE_NONE)
         {
             vec4 q = ROW_VALID(row)
@@ -329,7 +341,8 @@ void main()
         for (uint jBase = jStart; jBase < sweepEnd; jBase += wgKv)
         {
             // This tile's rows: one shift from its positions (ring), or none.
-            const uint tileBase = kvBase - ((ringKeys != 0u) ? jBase - jBase % kvRows : 0u) * DH4;
+            const uint shift = (ringKeys != 0u) ? jBase - jBase % kvRows : 0u;
+            const uint kTile = kBase - shift * kvStep, vTile = vBase - shift * kvStep;
 
             // A full tile (workgroup-uniform) reads straight; the one tile running past the keys reads the
             // last key there, which the exclusion compare drops.
@@ -338,7 +351,7 @@ void main()
             if (shmemStaging != 0u)
             {
                 barrier();   // previous tile's V reads done with s_kv
-                stageKvTile(false, jBase, fullTile, keys, tileBase, tid);
+                stageKvTile(false, jBase, fullTile, keys, kTile, kvStep, tid);
                 barrier();
             }
 
@@ -354,7 +367,7 @@ void main()
                 [[unroll]] for (uint c = 0u; c < COLS_PER_THREAD; ++c)
                 {
                     uint j = jBase + c * COLS_PER_STEP + colLane;
-                    uint kOff = tileBase + (fullTile ? j : min(j, keys - 1u)) * DH4 + dhLane;
+                    uint kOff = kTile + (fullTile ? j : min(j, keys - 1u)) * kvStep + dhLane;
                     [[unroll]] for (uint d = 0u; d < DH4_PER_THREAD; ++d)
                     {
                         vec4 kv = readK4(kOff + d * dhSplit);
@@ -422,7 +435,7 @@ void main()
             if (shmemStaging != 0u)
             {
                 barrier();   // qk reads done with s_kv (K)
-                stageKvTile(true, jBase, fullTile, keys, tileBase, tid);
+                stageKvTile(true, jBase, fullTile, keys, vTile, kvStep, tid);
                 barrier();
             }
 
@@ -437,7 +450,7 @@ void main()
                     p[r] = exp(qk[r * COLS_PER_THREAD + c] - m[r]);
                     l[r] += p[r];
                 }
-                uint vOff = tileBase + (fullTile ? j : min(j, keys - 1u)) * DH4 + dhLane;
+                uint vOff = vTile + (fullTile ? j : min(j, keys - 1u)) * kvStep + dhLane;
                 [[unroll]] for (uint d = 0u; d < DH4_PER_THREAD; ++d)
                 {
                     vec4 v = (shmemStaging != 0u)

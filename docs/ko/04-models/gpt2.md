@@ -80,15 +80,17 @@ input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 
 #### MultiHeadAttention
 
-Q, K, V를 `{D, 3D}` 투영 하나로 계산한 뒤 헤드 축에서 세 조각으로 잘라냅니다.
+Q, K, V를 `{D, 3D}` 투영 하나로 계산합니다. `attn`은 Q를, `cacheMgr`는 K와 V를 투영 결과의 토큰 행에서 각자 놓인 자리 그대로 읽습니다.
 
 ```cpp
-projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/attn;
-                       perQKV - sliceK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-                       perQKV - sliceV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-`normQ`, `normK`도 `optional` 멤버입니다. GPT-2는 QK 정규화를 쓰지 않으므로 둘 다 생기지 않습니다.
+`normQK`는 Q와 K의 헤드를 제자리에서 RMS 정규화하는 `optional` 멤버입니다. GPT-2는 QK 정규화를 쓰지 않으므로 생기지 않고, `qkv`는 `splitHeads`입니다.
 
 `projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
 
@@ -108,7 +110,6 @@ fc1 - fc2;   // 768 -> 3072 -> 768
 [`LayerNorm`](../06-nodes.md#layernorm) ·
 [`Linear`](../06-nodes.md#linear) ·
 [`Reshape`](../06-nodes.md#reshape) ·
-[`Permute`](../06-nodes.md#permute) ·
 [`Attention`](../06-nodes.md#attention) ·
 [`Identity`](../06-nodes.md#identity) ·
 [`Slice`](../06-nodes.md#slice) ·

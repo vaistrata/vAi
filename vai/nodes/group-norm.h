@@ -33,6 +33,8 @@ namespace vai::node {
   makes the pipeline key per (dtype, group geometry), which is a handful of
   entries for a model — a ResNet-18 stage or a UNet1D level each contribute
   one, and every block inside it reuses that.
+
+  inPlace: out0 is in0, at its dtype; in0 must not be read past this node.
 =============================================================================*/
 class GroupNorm : public vai::Node
 {
@@ -64,6 +66,7 @@ public:
         bool acceptResidual = false;   // input "residual"
         vai::ResidualOrder residualOrder = vai::ResidualOrder::AfterActivation;
         vai::ActType actType = vai::ActType::None;
+        bool inPlace = false;   // out0 is in0
     } config_;
 
     GroupNorm(Config config);
@@ -150,6 +153,8 @@ inline void GroupNorm::prepare()
     VAI_ASSERT(C % config_.groups == 0u);
 
     const Dtype iDtype = inTen.dtype();
+    if (config_.inPlace)   // in-place reads and writes the same buffer
+        VAI_ASSERT(oDtype == iDtype);
     // scale / shift share typeW: the loader's dtype, or the producer's under coeffsAsInputs.
     const Dtype wDtype = scaleTen.dtype();
     VAI_ASSERT(scaleTen.isShapeOf(C));
@@ -164,7 +169,7 @@ inline void GroupNorm::prepare()
 
     const uint32_t chPerGroup = C / config_.groups;
 
-    GnTuningParams t = gnTuning(chPerGroup, HW, iDtype, oDtype, device());
+    GnTuningParams t = gnTuning(chPerGroup, HW, iDtype, config_.inPlace ? iDtype : oDtype, device());
     t.hasShift = shiftTen != nullptr;
     if (!pipe || !(t == gnParams))
     {
@@ -184,8 +189,9 @@ inline void GroupNorm::prepare()
             eva::constant_id<7>(config_.groups),                    // groups
             eva::constant_id<8>(config_.acceptResidual ? 1u : 0u),  // hasResidual
             eva::constant_id<9>((uint32_t)config_.residualOrder),   // residualOrder
+            eva::constant_id<10>(config_.inPlace ? 1u : 0u),        // inPlace
             eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t)config_.actType),
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),       // typeO
+            eva::constant_id<SPEC_ID_TYPE_O>(config_.inPlace ? iDtype : oDtype),   // typeO
             eva::constant_id<SPEC_ID_TYPE_I>(iDtype),               // typeI
             eva::constant_id<SPEC_ID_TYPE_W>(wDtype),               // typeW (scale & shift)
             eva::constant_id<SPEC_ID_ALIGNED>(t.aligned ? 1u : 0u)  // vec4 I/O
@@ -196,16 +202,16 @@ inline void GroupNorm::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = Tensor(inTen.shape(), oDtype);
+    (*this)["out0"] = config_.inPlace ? inTen : Tensor(inTen.shape(), oDtype);
 }
 
 inline void GroupNorm::run(eva::CommandBuffer cmdBuff)
 {
     auto outBuf = (*this)["out0"].buffer();
-    auto inBuf = (*this)["in0"].buffer();
+    auto inBuf = config_.inPlace ? eva::Buffer() : (*this)["in0"].buffer();
     auto scaleBuf = (*this)["scale"].buffer();
     auto shiftBuf = gnParams.hasShift ? (*this)["shift"].buffer() : eva::Buffer();
-    auto rBuf = config_.acceptResidual ? (*this)["residual"].buffer() : inBuf;
+    auto rBuf = config_.acceptResidual ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
 
     descSet.write({ outBuf, inBuf, scaleBuf, shiftBuf, rBuf });
 

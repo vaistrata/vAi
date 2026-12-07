@@ -6,8 +6,8 @@
 
      O is token-major [B, Tq, Hq, Dh]; O (typeO), Q (typeI) and K / V
      (typeKV) are fp32 or fp16. The interface (bindings, push constants,
-     key count, split-K partials, causal blocks, span, ring) is
-     attention-fa.comp's.
+     Q / K / V layouts, key count, split-K partials, causal blocks, span,
+     ring) is attention-fa.comp's.
 
  One workgroup owns 16 rows: tileTokens query tokens x the groupSize query
  heads of one KV head (row r: token r / groupSize, head r % groupSize), so a
@@ -52,6 +52,7 @@ layout(constant_id = 1) const uint tileTokens = 2;    // query tokens per workgr
 layout(constant_id = 3) const uint Dh         = 256;  // head dim
 layout(constant_id = 4) const uint qkAccF32   = 0;    // Q K^T: 0 = fp16 within 32 dims, fp32 across; 1 = fp32
 layout(constant_id = 10) const uint accF16    = 0;    // O accumulator: 0 = fp32, 1 = fp16
+layout(constant_id = 11) const uint kvHeadFirst = 1;  // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys    = 0;  // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint typeI       = 0;  // Q dtype
 layout(constant_id = 14) const uint typeKV      = 0;  // K / V dtype
@@ -62,11 +63,11 @@ layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { vec4 bO_f32[]; };   // attention O [B, Tq, Hq, Dh]
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F16 { f16vec4 bO_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
-layout(set = 0, binding = 1) readonly buffer Q_BUF_F32 { vec4 bQ_f32[]; };   // query Q [B, Hq, Tq, Dh]
+layout(set = 0, binding = 1) readonly buffer Q_BUF_F32 { vec4 bQ_f32[]; };   // query Q [B, Tq, Hq, Dh]
 layout(set = 0, binding = 1) readonly buffer Q_BUF_F16 { f16vec4 bQ_f16[]; };
-layout(set = 0, binding = 2) readonly buffer K2_BUF_F32 { vec2 bK2_f32[]; };   // key   K [B, Hkv, kvRows, Dh]
+layout(set = 0, binding = 2) readonly buffer K2_BUF_F32 { vec2 bK2_f32[]; };   // key   K [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 2) readonly buffer K2_BUF_F16 { f16vec2 bK2_f16[]; };
-layout(set = 0, binding = 3) readonly buffer V_BUF_F32 { vec4 bV_f32[]; };     // value V [B, Hkv, kvRows, Dh]
+layout(set = 0, binding = 3) readonly buffer V_BUF_F32 { vec4 bV_f32[]; };     // value V [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 3) readonly buffer V_BUF_F16 { f16vec4 bV_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 4) uniform UB { uint keyCountValue; };   // hasKeyCount only
@@ -84,6 +85,10 @@ layout(push_constant) uniform PushConstants {
     uint kCount;     // KV splits (1 = no split; > 1 = two-pass with the reduce kernel)
     float scale;
     uint gridW;      // Q's RoPE, Grid2D: tokens per grid row
+    uint qStride;    // elements from one Q token row to the next
+    uint kvStride;   // elements from one K / V token row to the next (kvHeadFirst == 0)
+    uint kOffset;    // elements to K's first head in a token row (kvHeadFirst == 0)
+    uint vOffset;    // elements to V's first head in a token row (kvHeadFirst == 0)
 };
 
 #define CAUSAL_MASK_BINDING 7
@@ -121,7 +126,8 @@ vec4 readQ4(uint i) { return (typeI == DTYPE_F32) ? bQ_f32[i] : vec4(bQ_f16[i]);
 void writeO4(uint i, vec4 v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = f16vec4(v); }
 
 // Per-invocation state the block passes share.
-uint kvBase;        // this KV head's first row
+uint kBase, vBase;  // this KV head's row 0: K in head-dim pairs, V in vec4s
+uint kvStep;        // vec4s from one key row to the next
 uint blockShift;    // ring: the block's rows sit this far below its positions
 uint keys;          // keyCount()
 uint sRow, sKey0;   // S: my row, my key group's first key in a block
@@ -132,11 +138,13 @@ f16vec4 acc16[(accF16 != 0u) ? TMP : 1u];
 
 // Keys past the last read its row, which the mask drops. A block never wraps
 // a ring, so one shift maps its positions to rows.
-uint keyRow(uint j) { return kvBase + min(j, keys - 1u) - blockShift; }
-f16vec2 kPairH(uint j, uint p) { return (typeKV == DTYPE_F32) ? f16vec2(bK2_f32[keyRow(j) * DH2 + p]) : bK2_f16[keyRow(j) * DH2 + p]; }
-vec2 kPairF(uint j, uint p) { return (typeKV == DTYPE_F32) ? bK2_f32[keyRow(j) * DH2 + p] : vec2(bK2_f16[keyRow(j) * DH2 + p]); }
-f16vec4 v4H(uint j, uint d) { return (typeKV == DTYPE_F32) ? f16vec4(bV_f32[keyRow(j) * DH4 + d]) : bV_f16[keyRow(j) * DH4 + d]; }
-vec4 v4F(uint j, uint d) { return (typeKV == DTYPE_F32) ? bV_f32[keyRow(j) * DH4 + d] : vec4(bV_f16[keyRow(j) * DH4 + d]); }
+uint keyRow(uint j) { return min(j, keys - 1u) - blockShift; }
+uint kPair(uint j, uint p) { return kBase + keyRow(j) * 2u * kvStep + p; }
+uint v4(uint j, uint d) { return vBase + keyRow(j) * kvStep + d; }
+f16vec2 kPairH(uint j, uint p) { return (typeKV == DTYPE_F32) ? f16vec2(bK2_f32[kPair(j, p)]) : bK2_f16[kPair(j, p)]; }
+vec2 kPairF(uint j, uint p) { return (typeKV == DTYPE_F32) ? bK2_f32[kPair(j, p)] : vec2(bK2_f16[kPair(j, p)]); }
+f16vec4 v4H(uint j, uint d) { return (typeKV == DTYPE_F32) ? f16vec4(bV_f32[v4(j, d)]) : bV_f16[v4(j, d)]; }
+vec4 v4F(uint j, uint d) { return (typeKV == DTYPE_F32) ? bV_f32[v4(j, d)] : vec4(bV_f16[v4(j, d)]); }
 
 // S = Q K^T for my row and my KG keys of the block at jBase.
 void scoreBlock(uint jBase)
@@ -220,8 +228,9 @@ void main()
 
     const uint tok0        = qTile * tileTokens;
     const uint Hkv         = Hq / groupSize;
-    const uint kvHead      = b * Hkv + kvh;
-    kvBase = kvHead * kvRows;
+    kvStep = (kvHeadFirst != 0u) ? DH4 : kvStride / 4u;
+    kBase  = (kvHeadFirst != 0u) ? (b * Hkv + kvh) * kvRows * DH2 : (b * kvRows * kvStride + kOffset) / 2u + kvh * DH2;
+    vBase  = (kvHeadFirst != 0u) ? (b * Hkv + kvh) * kvRows * DH4 : (b * kvRows * kvStride + vOffset) / 4u + kvh * DH4;
     keys   = keyCount();
 
     // Q tile to shared, pre-scaled and turned by RoPE; rows past the tile or Tq zero-filled.
@@ -229,7 +238,7 @@ void main()
     {
         const uint r = i / DH4, d = i % DH4, t = tok0 + r / groupSize;
         const bool live = r < tileTokens * groupSize && t < Tq;
-        const uint qRow = ((b * Hq + kvh * groupSize + r % groupSize) * Tq + t) * DH4;
+        const uint qRow = (b * Tq + t) * (qStride / 4u) + (kvh * groupSize + r % groupSize) * DH4;
         vec4 q = vec4(0.0);
         if (live)
             q = scale * ((ropePosType != ROPE_NONE)

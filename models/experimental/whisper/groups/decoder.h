@@ -15,7 +15,6 @@
 #include "vai/nodes/identity.h"
 #include "vai/nodes/layer-norm.h"
 #include "vai/nodes/linear.h"
-#include "vai/nodes/permute.h"
 #include "vai/nodes/reshape.h"
 #include "vai/nodes/slice.h"
 #include "vai/nodes/token-embedding.h"
@@ -46,7 +45,6 @@ struct DecoderLayer : public vai::NodeGroup
     vai::node::LayerNorm crossNorm;
     vai::node::Linear crossQ;         // [T, D]
     vai::node::Reshape splitQ;        // [T, H, Dh]
-    vai::node::Permute perQ;          // [H, T, Dh]
     vai::node::Attention crossAttn;   // [T, H, Dh]
     vai::node::Reshape mergeOut;      // [T, D]
     vai::node::Linear crossOut;
@@ -67,7 +65,6 @@ struct DecoderLayer : public vai::NodeGroup
     , crossNorm({ .eps = base.normEps })
     , crossQ({ .inDim = base.embedDim, .outDim = base.embedDim })
     , splitQ(std::vector<int64_t>{ -1, base.numQHeads, base.headDim })
-    , perQ(std::vector<uint32_t>{ 1, 0, 2 })
     , crossAttn({ .headDim = base.headDim, .numQHeads = base.numQHeads })
     , mergeOut(std::vector<int64_t>{ -1, base.embedDim })
     , crossOut({ .inDim = base.embedDim, .outDim = base.embedDim, .acceptResidual = true })
@@ -81,7 +78,7 @@ struct DecoderLayer : public vai::NodeGroup
       })
     {
         // clang-format off
-        input - selfNorm - selfAttn - crossNorm - crossQ - splitQ - perQ - "Q"/crossAttn - mergeOut - crossOut - ffnNorm - ffn;
+        input - selfNorm - selfAttn - crossNorm - crossQ - splitQ - "Q"/crossAttn - mergeOut - crossOut - ffnNorm - ffn;
         input - "residual"/selfAttn - "residual"/crossOut - "residual"/ffn;
         // clang-format on
 
@@ -124,7 +121,7 @@ struct Decoder : public vai::NodeGroup
           .embedDim = config.base.embedDim,
           .posTableSize = config.textContext,
       })
-    , finalNorm({ .eps = config.base.normEps })
+    , finalNorm({ .eps = config.base.normEps, .inPlace = true })
     , lastRow({ .start = -1 })
     , lmHead({ .inDim = config.base.embedDim, .outDim = config.vocabSize })
     {

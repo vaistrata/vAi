@@ -80,15 +80,17 @@ The final projection in each sublayer accepts the residual through `acceptResidu
 
 #### MultiHeadAttention
 
-Q, K, and V are computed with a single `{D, 3D}` projection, then split into three slices along the head axis.
+Q, K, and V are computed with a single `{D, 3D}` projection. `attn` reads Q, and `cacheMgr` K and V, where each sits in the projection's token rows.
 
 ```cpp
-projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/attn;
-                       perQKV - sliceK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-                       perQKV - sliceV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-`normQ` and `normK` are `optional` members too. GPT-2 uses no QK normalization, so neither is created.
+`normQK` is an `optional` member that RMS-normalizes Q's and K's heads in place. GPT-2 uses no QK normalization, so it is not created and `qkv` is `splitHeads`.
 
 With `acceptResidual = true`, `projOut` receives the block's residual through `residual` and adds it to the projection result.
 
@@ -108,7 +110,6 @@ fc1 - fc2;   // 768 -> 3072 -> 768
 [`LayerNorm`](../06-nodes.md#layernorm),
 [`Linear`](../06-nodes.md#linear),
 [`Reshape`](../06-nodes.md#reshape),
-[`Permute`](../06-nodes.md#permute),
 [`Attention`](../06-nodes.md#attention),
 [`Identity`](../06-nodes.md#identity),
 [`Slice`](../06-nodes.md#slice),

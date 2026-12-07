@@ -173,7 +173,7 @@ struct Net : public vai::NeuralNet
 
         // clang-format off
         input("inTokenIds") - embedding -   "in0"/imageCopy;
-        input("inImages") - visionEncoder - "in1"/imageCopy;
+        input("inImages") - visionEncoder - "src"/imageCopy;
         imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 
         for (size_t j = 0; j < modelCfg.deepstack.size(); ++j)

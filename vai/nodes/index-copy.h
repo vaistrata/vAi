@@ -6,21 +6,23 @@
 namespace vai::node {
 
 /*=============================================================================
-  IndexCopy - write source slices at listed indices, as torch.index_copy
-  Input:  in0  [d0, .., d(r-1)]
-          in1  in0's shape with d(axis) replaced by N
-  Output: out0 in0 with out0[.., index[n], ..] = in1[.., n, ..] along axis
+  IndexCopy - write source slices where an index says, as torch.index_copy
+  Input:  in0   [d0, .., d(r-1)]
+          src   in0's shape with d(axis) replaced by N
+          index [N] with indexSlot: uint32 in 4-byte slots, as token ids ride
+  Output: out0  in0 with out0[.., index[n], ..] = src[.., n, ..] along axis
 
-  The index is N uint32 in a host-visible buffer the model owns and hands over
-  with setIndex. It is read at dispatch time, so rewriting it after sync() needs
-  no re-recording. An index past d(axis) leaves its slice unwritten.
+  The index is N uint32: by default in a host-visible buffer the model owns and
+  hands over with setIndex, or with indexSlot the input "index" (e.g. one the GPU
+  computes). It is read at dispatch time, so rewriting the buffer after sync()
+  needs no re-recording. An entry past d(axis) leaves its slice unwritten.
 
   out0 aliases in0 and only the N slices are written (= index_copy_), so no
-  other node may read in0 after this one. in1 may be left out of a recording,
-  and out0 then aliases in0 with nothing recorded. in1 is converted to in0's
+  other node may read in0 after this one. src may be left out of a recording,
+  and out0 then aliases in0 with nothing recorded. src is converted to in0's
   dtype when the two differ.
 
-  With accumulate, in1 is added instead, and the indices must be distinct.
+  With accumulate, src is added instead, and the index must hold no repeats.
 =============================================================================*/
 class IndexCopy : public Node
 {
@@ -37,7 +39,8 @@ class IndexCopy : public Node
 public:
     struct Config {
         uint32_t axis = 0;
-        bool accumulate = false;   // out0[.., index[n], ..] += in1[.., n, ..], as torch.index_put_(accumulate=True)
+        bool accumulate = false;   // out0[.., index[n], ..] += src[.., n, ..], as torch.index_put_(accumulate=True)
+        bool indexSlot = false;    // the index is the input "index", not setIndex's buffer
     } config_;
 
     IndexCopy();
@@ -54,15 +57,17 @@ inline IndexCopy::IndexCopy(Config config)
 : config_(config)
 {
     addSlot("out0", NodeSlot::output);
-    addSlot("in0",  NodeSlot::input);
-    addSlot("in1",  NodeSlot::input);
+    addSlot("in0", NodeSlot::input);
+    addSlot("src", NodeSlot::input);
+    if (config_.indexSlot)
+        addSlot("index", NodeSlot::input);
     flags_ |= partialInputs;
 }
 
 inline void IndexCopy::prepare()
 {
     const Tensor& dst = (*this)["in0"];
-    const Tensor& src = (*this)["in1"];
+    const Tensor& src = (*this)["src"];
     VAI_ASSERT(dst.validShape());
 
     (*this)["out0"] = dst;
@@ -70,8 +75,6 @@ inline void IndexCopy::prepare()
     passthrough_ = !src.validShape();
     if (passthrough_)
         return;
-
-    VAI_ASSERT(index && "IndexCopy: setIndex() was never called");
 
     const auto& dstShape = dst.shape();
     const auto& srcShape = src.shape();
@@ -83,7 +86,17 @@ inline void IndexCopy::prepare()
     count    = srcShape[axis];
     axisSize = dstShape[axis];
     rows     = outerSize(srcShape, srcShape.size() - axis - 1);
-    VAI_ASSERT(index.size() >= uint64_t(count) * sizeof(uint32_t));
+    if (config_.indexSlot)
+    {
+        const Tensor& idx = (*this)["index"];
+        VAI_ASSERT(idx.validShape() && idx.shape().size() == 1 && idx.dtype() == Dtype::Fp32);
+        VAI_ASSERT(idx.shape()[0] >= count);
+    }
+    else
+    {
+        VAI_ASSERT(index && "IndexCopy: setIndex() was never called");
+        VAI_ASSERT(index.size() >= uint64_t(count) * sizeof(uint32_t));
+    }
 
     const uint64_t rowElems = src.numElements() / rows;
     vecElems = rowElems % 4 == 0 ? 4 : rowElems % 2 == 0 ? 2 : 1;
@@ -107,13 +120,14 @@ inline void IndexCopy::run(eva::CommandBuffer cmdBuff)
         return;
 
     auto outBuf = (*this)["out0"].buffer();
-    auto srcBuf = (*this)["in1"].buffer();
+    auto srcBuf = (*this)["src"].buffer();
+    auto indexBuf = config_.indexSlot ? (*this)["index"].buffer() : eva::BufferRange(index);
 
     struct {
         uint32_t rowUnits, count, axisSize, rows;
     } constants = { rowUnits, count, axisSize, rows };
 
-    descSet.write({ outBuf, srcBuf, index });
+    descSet.write({ outBuf, srcBuf, indexBuf });
     cmdBuff.bindPipeline(pipe)
         .bindDescSets({ descSet })
         .setPushConstants(0, sizeof(constants), &constants)

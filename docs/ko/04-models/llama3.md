@@ -84,9 +84,9 @@ input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 GQA를 쓰기 때문에 K와 V는 쿼리보다 적은 수의 헤드로 투영됩니다(`H == 32`, `Hkv == 8`). RoPE는 Q와 K에만 적용되고 V는 그대로 통과합니다.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
-input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 `normQ`와 `normK`는 QK 정규화를 쓰는 모델에서만 생기는 `optional` 멤버이고, Llama 3에서는 생기지 않습니다.
@@ -111,7 +111,6 @@ gateValue - gatedMul - out;   // 2048 -> 16384 -> 8192 -> 2048
 [`RmsNorm`](../06-nodes.md#rmsnorm) ·
 [`Linear`](../06-nodes.md#linear) ·
 [`Reshape`](../06-nodes.md#reshape) ·
-[`Permute`](../06-nodes.md#permute) ·
 [`Rope`](../06-nodes.md#rope) ·
 [`Attention`](../06-nodes.md#attention) ·
 [`GatedMul`](../06-nodes.md#gatedmul) ·

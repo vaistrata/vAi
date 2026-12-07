@@ -195,7 +195,7 @@ struct Transformer : public vai::NodeGroup
         const uint32_t L = config.base.nBlocks;
         VAI_ASSERT(L >= 1);
         if (config.base.finalNorm)
-            finalNorm.emplace(typename FinalNorm<type>::Type::Config{ .eps = config.base.normEps });
+            finalNorm.emplace(typename FinalNorm<type>::Type::Config{ .eps = config.base.normEps, .inPlace = true });
 
         blocks.reserve(L);
         for (uint32_t i = 0; i < L; ++i)

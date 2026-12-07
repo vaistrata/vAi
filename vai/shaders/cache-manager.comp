@@ -1,12 +1,15 @@
 /*=============================================================================
  cache-manager.comp:
-     Kc[h, row(startPos + t)] = rope(K[h, t], pos(t)),  Vc[h, row(startPos + t)] = V[h, t]
+     Kc[h, row(startPos + t)] = rope(K[t, h], pos(t)),  Vc[h, row(startPos + t)] = V[t, h]
      endPos = startPos + Tkv   (the last workgroup to finish)
-     ropeOnly:  Kc[h, t] = rope(K[h, t], pos(t))   (V is the host's alias)
+     noCache:   Kc[h, t] = rope(K[t, h], pos(t)),  Vc[h, t] = V[t, h]
 
- - K / V (typeI) [H, Tkv, Dh] and Kc / Vc (typeO) [H, rows, Dh], or with
-   ropeOnly Kc [H, Tkv, Dh], are fp32 or fp16 through same-binding aliases; the rotation
-   is fp32. H is the KV heads, times the sequences without a cache.
+ - K / V (typeI) [B, Tkv, ., Dh] arrive token-major: token rows kStride /
+   vStride apart, K's first head at kOffset and V's at vOffset (a fused
+   projection's), heads KV heads each. Kc / Vc (typeO) are [B, heads, rows, Dh] (headFirst), else
+   [B, rows, heads, Dh]: the attention's layout. rows are the cache's, or Tkv
+   with noCache; B is 1 with a cache. All are fp32 or fp16 through
+   same-binding aliases; the rotation is fp32.
  - startPos is the uint where this forward writes, read at dispatch time.
    endPos is the uint the attention reads; it may be startPos itself, and then
    the write is the advance.
@@ -19,7 +22,7 @@
    one that sees all the others counted is the last reader too: no workgroup
    reads startPos after endPos is written, whatever order they run in. Nothing
    waits.
- - Dispatch (host): dispatch(Dh / 2 / 64, Tkv + zeroRows, H), one thread per pair.
+ - Dispatch (host): dispatch(Dh / 2 / 64, Tkv + zeroRows, B * heads), one thread per pair.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -31,16 +34,17 @@ layout(local_size_x = 64) in;
 layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;   // K / V dtype
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;   // Kc / Vc dtype
 layout(constant_id = 0) const uint ring = 0u;                // 1: row(p) = p % rows
-layout(constant_id = 1) const uint ropeOnly = 0u;            // 1: no cache, only K is written (turned)
+layout(constant_id = 1) const uint noCache = 0u;             // 1: no cache, K / V only laid out (K turned)
+layout(constant_id = 11) const uint headFirst = 1u;          // Kc / Vc [B, heads, rows, Dh]; 0: [B, rows, heads, Dh]
 
-layout(set = 0, binding = 0) readonly buffer K_BUF_F32 { float bK_f32[]; };   // K [Hkv, Tkv, Dh]
+layout(set = 0, binding = 0) readonly buffer K_BUF_F32 { float bK_f32[]; };   // K [B, Tkv, ., Dh]
 layout(set = 0, binding = 0) readonly buffer K_BUF_F16 { float16_t bK_f16[]; };
-layout(set = 0, binding = 1) readonly buffer V_BUF_F32 { float bV_f32[]; };   // V [Hkv, Tkv, Dh]
+layout(set = 0, binding = 1) readonly buffer V_BUF_F32 { float bV_f32[]; };   // V [B, Tkv, ., Dh]
 layout(set = 0, binding = 1) readonly buffer V_BUF_F16 { float16_t bV_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
-layout(set = 0, binding = 2) buffer KC_BUF_F32 { float bKc_f32[]; };   // Kc [H, rows, Dh], or [H, Tkv, Dh]
+layout(set = 0, binding = 2) buffer KC_BUF_F32 { float bKc_f32[]; };   // Kc, the attention's layout
 layout(set = 0, binding = 2) buffer KC_BUF_F16 { float16_t bKc_f16[]; };
-layout(set = 0, binding = 3) buffer VC_BUF_F32 { float bVc_f32[]; };   // Vc [H, rows, Dh], not with ropeOnly
+layout(set = 0, binding = 3) buffer VC_BUF_F32 { float bVc_f32[]; };   // Vc, likewise
 layout(set = 0, binding = 3) buffer VC_BUF_F16 { float16_t bVc_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 4) uniform START_POS { uint startPos; };
@@ -53,6 +57,11 @@ layout(push_constant) uniform PushConstants {
     uint rows;       // cache rows
     uint zeroRows;   // V rows zeroed past the new end (0 with ring)
     uint gridW;      // ROPE_GRID2D: tokens per grid row
+    uint heads;      // KV heads of a sequence
+    uint kStride;    // elements from one K token row to the next
+    uint vStride;    // elements from one V token row to the next
+    uint kOffset;    // elements to K's first head in a token row
+    uint vOffset;    // elements to V's first head in a token row
 };
 
 float readK(uint i)           { return (typeI == DTYPE_F32) ? bK_f32[i] : float(bK_f16[i]); }
@@ -69,36 +78,36 @@ void main()
 {
     uint d = gl_GlobalInvocationID.x;   // pair index
     uint r = gl_GlobalInvocationID.y;   // K / V row, then the zeroed tail
-    uint h = gl_GlobalInvocationID.z;   // head
+    uint z = gl_GlobalInvocationID.z;   // b * heads + head
+    uint b = z / heads, h = z % heads;
     uint halfDh = Dh / 2u;
     uint c = startPos;
 
     if (d < halfDh && r < Tkv)
     {
-        uint src = (h * Tkv + r) * Dh;
-        uint dst = (ropeOnly != 0u) ? src : (h * rows + ((ring != 0u) ? (c + r) % rows : c + r)) * Dh;
+        uint kSrc = (b * Tkv + r) * kStride + kOffset + h * Dh;
+        uint vSrc = (b * Tkv + r) * vStride + vOffset + h * Dh;
+        uint row = (noCache != 0u) ? r : ((ring != 0u) ? (c + r) % rows : c + r);
+        uint dst = (headFirst != 0u) ? (z * rows + row) * Dh : ((b * rows + row) * heads + h) * Dh;
 
-        vec2 x = ropeTurn(vec2(readK(src + d), readK(src + d + halfDh)), r, d, halfDh, gridW);
+        vec2 x = ropeTurn(vec2(readK(kSrc + d), readK(kSrc + d + halfDh)), r, d, halfDh, gridW);
         writeKc(dst + d, x.x);
         writeKc(dst + d + halfDh, x.y);
-        if (ropeOnly == 0u)
-        {
-            writeVc(dst + d, readV(src + d));
-            writeVc(dst + d + halfDh, readV(src + d + halfDh));
-        }
+        writeVc(dst + d, readV(vSrc + d));
+        writeVc(dst + d + halfDh, readV(vSrc + d + halfDh));
     }
-    else if (ropeOnly == 0u && d < halfDh && r < Tkv + zeroRows)
+    else if (noCache == 0u && d < halfDh && r < Tkv + zeroRows)
     {
         uint row = c + r;
         if (row < rows)
         {
-            uint dst = (h * rows + row) * Dh;
+            uint dst = (headFirst != 0u) ? (h * rows + row) * Dh : (row * heads + h) * Dh;
             writeVc(dst + d, 0.0);
             writeVc(dst + d + halfDh, 0.0);
         }
     }
 
-    if (ropeOnly != 0u)
+    if (noCache != 0u)
         return;
     memoryBarrierBuffer();
     barrier();

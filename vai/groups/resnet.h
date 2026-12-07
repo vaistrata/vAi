@@ -74,6 +74,7 @@ struct ConvNorm : public vai::NodeGroup
                 .acceptResidual = acceptResidual,
                 .residualOrder = vai::ResidualOrder::BeforeActivation,
                 .actType = actType,
+                .inPlace = true,
             });
         }
 

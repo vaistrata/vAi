@@ -19,7 +19,7 @@ namespace model::experimental::rtdetrv2 {
 // the same config and differ only in how they arrive at three operands.
 enum class QkvLayout {
     Separate,   // one projection per operand
-    Fused,      // one projection over the three, sliced by head
+    Fused,      // one projection over the three, its heads Q's, K's, then V's
 };
 
 
@@ -57,15 +57,14 @@ struct MultiHeadAttention;
 // B sequences share the projections and attend apart. A KV cache holds one
 // position counter for every sequence, so a cached block wants B = 1.
 //
-// Q/K share a projection and are split by head; RoPE and the QK norm reach them without
-// touching V. Reshape and Permute expose the head-major layout.
+// Q/K share a projection: attn reads Q where it sits in its token rows, and the QK norm
+// turns Q's and K's heads in place, a scale row for each head ([Hq + Hkv, headDim]).
+// Permute lays K / V out head-major for attn. ropeK turns K and attn turns Q; both count
+// positions from 0.
 //
 // With posCfg, position [B, Tq, embedDim] is added only to the Q/K input.
 // V keeps the original input. constantIn1 stores position as a persistent tensor;
 // otherwise position is a graph input. An absent posCfg bypasses the add.
-//
-// The caller owns the KV-cache counter and hands it to attn and the RoPEs:
-// they read the same position.
 /////////////////////////////////////////////////////////////////////////////////////////
 template <>
 struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
@@ -79,15 +78,15 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
 
     vai::node::Identity input;
     std::optional<node::Add> posAdd;
-    vai::node::Linear toQK, toV;   // Q/K share the position-adjusted input.
-    vai::node::Reshape splitQK, splitV;
-    vai::node::Permute perQK, perV;
-    vai::node::Slice splitQ, splitK;   // Contiguous head ranges when B == 1.
-    std::optional<vai::node::RmsNorm> normQ, normK;
-    std::optional<vai::node::Rope> ropeQ, ropeK;
-    vai::node::Attention attn;     //    -> [B, Tq, Hq, Dh]
-    vai::node::Reshape mergeOut;   //    -> [B, Tq, Hq*Dh]
-    vai::node::Linear toOut;       // [B, Tq, Hq*Dh] -> [B, Tq, D]
+    vai::node::Linear toQK, toV;                // Q/K share the position-adjusted input.
+    vai::node::Reshape splitQK, splitV;         // [B, Tq, Hq + Hkv, Dh], [B, Tq, Hkv, Dh]
+    std::optional<vai::node::RmsNorm> normQK;   // Q's and K's heads normalized in place
+    vai::node::Permute perQK, perV;             // [B, Hq + Hkv, Tq, Dh], [B, Hkv, Tq, Dh]
+    vai::node::Slice splitK;                    // K's heads, contiguous when B == 1
+    std::optional<vai::node::Rope> ropeK;       // K turned, with ropeCfg
+    vai::node::Attention attn;                  //    -> [B, Tq, Hq, Dh]
+    vai::node::Reshape mergeOut;                //    -> [B, Tq, Hq*Dh]
+    vai::node::Linear toOut;                    // [B, Tq, Hq*Dh] -> [B, Tq, D]
 
     MultiHeadAttention(Config config)
     : D(config.embedDim)
@@ -100,9 +99,8 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
     , splitV({ Hkv, Dh }, 1)
     , perQK({ 0, 2, 1, 3 })
     , perV({ 0, 2, 1, 3 })
-    , splitQ({ .axis = 1, .start = 0, .count = Hq })
     , splitK({ .axis = 1, .start = Hq, .count = Hkv })
-    , attn({ .headDim = Dh, .numQHeads = Hq, .numKVHeads = Hkv })
+    , attn({ .headDim = Dh, .numQHeads = Hq, .numKVHeads = Hkv, .ropeCfg = config.ropeCfg })
     , mergeOut({ Hq * Dh }, 2)
     , toOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
     {
@@ -110,19 +108,20 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
         if (config.posCfg)
             posAdd.emplace(*config.posCfg);
         if (config.qkNormEps > 0.0f)
-        {
-            normQ.emplace(vai::node::RmsNorm::Config{ .eps = config.qkNormEps });
-            normK.emplace(vai::node::RmsNorm::Config{ .eps = config.qkNormEps });
-        }
+            normQK.emplace(vai::node::RmsNorm::Config{
+                .eps = config.qkNormEps,
+                .inPlace = true,
+                .rowOffset = 0,
+                .rowCount = Hq + Hkv,
+            });
         if (config.ropeCfg)
-        {
-            ropeQ.emplace(vai::node::Rope::Config{ .cfg = *config.ropeCfg, .headDim = Dh });
             ropeK.emplace(vai::node::Rope::Config{ .cfg = *config.ropeCfg, .headDim = Dh });
-        }
 
-        input - posAdd - toQK - splitQK - perQK;
-        perQK - splitQ - normQ - ropeQ - "Q" / attn;
-        perQK - splitK - normK - ropeK - "K" / attn;
+        // Q and K leave the QK norm's rows, the projection's turned in place, or the projection's.
+        input - posAdd - toQK - splitQK - normQK;
+        vai::Node& qk = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitQK);
+        qk - "Q" / attn;
+        qk - perQK - splitK - ropeK - "K" / attn;
         input - toV - splitV - perV - "V" / attn - mergeOut - toOut;
 
         defineSlot("in0", input.slot("in0"));
@@ -141,13 +140,12 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
 // Output: out0 [B, Tq, embedDim]
 //
 // The checkpoint stacks the three projections into one weight (e.g. GPT-2's
-// c_attn), so the heads come out interleaved and a row slice per operand takes
-// them apart: Q is [0, Hq), K is [Hq, Hq + Hkv), V the rest.
+// c_attn), so a token row holds every operand's heads: Q is [0, Hq), K is
+// [Hq, Hq + Hkv), V the rest. attn reads Q where it sits; perQKV lays the heads
+// out head-major and a slice per operand takes K and V apart. The QK norm turns
+// Q's and K's heads in place.
 //
-// The split happens before RoPE and the QK norm, which touch Q and K alone.
-//
-// The caller owns the KV-cache counter and hands it to attn and the RoPEs:
-// they read the same position.
+// RoPE sits as in MultiHeadAttention<Separate>.
 /////////////////////////////////////////////////////////////////////////////////////////
 template <>
 struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
@@ -159,15 +157,15 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
     uint32_t Hq;    // number of query heads
     uint32_t Hkv;   // number of KV heads
 
-    vai::node::Linear toQKV;                   // [B, Tq, D] -> [B, Tq, (Hq + 2*Hkv)*Dh]
-    vai::node::Reshape splitHeads;             //            -> [B, Tq, Hq + 2*Hkv, Dh]
-    vai::node::Permute perQKV;                 //            -> [B, Hq + 2*Hkv, Tq, Dh]
-    vai::node::Slice sliceQ, sliceK, sliceV;   //  Q: [B, Hq, Tq, Dh],  K/V: [B, Hkv, Tq, Dh]
-    std::optional<vai::node::RmsNorm> normQ, normK;
-    std::optional<vai::node::Rope> ropeQ, ropeK;
-    vai::node::Attention attn;     //            -> [B, Tq, Hq, Dh]
-    vai::node::Reshape mergeOut;   //            -> [B, Tq, Hq*Dh]
-    vai::node::Linear toOut;       // [B, Tq, Hq*Dh] -> [B, Tq, D]
+    vai::node::Linear toQKV;                    // [B, Tq, D] -> [B, Tq, (Hq + 2*Hkv)*Dh]
+    vai::node::Reshape splitHeads;              //            -> [B, Tq, Hq + 2*Hkv, Dh]
+    std::optional<vai::node::RmsNorm> normQK;   //            Q's and K's heads normalized in place
+    vai::node::Permute perQKV;                  //            -> [B, Hq + 2*Hkv, Tq, Dh]
+    vai::node::Slice sliceK, sliceV;            //  K/V: [B, Hkv, Tq, Dh]
+    std::optional<vai::node::Rope> ropeK;       //  K turned, with ropeCfg
+    vai::node::Attention attn;                  //            -> [B, Tq, Hq, Dh]
+    vai::node::Reshape mergeOut;                //            -> [B, Tq, Hq*Dh]
+    vai::node::Linear toOut;                    // [B, Tq, Hq*Dh] -> [B, Tq, D]
 
     MultiHeadAttention(Config config)
     : D(config.embedDim)
@@ -177,27 +175,28 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
     , toQKV({ .inDim = D, .outDim = (Hq + 2 * Hkv) * Dh })
     , splitHeads({ Hq + 2 * Hkv, Dh }, 1)
     , perQKV({ 0, 2, 1, 3 })
-    , sliceQ({ .axis = 1, .start = 0, .count = Hq })
     , sliceK({ .axis = 1, .start = Hq, .count = Hkv })
     , sliceV({ .axis = 1, .start = Hq + Hkv, .count = Hkv })
-    , attn({ .headDim = Dh, .numQHeads = Hq, .numKVHeads = Hkv })
+    , attn({ .headDim = Dh, .numQHeads = Hq, .numKVHeads = Hkv, .ropeCfg = config.ropeCfg })
     , mergeOut({ Hq * Dh }, 2)
     , toOut({ .inDim = Hq * Dh, .outDim = D, .acceptResidual = config.acceptResidual })
     {
         // Built in place: a node's slots point back at it, so it cannot be moved in.
         if (config.qkNormEps > 0.0f)
-        {
-            normQ.emplace(vai::node::RmsNorm::Config{ .eps = config.qkNormEps });
-            normK.emplace(vai::node::RmsNorm::Config{ .eps = config.qkNormEps });
-        }
+            normQK.emplace(vai::node::RmsNorm::Config{
+                .eps = config.qkNormEps,
+                .inPlace = true,
+                .rowOffset = 0,
+                .rowCount = Hq + Hkv,
+            });
         if (config.ropeCfg)
-        {
-            ropeQ.emplace(vai::node::Rope::Config{ .cfg = *config.ropeCfg, .headDim = Dh });
             ropeK.emplace(vai::node::Rope::Config{ .cfg = *config.ropeCfg, .headDim = Dh });
-        }
 
-        toQKV - splitHeads - perQKV - sliceQ - normQ - ropeQ - "Q" / attn;
-        perQKV - sliceK - normK - ropeK - "K" / attn;
+        // Q, K and V leave the QK norm's rows, the projection's turned in place, or the projection's.
+        toQKV - splitHeads - normQK;
+        vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+        qkv - "Q" / attn;
+        qkv - perQKV - sliceK - ropeK - "K" / attn;
         perQKV - sliceV - "V" / attn - mergeOut - toOut;
 
         defineSlot("in0", toQKV.slot("in0"));

@@ -120,12 +120,10 @@ void setProfileTags(gr00t::Net& net)
 
     const uint32_t Da = modelCfg.action.embedDim;
     const uint32_t Daff = modelCfg.action.ffnHiddenDim;
-    for (auto& kv : net.crossKv)
+    for (auto* kv : { &net.textKv, &net.imageKv })
     {
-        kv.projK.setProfileTag(lin("VL", Dvl, Da));
-        kv.projV.setProfileTag(lin("VL", Dvl, Da));
-        kv.perK.setProfileTag("VL.Permute");
-        kv.perV.setProfileTag("VL.Permute");
+        kv->proj.setProfileTag(lin("VL", Dvl, kv->proj.config_.outDim));
+        kv->perKV.setProfileTag("VL.Permute");
     }
     net.stateEncoder.fc1.setProfileTag(lin("State", modelCfg.stateDim, modelCfg.hiddenDim));
     net.stateEncoder.fc2.setProfileTag(lin("State", modelCfg.hiddenDim, Da));
@@ -157,12 +155,11 @@ void setProfileTags(gr00t::Net& net)
     net.actionDiT.projOut.setProfileTag(lin("Action", Da, modelCfg.hiddenDim));
 
     net.stepTable.setProfileTag("Action.CyclicTableReader");
-    net.actionEncoder.w1.setProfileTag(lin("Action", modelCfg.actionDim, Da));
-    net.actionEncoder.w2.setProfileTag(lin("Action", Da, Da));
+    net.actionEncoder.w12.setProfileTag(lin("Action", modelCfg.actionDim, Da));
     net.actionEncoder.w3.setProfileTag(lin("Action", Da, Da));
     net.catStateActions.setProfileTag("Action.Concat");
-    net.actionDecoder.setProfileTag(lin("Action", modelCfg.hiddenDim, modelCfg.hiddenDim));
-    net.velocityHead.setProfileTag("Action.VelocityHead");
+    net.actionDecoder.fc1.setProfileTag(lin("Action", modelCfg.hiddenDim, modelCfg.hiddenDim));
+    net.actionDecoder.fc2.setProfileTag("Action.VelocityHead");
 }
 
 

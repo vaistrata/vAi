@@ -42,9 +42,9 @@ struct DecoderLayer : public vai::NodeGroup
              .numQHeads = config.crossCfg.numHeads,
              .posCfg = node::Add::Config{} })
     , cross(config.crossCfg)
-    , norm1({ .eps = config.normEps })
-    , norm2({ .eps = config.normEps })
-    , norm3({ .eps = config.normEps })
+    , norm1({ .eps = config.normEps, .inPlace = true })
+    , norm2({ .eps = config.normEps, .inPlace = true })
+    , norm3({ .eps = config.normEps, .inPlace = true })
     , fc1({ .inDim = config.crossCfg.inDim, .outDim = config.ffnHiddenDim, .actType = vai::ActType::Relu })
     , fc2({ .inDim = config.ffnHiddenDim, .outDim = config.crossCfg.inDim })
     {

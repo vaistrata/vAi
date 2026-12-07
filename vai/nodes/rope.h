@@ -193,7 +193,8 @@ inline void Rope::run(eva::CommandBuffer cmdBuff)
     struct {
         uint32_t H, Tq, Dh, gridW;
         int32_t posOffset;
-    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth_, 0 };
+        uint32_t seqHeads, iStride;   // token-major only
+    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth_, 0, H, 0 };
 
     cmdBuff
         .bindPipeline(pipe)

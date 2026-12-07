@@ -58,7 +58,7 @@ In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [N
 
 ```cpp
 input("inTokenIds") - embedding -                           "in0"/imageCopy;
-input("inImages") - visionEncoder - projector - imageRows - "in1"/imageCopy;
+input("inImages") - visionEncoder - projector - imageRows - "src"/imageCopy;
 imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
@@ -97,9 +97,9 @@ Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output 
 With GQA, K and V are projected into fewer heads than the queries (`H == 8`, `Hkv == 4` in 4B). RoPE applies only to Q and K; V passes through unchanged.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
-input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 Gemma 3 creates `normQ` and `normK`, which RMS-normalize Q and K per head before RoPE. `projOut` does not take the residual; `norm2` adds it.

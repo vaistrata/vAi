@@ -71,17 +71,29 @@ inline std::vector<float> condTable(const Net& net, const vai::Checkpoint& ckpt)
         const uint32_t outDim = wTen.shape()[0];
         const uint32_t inDim = wTen.shape()[1];
 
-        std::vector<std::vector<float>> out(x.size(), std::vector<float>(outDim));
+        // The steps run innermost, one lane each, so the loop vectorizes while every
+        // output still sums over i in order: x is laid out [inDim][steps] for it.
+        const size_t steps = x.size();
+        std::vector<float> xT(size_t(inDim) * steps);
+        for (size_t s = 0; s < steps; ++s)
+            for (uint32_t i = 0; i < inDim; ++i)
+                xT[i * steps + s] = x[s][i];
+
+        std::vector<std::vector<float>> out(steps, std::vector<float>(outDim));
+        std::vector<float> acc(steps);
         for (uint32_t j = 0; j < outDim; ++j)
         {
             const float* row = w + size_t(j) * inDim;
-            for (size_t s = 0; s < x.size(); ++s)
+            acc.assign(steps, 0.0f);
+            for (uint32_t i = 0; i < inDim; ++i)
             {
-                float acc = 0.0f;
-                for (uint32_t i = 0; i < inDim; ++i)
-                    acc += row[i] * x[s][i];
-                out[s][j] = acc + b[j];
+                const float wi = row[i];
+                const float* xi = xT.data() + i * steps;
+                for (size_t s = 0; s < steps; ++s)
+                    acc[s] += wi * xi[s];
             }
+            for (size_t s = 0; s < steps; ++s)
+                out[s][j] = acc[s] + b[j];
         }
         return out;
     };

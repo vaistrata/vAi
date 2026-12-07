@@ -64,7 +64,7 @@ struct Transformer : public vai::NodeGroup
         defineSlot("in0", blocks[0].slot("in0"));
         defineSlot("out0", blocks.back().slot("out0"));
         for (size_t j = 0; j < deepAdds.size(); ++j)
-            defineSlot("deep" + std::to_string(j), deepAdds[j].slot("in1"));
+            defineSlot("deep" + std::to_string(j), deepAdds[j].slot("src"));
     }
 
     void setCausalMask(eva::Buffer buffer)

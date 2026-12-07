@@ -29,6 +29,8 @@ namespace vai::node {
   lnTuning(); the workgroup size depends on featSize, so the pipeline is
   requested in prepare() once the shape is known, and a tuning change
   re-requests it from the pool (no-op while the tuning stays put).
+
+  inPlace: out0 is in0, at its dtype; in0 must not be read past this node.
 =============================================================================*/
 class LayerNorm : public vai::Node
 {
@@ -52,6 +54,7 @@ public:
         float eps = 1e-5f;
         bool coeffsAsInputs = false;   // scale / shift are inputs, not parameters
         bool acceptResidual = false;   // input "residual", added to the output
+        bool inPlace = false;          // out0 is in0
     } config_;
 
     LayerNorm(Config config);
@@ -128,6 +131,8 @@ inline void LayerNorm::prepare()
     }
 
     const Dtype iDtype = inTen.dtype();
+    if (config_.inPlace)   // in-place reads and writes the same buffer
+        VAI_ASSERT(oDtype == iDtype);
     if (config_.acceptResidual)
     {
         const Tensor& rTen = (*this)["residual"];
@@ -135,7 +140,7 @@ inline void LayerNorm::prepare()
         VAI_ASSERT(rTen.dtype() == iDtype);
     }
 
-    PipeParams p = lnTuning(featSize, iDtype, wDtype, oDtype, device());
+    PipeParams p = lnTuning(featSize, iDtype, wDtype, config_.inPlace ? iDtype : oDtype, device());
     p.hasShift = shiftTen != nullptr;
     if (!pipe || p != pipeParams)
     {
@@ -146,7 +151,8 @@ inline void LayerNorm::prepare()
             eva::constant_id<1>(p.sgReduce ? 1u : 0u),          // sgReduce
             eva::constant_id<2>(p.hasShift ? 1u : 0u),          // hasShift
             eva::constant_id<3>(config_.acceptResidual ? 1u : 0u),  // hasResidual
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),   // typeO
+            eva::constant_id<4>(config_.inPlace ? 1u : 0u),     // inPlace
+            eva::constant_id<SPEC_ID_TYPE_O>(config_.inPlace ? iDtype : oDtype),   // typeO
             eva::constant_id<SPEC_ID_TYPE_I>(iDtype),           // typeI
             eva::constant_id<SPEC_ID_TYPE_W>(wDtype),           // typeW (scale & shift)
             eva::constant_id<SPEC_ID_ALIGNED>(p.aligned ? 1u : 0u)  // aligned (four-feature loads)
@@ -156,16 +162,16 @@ inline void LayerNorm::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = Tensor(inTen.shape(), oDtype);
+    (*this)["out0"] = config_.inPlace ? inTen : Tensor(inTen.shape(), oDtype);
 }
 
 inline void LayerNorm::run(eva::CommandBuffer cmdBuff)
 {
     auto outBuf = (*this)["out0"].buffer();
-    auto inBuf = (*this)["in0"].buffer();
+    auto inBuf = config_.inPlace ? eva::Buffer() : (*this)["in0"].buffer();
     auto scaleBuf = (*this)["scale"].buffer();
     auto shiftBuf = pipeParams.hasShift ? (*this)["shift"].buffer() : eva::Buffer();
-    auto rBuf = config_.acceptResidual ? (*this)["residual"].buffer() : inBuf;
+    auto rBuf = config_.acceptResidual ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
 
     descSet.write({ outBuf, inBuf, scaleBuf, shiftBuf, rBuf });
 

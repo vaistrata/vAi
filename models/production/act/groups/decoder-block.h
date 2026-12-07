@@ -17,7 +17,7 @@ namespace model::production::act::group {
 /////////////////////////////////////////////////////////////////////////////////////////
 // DecoderBlock - the cross-attention and FFN half of ACT's one decoder block
 // Input : memory [Tk, D], the encoder output
-//         query  [H, Tq, Dh], the projected queries split per head
+//         query  [Tq, H, Dh], the projected queries split per head
 // Output: out0   [Tq, D]
 //
 // h = norm1(x1 + attn(q, k = memory + pos, v = memory)),  out0 = norm2(h + fc2(relu(fc1(h))))
@@ -61,7 +61,7 @@ struct DecoderBlock : public vai::NodeGroup
     , attn({ .headDim = config.embedDim / config.numHeads, .numQHeads = config.numHeads })
     , mergeOut({ config.embedDim }, 2)
     , projOut({ .inDim = config.embedDim, .outDim = config.embedDim })
-    , norm1({ .eps = config.normEps })
+    , norm1({ .eps = config.normEps, .inPlace = true })
     , ffn({
           .inDim = config.embedDim,
           .hiddenDim = config.ffnHiddenDim,
@@ -69,13 +69,14 @@ struct DecoderBlock : public vai::NodeGroup
           .actType = vai::ActType::Relu,
           .acceptResidual = true,
       })
-    , norm2({ .eps = config.normEps })
+    , norm2({ .eps = config.normEps, .inPlace = true })
     {
         // clang-format off
         query                                      - "Q"/attn;
         memory - projKV - splitKV - perKV - sliceK - "K"/attn;
-        perKV - sliceV - "V"/attn - mergeOut - projOut - norm1 -            ffn - norm2;
-                                                         norm1 - "residual"/ffn;
+                                    perKV - sliceV - "V"/attn - mergeOut - projOut;
+        projOut - norm1 -            ffn - norm2;
+                  norm1 - "residual"/ffn;
         // clang-format on
 
         defineSlot("memory", memory.slot("in0"));

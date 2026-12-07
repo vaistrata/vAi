@@ -51,24 +51,29 @@ static void bindIndexCopy(nb::module_& m)
         m,
         "IndexCopyNode",
         "torch.index_copy along `axis`: out0 is in0 with slice index[n] taken from "
-        "slice n of in1, which is in0's shape with that axis replaced by len(index). "
-        "in1 may be fp32 or fp16 either way; in0's dtype is kept. out0 aliases in0, so no other node may read in0 "
-        "after this one; a forward without in1 passes in0 through. An index past "
-        "in0's axis leaves its slice unwritten. With `accumulate`, in1 is added "
-        "instead (torch.index_add_), and the indices must be distinct.",
+        "slice n of src, which is in0's shape with that axis replaced by len(index). "
+        "src may be fp32 or fp16 either way; in0's dtype is kept. out0 aliases in0, so no other node may read in0 "
+        "after this one; a forward without src passes in0 through. An index past "
+        "in0's axis leaves its slice unwritten. With `accumulate`, src is added "
+        "instead (torch.index_add_), and the index must hold no repeats. The index "
+        "comes from set_index, or with index_slot from the `index` input [N], raw "
+        "uint32 in 4-byte fp32 slots.",
         field("axis", &C::axis),
-        field("accumulate", &C::accumulate))
+        field("accumulate", &C::accumulate),
+        field("index_slot", &C::indexSlot))
         .def(
             "set_index",
             [](PyIndexCopy& self, const std::vector<uint32_t>& index) {
+                if (self.config_.indexSlot)
+                    throw nb::value_error("IndexCopyNode.set_index: index_slot takes the index as an input");
                 if (index.empty())
                     throw nb::value_error("IndexCopyNode.set_index: index must not be empty");
                 self.writeIndex(index);
             },
             nb::arg("index"),
-            "Where each slice of in1 lands along the axis; required before a forward "
-            "that feeds in1. It waits for the GPU and is read at dispatch, so a rewrite "
-            "no longer than any before it re-records nothing. A length other than in1's "
+            "Where each slice of src lands along the axis; required before a forward "
+            "that feeds src. It waits for the GPU and is read at dispatch, so a rewrite "
+            "no longer than any before it re-records nothing. A length other than src's "
             "size along the axis is the next forward's error.");
 }
 PYVAI_NODE_BINDING(bindIndexCopy);

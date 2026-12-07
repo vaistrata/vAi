@@ -39,11 +39,13 @@ struct Config {
     uint32_t outDim;
     vai::ActType actType = vai::ActType::None;
     bool acceptResidual = false;
+    float scalarScale = 1.0f;
 };
 ```
 
 `inDim`, `hiddenDim`, and `outDim` determine the sizes of the `Linear` `Node` objects to create.
 `actType` is the activation function applied by the first `Linear`. The default, `None`, applies no activation function.
+`scalarScale` multiplies the result of `fc2` before the residual is added. The default, 1, leaves it unchanged.
 Receive shared values once and pass them to the components that need them, so the group does not define the same value more than once.
 
 Express structural differences according to the following criteria.
@@ -130,7 +132,12 @@ struct FeedForward : public vai::NodeGroup
 
     FeedForward(Config config)
     : fc1({ .inDim = config.inDim, .outDim = config.hiddenDim, .actType = config.actType })
-    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim, .acceptResidual = config.acceptResidual })
+    , fc2({
+          .inDim = config.hiddenDim,
+          .outDim = config.outDim,
+          .acceptResidual = config.acceptResidual,
+          .scalarScale = config.scalarScale,
+      })
     {
         // ... Connections from section 4 and slot exposure from section 5
     }
@@ -173,8 +180,8 @@ std::optional<vai::node::RmsNorm> normQ, normK;
 // ... Constructor body
 if (config.qkNormEps > 0.0f)
 {
-    normQ.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps});
-    normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps});
+    normQ.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps, .inPlace = true});
+    normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps, .inPlace = true});
 }
 ```
 
@@ -256,10 +263,10 @@ input - projV;
 `input` is the member name of an `Identity` `Node`, which passes its input value through unchanged. All three lines use `out0` of the same `input` member. Connecting this output to `in0` of `projQ`, `projK`, and `projV` splits it into three paths. The `optional` members from section 3 can appear in the same connection expressions. The following excerpt from the same implementation shows the connections around `normQ`.
 
 ```cpp
-splitQ - normQ - perQ;
+splitQ - normQ - "Q"/attn;
 ```
 
-If `normQ` contains a `Node`, the connections pass the output of `splitQ` through `normQ` to `perQ`. If it is empty, `out0` of `splitQ` connects directly to `in0` of `perQ`. These connections are determined when wiring the graph in the constructor, so separate connection expressions are not needed for each combination of settings.
+If `normQ` contains a `Node`, the connections pass the output of `splitQ` through `normQ` to `Q` of `attn`. If it is empty, `out0` of `splitQ` connects directly to `Q` of `attn`. These connections are determined when wiring the graph in the constructor, so separate connection expressions are not needed for each combination of settings.
 
 ### 4.5 Shape and dtype conditions and computation order
 

@@ -142,7 +142,7 @@ struct Decoder : public vai::NodeGroup
     vai::node::RmsNorm finalNorm;
 
     Decoder(const Config& config)
-    : finalNorm({ .eps = config.base.normEps })
+    : finalNorm({ .eps = config.base.normEps, .inPlace = true })
     {
         const uint32_t L = config.base.nBlocks;
         if (L < 1 || L > 64)   // attentionBlocks holds one bit per block

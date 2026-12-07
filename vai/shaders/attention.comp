@@ -11,8 +11,12 @@
  - one thread per output head-dim element; dispatch (Dh, Tq, B*Hq).
    x, y and z are all taken, so the sequence folds into z with the head.
 
- The keys are K / V's rows [B, Hkv, kvRows, Dh]: all kvRows of them, or with
- hasKeyCount the first keyCount, a uniform the writer (CacheManager) advances.
+ Q is token-major, its token rows qStride apart. K / V are [B, Hkv, kvRows, Dh]
+ (kvHeadFirst), else token rows kvStride apart with K's first head at kOffset
+ and V's at vOffset.
+
+ The keys are K / V's kvRows rows: all of them, or with hasKeyCount the first
+ keyCount, a uniform the writer (CacheManager) advances.
  Queries and keys align at their ends: query t sits at key keys - Tq + t and
  reaches its mask end from there. The mask's span bounds a query from below
  (keyStart, a sliding window).
@@ -31,16 +35,17 @@ layout(constant_id = 0) const uint ringKeys    = 0;   // 1: position p at row p 
 layout(constant_id = 1) const uint typeI       = 0;   // Q dtype
 layout(constant_id = 3) const uint hasKeyCount = 0;   // 1: the keys are the first keyCount rows
 layout(constant_id = 4) const uint typeKV      = 0;   // K / V dtype
+layout(constant_id = 11) const uint kvHeadFirst = 1;  // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };   // attention O [B, Tq, Hq, Dh]
 layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
-layout(set = 0, binding = 1) buffer Q_BUF_F32 { float bQ_f32[]; };   // query Q [B, Hq, Tq, Dh]
+layout(set = 0, binding = 1) buffer Q_BUF_F32 { float bQ_f32[]; };   // query Q [B, Tq, Hq, Dh]
 layout(set = 0, binding = 1) buffer Q_BUF_F16 { float16_t bQ_f16[]; };
-layout(set = 0, binding = 2) buffer K_BUF_F32 { float bK_f32[]; };   // key   K [B, Hkv, kvRows, Dh]
+layout(set = 0, binding = 2) buffer K_BUF_F32 { float bK_f32[]; };   // key   K [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 2) buffer K_BUF_F16 { float16_t bK_f16[]; };
-layout(set = 0, binding = 3) buffer V_BUF_F32 { float bV_f32[]; };   // value V [B, Hkv, kvRows, Dh]
+layout(set = 0, binding = 3) buffer V_BUF_F32 { float bV_f32[]; };   // value V [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 3) buffer V_BUF_F16 { float16_t bV_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 4) uniform UB { uint keyCountValue; };     // hasKeyCount only
@@ -52,6 +57,10 @@ layout(push_constant) uniform PushConstants {
     uint Tq;
     uint kvRows;      // K / V rows
     float scale;
+    uint qStride;     // elements from one Q token row to the next
+    uint kvStride;    // elements from one K / V token row to the next (kvHeadFirst == 0)
+    uint kOffset;     // elements to K's first head in a token row (kvHeadFirst == 0)
+    uint vOffset;     // elements to V's first head in a token row (kvHeadFirst == 0)
 };
 
 #define CAUSAL_MASK_BINDING 5
@@ -90,14 +99,18 @@ void main()
 {
     uint dh = gl_GlobalInvocationID.x;
     uint tq = gl_GlobalInvocationID.y;
-    // x and y are taken, so the sequence and the head share z. Every offset
-    // below reads that flat index the way it read hq before; only the store
-    // parts it back, and with one sequence it is hq itself.
+    // x and y are taken, so the sequence and the head share z.
     uint z = gl_GlobalInvocationID.z;          // = b * Hq + hq
     if (tq >= Tq || dh >= Dh) return;
 
-    uint kvBase     = (z / groupSize) * kvRows * Dh;   // KV head b * Hkv + hq / groupSize
-    uint qRowOffset = (z * Tq + tq) * Dh;
+    uint b   = z / Hq;
+    uint hq  = z - b * Hq;
+    uint kvh = hq / groupSize;
+    // K / V: one key row to the next, and this KV head's row 0 of each.
+    uint kvStep = (kvHeadFirst != 0u) ? Dh : kvStride;
+    uint kHead  = (kvHeadFirst != 0u) ? (z / groupSize) * kvRows * Dh : b * kvRows * kvStride + kOffset + kvh * Dh;
+    uint vHead  = (kvHeadFirst != 0u) ? kHead : b * kvRows * kvStride + vOffset + kvh * Dh;
+    uint qRowOffset = (b * Tq + tq) * qStride + hq * Dh;
 
     // Online-softmax attention over the keys this query reaches.
     float mPrev = -1e30;
@@ -106,14 +119,12 @@ void main()
 
     for (uint j = keyStart(keyPos(tq)); j < keyEnd(tq); ++j)
     {
-        uint kBase = kvBase + rowOf(j) * Dh;
+        uint kBase = kHead + rowOf(j) * kvStep;
         float qk = 0.0;
         for (uint dh_ = 0u; dh_ < Dh; ++dh_)
             qk += readQ(qRowOffset + dh_) * readK(kBase + dh_);
-        accumulate(mPrev, lPrev, acc, qk * scale, readV(kBase + dh));
+        accumulate(mPrev, lPrev, acc, qk * scale, readV(vHead + rowOf(j) * kvStep + dh));
     }
 
-    uint b  = z / Hq;
-    uint hq = z - b * Hq;
     writeO(((b * Tq + tq) * Hq + hq) * Dh + dh, acc);   // token-major store
 }

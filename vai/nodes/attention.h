@@ -63,7 +63,8 @@ namespace vai::node {
 
 /*=============================================================================
   Attention - causal attention (GQA) over K / V rows, split between five paths
-  Input : Q [..., Hq, Tq, headDim], K / V [..., Hkv, kvRows, headDim]
+  Input : Q [..., Tq, H, headDim], H = Hq or more;
+          K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim]
   Output: out0 attention [..., Tq, Hq, headDim]
 
   Leading axes are more sequences swept in one dispatch; they ride the grid,
@@ -72,6 +73,12 @@ namespace vai::node {
   Q, K, V arrive as three separate buffers (so callers can transform K but
   not V in between, e.g. CacheManager's RoPE). Supports GQA (numKVHeads <
   numQHeads). Q and K / V may differ in dtype (typeI / typeKV).
+
+  Q is token-major, the projection's own layout. Its heads lead each token
+  row, which may run on (a fused projection's K / V after them). K / V come
+  head-major (kvHeadFirst), as CacheManager lays them out, or token-major as
+  the projection leaves them; a token-major row may hold more heads too,
+  kHeadOffset / vHeadOffset placing K's and V's.
 
   Config::ropeCfg turns Q by RoPE here, at the positions its keys sit at: query
   t at keys - Tq + t (Sequential), its grid row and column (Grid2D,
@@ -214,8 +221,11 @@ public:
         uint32_t headDim;
         uint32_t numQHeads;
         uint32_t numKVHeads = numQHeads;   // fewer for GQA
+        bool kvHeadFirst = true;           // K / V head-major; false: token-major
         bool ringKeys = false;     // K / V rows keep the last positions, p at row p % rows (a sliding window's)
         std::optional<RopeConfig> ropeCfg;   // Q's rotation; absent: Q is read as it is
+        uint32_t kHeadOffset = 0;            // token-major K: heads ahead of K's in a token row
+        uint32_t vHeadOffset = 0;            // token-major V: heads ahead of V's in a token row
     } config_;
 
     // Every path's key tile (fa / cm wgKv, Intel BK) divides it; prepare()
@@ -272,6 +282,8 @@ private:
     uint32_t B = 0;             // per-forward: sequences the leading axes carry
     uint32_t Tq_ = 0;           // per-forward: query rows
     uint32_t splitKCount = 1;   // KV splits = the grid multiplier
+    uint32_t qStride_ = 0;      // elements from one Q token row to the next
+    uint32_t kvStride_ = 0;     // elements from one K / V token row to the next (token-major)
 
     // Xe3 path: three passes over chunks of query rows (see prepare()). A group is one KV head of
     // one sequence with the query heads that share it; a chunk is some heads of the only group, or
@@ -280,7 +292,9 @@ private:
     uint32_t xe3Keys_ = 0;       // key columns of S: K / V's rows
     uint32_t xe3KeyRows_ = 0;    // xe3Keys_ up to whole 16s: key rows of P and V
     uint32_t xe3Dh16_ = 0;       // headDim up to whole 16s (Q is padded to it when they differ)
-    uint32_t xe3PerChunk_ = 0;   // heads (one group) or groups a chunk of S / P holds
+    uint32_t xe3PerChunk_ = 0;   // tokens (one group) or groups a chunk of S / P holds
+    bool xe3CopyQ_ = false;      // the products read Q's packed, padded copy (xe3Q)
+    bool xe3CopyK_ = false;      // ... and K's (xe3Kt)
     // One pass (attention-cm-xe3) in place of the three, where the rows fill the GPU.
     bool xe3OnePass_ = false;
     uint32_t xe3Subgroups_ = 0, xe3KeyTiles_ = 0;   // subgroups a workgroup, 16-key tiles a block
@@ -993,21 +1007,26 @@ inline void Attention::prepare()
     const Tensor& K = (*this)["K"];
     const Tensor& V = (*this)["V"];
 
-    // Axes ahead of (heads, tokens, headDim) are more sequences, as a Linear's
-    // leading axes are more rows.
-    auto batchSize = [&](const Tensor& t, uint32_t heads) {
-        const auto& shape = t.shape();
-        VAI_ASSERT(shape.size() >= 3);
-        VAI_ASSERT(shape[shape.size() - 3] == heads);
-        VAI_ASSERT(shape.back() == config_.headDim);
-        return outerSize(shape, 3);
-    };
-
+    // Axes ahead of the last three are more sequences, as a Linear's leading
+    // axes are more rows.
     VAI_ASSERT(Q.validShape() && K.validShape() && V.validShape());
     VAI_ASSERT(K.shape() == V.shape() && K.dtype() == V.dtype());
     VAI_ASSERT(!config_.ringKeys || keyCount_);
+    const auto& qShape = Q.shape();
+    const auto& kvShape = K.shape();
+    VAI_ASSERT(qShape.size() >= 3 && kvShape.size() >= 3);
+    VAI_ASSERT(qShape.back() == config_.headDim && kvShape.back() == config_.headDim);
+    const uint32_t qHeads = qShape[qShape.size() - 2];
+    const uint32_t kvHeads = config_.kvHeadFirst ? Hkv : kvShape[kvShape.size() - 2];
+    VAI_ASSERT(qHeads >= config_.numQHeads);
+    if (config_.kvHeadFirst)
+        VAI_ASSERT(kvShape[kvShape.size() - 3] == Hkv && config_.kHeadOffset == 0 && config_.vHeadOffset == 0);
+    else
+        VAI_ASSERT(config_.kHeadOffset + Hkv <= kvHeads && config_.vHeadOffset + Hkv <= kvHeads);
+    qStride_ = qHeads * config_.headDim;
+    kvStride_ = kvHeads * config_.headDim;
 
-    const uint32_t kvRows = K.shape()[K.shape().size() - 2];
+    const uint32_t kvRows = kvShape[kvShape.size() - (config_.kvHeadFirst ? 2 : 3)];
     kvRows_ = kvRows;
     // The rows a key count reaches, 0 without one: the tuning's bound on the keys a recording can see.
     const uint32_t countedRows = keyCount_ ? kvRows : 0u;
@@ -1017,12 +1036,12 @@ inline void Attention::prepare()
     // Intel keeps the tuning it was verified with, and its coopmat tiles the kernel too (attention-fa-cm-intel).
     const bool intelKernels = device().vendorID() == eva::VENDOR_ID::INTEL;
 
-    B = batchSize(Q, config_.numQHeads);
-    VAI_ASSERT(batchSize(K, Hkv) == B && batchSize(V, Hkv) == B);
+    B = outerSize(qShape, 3);
+    VAI_ASSERT(outerSize(kvShape, 3) == B);
     // One count per dispatch: counted sequences cannot sit at different positions.
     VAI_ASSERT(B == 1 || !keyCount_);
 
-    const uint32_t Tq = Q.shape()[Q.shape().size() - 2];
+    const uint32_t Tq = qShape[qShape.size() - 3];
     Tq_ = Tq;
     // The keys as the host sees them at recording time. A key count's writer (e.g. CacheManager) adds its
     // rows on the GPU before this node runs: a self-attention adds Tq of them.
@@ -1060,15 +1079,19 @@ inline void Attention::prepare()
     if (xe3_)
     {
         const uint32_t Hq = config_.numQHeads, groups = B * Hkv, groupRows = groupSize_ * Tq;
+        // Q's rows hold its heads alone: the projection's own, or turned (turnedQ is packed).
+        const bool qPacked = rope || qHeads == Hq;
 
         // One pass (attention-cm-xe3): a subgroup sweeps the keys of its 8 rows in registers. From 256
         // tiles on they fill the GPU by themselves. Below that the kernel can split a tile's keys over
         // the subgroups of a workgroup (key spans) and fold them in shared memory, but the three passes
         // measured faster there (pi0.5's action expert, 50 tiles: 0.98 ms a step against 1.10 ms with 5
         // spans), so small grids keep them. xe3SpansOnSmallGrids = true runs every grid in one pass.
+        // Its 8 rows load at one stride: one head a group, or one KV head with Q packed. The three
+        // passes copy Q for any other.
         constexpr bool xe3SpansOnSmallGrids = false;
         const uint32_t tiles = groups * CEIL_DIV(groupRows, 8u);
-        xe3OnePass_ = tiles >= 256u || xe3SpansOnSmallGrids;
+        xe3OnePass_ = (tiles >= 256u || xe3SpansOnSmallGrids) && (groupSize_ == 1u || (Hkv == 1u && qPacked));
         if (xe3OnePass_)
         {
             // A subgroup holds the O tiles (Dh / 16) and a block's S tiles together: 2 key tiles beside
@@ -1091,6 +1114,7 @@ inline void Attention::prepare()
                 eva::constant_id<2>(xe3KeyTiles_),             // 16-key tiles a block
                 eva::constant_id<3>(uint32_t(bool(keyCount_))), // hasKeyCount
                 eva::constant_id<4>(xe3Spans_),                // key spans a tile
+                eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),
                 eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
             }, {
                 .requiredSubgroupSize = 16,
@@ -1103,14 +1127,19 @@ inline void Attention::prepare()
         xe3KeyRows_ = ROUNDUP(xe3Keys_, 16u);
         xe3Dh16_ = ROUNDUP(Dh, 16u);
         const bool padQ = xe3Dh16_ != Dh;
+        // The products read Q's rows in place where one group's lie packed, (token, head), and Dh is whole
+        // 16s; K's where a group's rows lie [key, Dh], whole 16s too. Else prep copies them so.
+        xe3CopyQ_ = padQ || groups > 1u || !qPacked;
+        xe3CopyK_ = padQ || !(config_.kvHeadFirst || (groups == 1u && kvStride_ == Dh && config_.kHeadOffset == 0u));
         const uint32_t ldv = xe3WeightPitch(Dh);
-        // Chunks whose S stays about 8 MB, so S and P stay in the cache between the passes.
+        // Chunks whose S stays about 8 MB, so S and P stay in the cache between the passes: a chunk counts
+        // tokens of the one group (a token's Hq rows each) or groups.
         const uint64_t sBudget = 8ull << 20;
-        const uint32_t productRows = groups == 1u ? Tq : groupRows;   // rows of what a chunk counts
-        xe3PerChunk_ =
-            std::clamp(uint32_t(sBudget / (uint64_t(productRows) * xe3KeyRows_ * 4u)), 1u, groups == 1u ? Hq : groups);
+        const uint32_t units = groups == 1u ? Tq : groups;
+        const uint32_t productRows = groups == 1u ? Hq : groupRows;   // rows of what a chunk counts
+        xe3PerChunk_ = std::clamp(uint32_t(sBudget / (uint64_t(productRows) * xe3KeyRows_ * 4u)), 1u, units);
         const uint32_t chunkRows = xe3PerChunk_ * productRows;
-        const uint32_t chunks = CEIL_DIV(groups == 1u ? Hq : groups, xe3PerChunk_);
+        const uint32_t chunks = CEIL_DIV(units, xe3PerChunk_);
         const uint32_t gemmRows = groups == 1u ? chunkRows : groupRows;   // M of one product
         xe3QkPick_ = xe3LinearPick(gemmRows, xe3Dh16_, xe3KeyRows_, false);
         xe3PvPick_ = xe3LinearPick(gemmRows, xe3KeyRows_, Dh, false);
@@ -1143,7 +1172,10 @@ inline void Attention::prepare()
         pipeXe3Pv_ = gemm(xe3PvPick_, oDtype, 1u);
         pipeXe3Prep_ = pipelinePool().request(
             "attention-prep-xe3",
-            { eva::constant_id<0>(uint32_t(bool(keyCount_))), eva::constant_id<1>(uint32_t(padQ)) });
+            { eva::constant_id<0>(uint32_t(bool(keyCount_))),
+              eva::constant_id<1>(uint32_t(xe3CopyQ_)),
+              eva::constant_id<2>(uint32_t(xe3CopyK_)),
+              eva::constant_id<11>(uint32_t(config_.kvHeadFirst)) });
         // A lane keeps its quads of a row in registers between the softmax's two sweeps, up to 32 of them
         // (2048 keys): one read of S a row in place of two.
         const uint32_t held = CEIL_DIV(xe3KeyRows_, 64u) <= 32u ? CEIL_DIV(xe3KeyRows_, 64u) : 0u;
@@ -1163,12 +1195,12 @@ inline void Attention::prepare()
         }
 
         const bool three = !xe3OnePass_;   // the one pass keeps everything in registers
-        (*this)["xe3Kt"] = three && padQ ? Tensor({ groups, xe3KeyRows_, xe3Dh16_ }, Dtype::Fp16) : Tensor();
+        (*this)["xe3Kt"] = three && xe3CopyK_ ? Tensor({ groups, xe3KeyRows_, xe3Dh16_ }, Dtype::Fp16) : Tensor();
         (*this)["xe3V"] = three ? Tensor({ groups, xe3KeyRows_, ldv }, Dtype::Fp16) : Tensor();
         (*this)["xe3S"] = three ? Tensor({ chunkRows, xe3KeyRows_ }, Dtype::Fp32) : Tensor();
         (*this)["xe3P"] = three ? Tensor({ chunkRows, xe3KeyRows_ }, Dtype::Fp16) : Tensor();
         (*this)["xe3L"] = three ? Tensor({ chunkRows }, Dtype::Fp32) : Tensor();
-        (*this)["xe3Q"] = three && padQ ? Tensor({ groups * groupRows, xe3Dh16_ }, Dtype::Fp16) : Tensor();
+        (*this)["xe3Q"] = three && xe3CopyQ_ ? Tensor({ groups * groupRows, xe3Dh16_ }, Dtype::Fp16) : Tensor();
     }
 
     useFa = !xe3_ && supportsFlashAttention(Dh, device());
@@ -1231,6 +1263,7 @@ inline void Attention::prepare()
                     eva::constant_id<3>(Dh),
                     eva::constant_id<4>(uint32_t(t.qkAccF32)),
                     eva::constant_id<10>(uint32_t(t.accF16)),
+                    eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),         // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
                     eva::constant_id<13>(iDtype),                              // typeI (Q)
                     eva::constant_id<14>(kvDtype),                             // typeKV (K / V)
@@ -1250,6 +1283,7 @@ inline void Attention::prepare()
                     eva::constant_id<6>(t.sgSize),
                     eva::constant_id<7>(uint32_t(t.shmemStaging)),
                     eva::constant_id<10>(uint32_t(t.accF16)),
+                    eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),         // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
                     eva::constant_id<13>(iDtype),                              // typeI (Q)
                     eva::constant_id<14>(kvDtype),                             // typeKV (K / V)
@@ -1273,6 +1307,7 @@ inline void Attention::prepare()
                     eva::constant_id<8>(uint32_t(t.stagingF16)),               // scalar only
                     eva::constant_id<9>(t.limitShmem),                         // scalar only
                     eva::constant_id<10>(uint32_t(t.accF16)),
+                    eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),         // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
                     eva::constant_id<13>(iDtype),                              // typeI (Q)
                     eva::constant_id<15>(uint32_t(t.hasKeyCount)),             // hasKeyCount
@@ -1340,6 +1375,7 @@ inline void Attention::prepare()
             eva::constant_id<1>(iDtype),                       // typeI (Q)
             eva::constant_id<3>(uint32_t(bool(keyCount_))),     // hasKeyCount
             eva::constant_id<4>(K.dtype()),                    // typeKV
+            eva::constant_id<11>(uint32_t(config_.kvHeadFirst)), // kvHeadFirst
             eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
         });
         // clang-format on
@@ -1360,20 +1396,21 @@ inline void Attention::prepare()
             eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
             eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
             eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(ropeTileSize),
-            eva::constant_id<0>(uint32_t(bool(keyCount_)))       // hasPosBase: the key count
+            eva::constant_id<0>(uint32_t(bool(keyCount_))),      // hasPosBase: the key count
+            eva::constant_id<1>(1u)                              // tokenMajor
         });
         // clang-format on
         if (!descSetRopeQ_)
             descSetRopeQ_ = gVaiDestSetPool(pipeRopeQ_.descSetLayout(0));
     }
-    if (rope)
-        (*this)["turnedQ"] = turnQ ? Tensor(Q.shape(), iDtype) : Tensor();
 
     // Token-major [..., Tq, Hq, Dh] (the FA kernels' store layout): the merge to
-    // [..., Tq, Hq*Dh] is a reshape. Leading axes come back as they went in.
-    std::vector<uint32_t> outShape = Q.shape();
-    outShape[outShape.size() - 3] = Tq;
+    // [..., Tq, Hq*Dh] is a reshape. Leading axes come back as they went in. turnedQ
+    // is Q's heads alone, packed alike.
+    std::vector<uint32_t> outShape = qShape;
     outShape[outShape.size() - 2] = config_.numQHeads;
+    if (rope)
+        (*this)["turnedQ"] = turnQ ? Tensor(outShape, iDtype) : Tensor();
     (*this)["out0"] = Tensor(outShape, oDtype);
 }
 
@@ -1386,24 +1423,29 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
     const bool mrope = config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE;
     auto freqs = config_.ropeCfg ? (*this)["freqs"].buffer() : eva::Buffer();
     auto positions = mrope ? positions_ : eva::Buffer();
+    // Q's token rows apart (turnedQ packs its heads), and the token-major K / V's first heads.
+    uint32_t qStride = qStride_;
+    const uint32_t kOffset = config_.kHeadOffset * config_.headDim, vOffset = config_.vHeadOffset * config_.headDim;
 
     if (config_.ropeCfg && !useFa)
     {
         auto turnedQ = (*this)["turnedQ"].buffer();
-        const uint32_t Dh = config_.headDim, H = B * config_.numQHeads;
+        const uint32_t Dh = config_.headDim, Hq = config_.numQHeads;
         // Query t sits at keys - Tq + t: the key count (posBase) or kvRows, less Tq.
         struct
         {
             uint32_t H, Tq, Dh, gridW;
             int32_t posOffset;
-        } constants = { H, Tq_, Dh, gridWidth_, int32_t(keyCount_ ? 0u : kvRows_) - int32_t(Tq_) };
+            uint32_t seqHeads, iStride;
+        } constants = { B * Hq, Tq_, Dh, gridWidth_, int32_t(keyCount_ ? 0u : kvRows_) - int32_t(Tq_), Hq, qStride_ };
         descSetRopeQ_.write({ turnedQ, Q, keyCount_, freqs, positions });
         cmdBuff.bindPipeline(pipeRopeQ_)
             .bindDescSets({ descSetRopeQ_ })
             .setPushConstants(0, sizeof(constants), &constants)
-            .dispatch2(Dh / 2, Tq_, H)
+            .dispatch2(Dh / 2, Tq_, B * Hq)
             .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / turnedQ / eva::SYNC_SCOPE::COMPUTE_READ);
         Q = turnedQ;
+        qStride = Hq * Dh;
     }
 
     if (xe3_ && xe3OnePass_)
@@ -1418,8 +1460,11 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
         {
             uint32_t Dh, Hq, groupSize, Tq, kvRows, groups;
             float scale;
-            uint32_t gridX;
-        } consts = { Dh, config_.numQHeads, groupSize_, Tq_, kvRows_, groups, 1.0f / std::sqrt(float(Dh)), gx };
+            uint32_t gridX, qStride, kvStride, kOffset, vOffset;
+        } consts = {
+            Dh, config_.numQHeads, groupSize_, Tq_,     kvRows_, groups, 1.0f / std::sqrt(float(Dh)),
+            gx, qStride,           kvStride_,  kOffset, vOffset
+        };
         descSetXe3OnePass_.write({ O, Q, K, V, keyCount_, causalMask });
         cmdBuff.bindPipeline(pipeXe3OnePass_)
             .bindDescSets({ descSetXe3OnePass_ })
@@ -1434,22 +1479,24 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
         const uint32_t Dh = config_.headDim, dh16 = xe3Dh16_, Hq = config_.numQHeads;
         const uint32_t groups = B * Hkv, groupRows = groupSize_ * Tq_;
         const uint32_t ldv = xe3WeightPitch(Dh);
-        const bool padQ = dh16 != Dh;
-        auto Kp = padQ ? (*this)["xe3Kt"].buffer() : eva::Buffer();
+        auto Kp = xe3CopyK_ ? (*this)["xe3Kt"].buffer() : eva::Buffer();
         auto Vp = (*this)["xe3V"].buffer();
         auto S = (*this)["xe3S"].buffer();
         auto P = (*this)["xe3P"].buffer();
         auto L = (*this)["xe3L"].buffer();
-        auto Qp = padQ ? (*this)["xe3Q"].buffer() : eva::Buffer();
+        auto Qp = xe3CopyQ_ ? (*this)["xe3Q"].buffer() : eva::Buffer();
         const auto computeToCompute = eva::SYNC_SCOPE::COMPUTE_WRITE / eva::SYNC_SCOPE::COMPUTE_READ;
 
-        // The keys of this dispatch, laid out for both products.
-        const uint32_t prepConsts[] = { Dh / 4u, dh16 / 4u, kvRows_, xe3KeyRows_, ldv / 4u, groupRows };
+        // The keys of this dispatch, laid out for both products, and the copies of Q / K they read.
+        const uint32_t prepConsts[] = {
+            Dh / 4u,    dh16 / 4u, kvRows_,      xe3KeyRows_,    ldv / 4u,     groupRows,   Tq_,
+            groupSize_, Hkv,       qStride / 4u, kvStride_ / 4u, kOffset / 4u, vOffset / 4u
+        };
         descSetXe3Prep_.write({ Kp, Vp, K, V, keyCount_, Qp, Q });
         cmdBuff.bindPipeline(pipeXe3Prep_)
             .bindDescSets({ descSetXe3Prep_ })
             .setPushConstants(0, sizeof(prepConsts), prepConsts)
-            .dispatch(CEIL_DIV(dh16 / 4u, 16u), std::max(xe3KeyRows_, padQ ? groupRows : 0u), groups)
+            .dispatch(CEIL_DIV(dh16 / 4u, 16u), std::max(xe3KeyRows_, xe3CopyQ_ ? groupRows : 0u), groups)
             .barrier(computeToCompute);
 
         descSetXe3Softmax_.write({ P, S, keyCount_, causalMask, L });
@@ -1459,28 +1506,29 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
             gy = k.order == 0u ? tilesM : tilesN;
         };
         const uint32_t maxX = device().maxComputeWorkGroupCount()[0];
-        const uint32_t units = groups == 1u ? Hq : groups;   // what a chunk counts: heads, or groups
-        const uint64_t qPitch = padQ ? dh16 : Dh;
+        const uint32_t units = groups == 1u ? Tq_ : groups;   // what a chunk counts: tokens, or groups
+        const uint64_t qPitch = xe3CopyQ_ ? dh16 : Dh;
         for (uint32_t u0 = 0, chunk = 0; u0 < units; u0 += xe3PerChunk_, ++chunk)
         {
             const uint32_t count = std::min(xe3PerChunk_, units - u0);
-            // One group: `count` of its heads as one product. Else `count` groups, a product each.
+            // One group: `count` of its tokens, (token, head) rows, as one product. Else `count` groups, a
+            // product each.
             const uint32_t products = groups == 1u ? 1u : count;
-            const uint32_t h0 = groups == 1u ? u0 : 0u, g0 = groups == 1u ? 0u : u0;
-            const uint32_t M = groups == 1u ? count * Tq_ : groupRows, rows = products * M;
-            const uint64_t row0 = groups == 1u ? uint64_t(h0) * Tq_ : uint64_t(g0) * groupRows;
+            const uint32_t t0 = groups == 1u ? u0 : 0u, g0 = groups == 1u ? 0u : u0;
+            const uint32_t M = groups == 1u ? count * Hq : groupRows, rows = products * M;
+            const uint64_t row0 = groups == 1u ? uint64_t(t0) * Hq : uint64_t(g0) * groupRows;
             uint32_t gx, gy;
 
             // S = Q K^T against every key row. K is read where it lies, or the padded copy.
-            const uint32_t kRows = padQ ? xe3KeyRows_ : kvRows_;   // of one group
-            auto kSrc = padQ ? Kp : K;
+            const uint32_t kRows = xe3CopyK_ ? xe3KeyRows_ : kvRows_;   // of one group
+            auto kSrc = xe3CopyK_ ? Kp : K;
             // N is the key rows up to whole 16s: the columns past the keys hold nothing the softmax reads.
             const uint32_t qkConsts[] = {
                 M, xe3KeyRows_, dh16, dh16, uint32_t(qPitch), dh16, 0u, 0u, 0u, 1u, 0u, M, kRows
             };
             descSetXe3Qk_[chunk].write(
                 { S,
-                  (padQ ? Qp : Q)(row0 * qPitch * 2u, uint64_t(rows) * qPitch * 2u),
+                  (xe3CopyQ_ ? Qp : Q)(row0 * qPitch * 2u, uint64_t(rows) * qPitch * 2u),
                   kSrc(uint64_t(g0) * kRows * dh16 * 2u, uint64_t(products) * kRows * dh16 * 2u),
                   L,
                   L,
@@ -1498,8 +1546,10 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
             {
                 uint32_t M, Tq, kvRows, ld;
                 float scale;
-                uint32_t gridX;
-            } smConsts = { rows, Tq_, kvRows_, xe3KeyRows_, 1.0f / std::sqrt(float(Dh)), smX };
+                uint32_t gridX, productRows, perToken, t0;
+            } smConsts = {
+                rows, Tq_, kvRows_, xe3KeyRows_, 1.0f / std::sqrt(float(Dh)), smX, M, groups == 1u ? Hq : groupSize_, t0
+            };
             cmdBuff.bindPipeline(pipeXe3Softmax_)
                 .bindDescSets({ descSetXe3Softmax_ })
                 .setPushConstants(0, sizeof(smConsts), &smConsts)
@@ -1508,7 +1558,7 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
 
             // O = P V, stored [sequence, token, head].
             const uint32_t pvConsts[] = {
-                M, Dh, xe3KeyRows_, xe3KeyRows_, xe3KeyRows_, ldv, Tq_, Hq, h0, Hkv, g0, M, xe3KeyRows_
+                M, Dh, xe3KeyRows_, xe3KeyRows_, xe3KeyRows_, ldv, Tq_, Hq, t0, Hkv, g0, M, xe3KeyRows_
             };
             descSetXe3Pv_[chunk].write(
                 { O,
@@ -1534,11 +1584,15 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
         struct {
             uint32_t Dh, Hq, groupSize, Tq, kvRows, gqaRatio, kCount;
             float scale;
-            uint32_t gridW;
+            uint32_t gridW, qStride, kvStride, kOffset, vOffset;
         } faConsts = {
-            config_.headDim, config_.numQHeads,        groupSize_,  Tq_,
-            kvRows_,         gqaRatioOf(pipeParamsFA), splitKCount, 1.0f / std::sqrt(float(config_.headDim)),
-            gridWidth_
+            config_.headDim, config_.numQHeads,
+            groupSize_,      Tq_,
+            kvRows_,         gqaRatioOf(pipeParamsFA),
+            splitKCount,     1.0f / std::sqrt(float(config_.headDim)),
+            gridWidth_,      qStride,
+            kvStride_,       kOffset,
+            vOffset
         };
 
         // One workgroup per (tileTokens tokens x tileHeads heads); split-K multiplies x.
@@ -1575,8 +1629,10 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
         {
             uint32_t Dh, Hq, groupSize, Tq, kvRows;
             float scale;
+            uint32_t qStride, kvStride, kOffset, vOffset;
         } constants = {
-            config_.headDim, config_.numQHeads, groupSize_, Tq_, kvRows_, 1.0f / std::sqrt(float(config_.headDim))
+            config_.headDim, config_.numQHeads, groupSize_, Tq_,    kvRows_, 1.0f / std::sqrt(float(config_.headDim)),
+            qStride,         kvStride_,         kOffset,    vOffset
         };
 
         descSetNaive.write({ O, Q, K, V, keyCount_, causalMask });

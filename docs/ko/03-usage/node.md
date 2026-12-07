@@ -199,9 +199,9 @@ gate/"else" - passthrough - "in0"/merge;
 받으므로 전부 지정해야 합니다.
 
 ```cpp
-input - projQ - splitQ - perQ - "Q"/attn - mergeOut - projOut;
-input - projK - splitK - perK - "K"/attn;
-input - projV - splitV - perV - "V"/attn;
+input - projQ - splitQ                       - "Q"/attn - mergeOut - projOut;
+input - projK - splitK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV - "V"/cacheMgr/"outV" - "V"/attn;
 ```
 
 ## 4. 노드의 라이프사이클

@@ -70,14 +70,16 @@ struct EmbodimentLinear
 
 inline EmbodimentLinear embodimentLinear(const vai::Checkpoint& ckpt, const std::string& prefix, uint32_t embodiment)
 {
-    vai::Tensor wTen(ckpt[prefix + ".W"], vai::Dtype::Fp32);
-    vai::Tensor bTen(ckpt[prefix + ".b"], vai::Dtype::Fp32);
+    // Only this embodiment's slice leaves the file.
+    VAI_ASSERT(ckpt[prefix + ".W"].getShape()[0] == numEmbodiments);
+    const vai::Tensor wTen = vai::slice(ckpt[prefix + ".W"], embodiment, embodiment + 1, vai::Dtype::Fp32);
+    const vai::Tensor bTen = vai::slice(ckpt[prefix + ".b"], embodiment, embodiment + 1, vai::Dtype::Fp32);
     const auto& shape = wTen.shape();
-    VAI_ASSERT(shape.size() == 3 && shape[0] == numEmbodiments);
+    VAI_ASSERT(shape.size() == 3);
 
     EmbodimentLinear lin{ .inDim = shape[1], .outDim = shape[2] };
-    const float* w = static_cast<const float*>(wTen.hostData()) + size_t(embodiment) * lin.inDim * lin.outDim;
-    const float* b = static_cast<const float*>(bTen.hostData()) + size_t(embodiment) * lin.outDim;
+    const float* w = static_cast<const float*>(wTen.hostData());
+    const float* b = static_cast<const float*>(bTen.hostData());
 
     lin.weight.resize(size_t(lin.outDim) * lin.inDim);
     for (uint32_t i = 0; i < lin.inDim; ++i)
@@ -89,15 +91,15 @@ inline EmbodimentLinear embodimentLinear(const vai::Checkpoint& ckpt, const std:
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
-// Step table - every denoise step's DiT condition and action encoder rows, computed
-// once on the host
+// Step table - every denoise step's DiT condition and action encoder time bias,
+// computed once on the host
 //
 // Step k runs at t = floor(k / denoiseSteps * timestepBuckets), so all that hangs on t
 // alone is a table row per step: the timestep MLP and the modulation projections never
 // reach the GPU. Each step's rows, in the order Net cuts them:
 //   per block 1 + scale and shift of its first norm, then 1 + scale and shift of the
 //   final norm (the norm multiplies by the row as it is); W2's timestep half applied
-//   to the action sinusoid plus W2's bias; the first actionChunk position rows.
+//   to the action sinusoid.
 /////////////////////////////////////////////////////////////////////////////////////////
 inline std::vector<float> stepTable(const Net& net, const vai::Checkpoint& ckpt, const EmbodimentLinear& w2)
 {
@@ -120,17 +122,29 @@ inline std::vector<float> stepTable(const Net& net, const vai::Checkpoint& ckpt,
         const uint32_t outDim = wTen.shape()[0];
         const uint32_t inDim = wTen.shape()[1];
 
-        std::vector<std::vector<float>> out(x.size(), std::vector<float>(outDim));
+        // The steps run innermost, one lane each, so the loop vectorizes while every
+        // output still sums over i in order: x is laid out [inDim][steps] for it.
+        const size_t steps = x.size();
+        std::vector<float> xT(size_t(inDim) * steps);
+        for (size_t s = 0; s < steps; ++s)
+            for (uint32_t i = 0; i < inDim; ++i)
+                xT[i * steps + s] = x[s][i];
+
+        std::vector<std::vector<float>> out(steps, std::vector<float>(outDim));
+        std::vector<float> acc(steps);
         for (uint32_t j = 0; j < outDim; ++j)
         {
             const float* row = w + size_t(j) * inDim;
-            for (size_t s = 0; s < x.size(); ++s)
+            acc.assign(steps, 0.0f);
+            for (uint32_t i = 0; i < inDim; ++i)
             {
-                float acc = 0.0f;
-                for (uint32_t i = 0; i < inDim; ++i)
-                    acc += row[i] * x[s][i];
-                out[s][j] = acc + b[j];
+                const float wi = row[i];
+                const float* xi = xT.data() + i * steps;
+                for (size_t s = 0; s < steps; ++s)
+                    acc[s] += wi * xi[s];
             }
+            for (size_t s = 0; s < steps; ++s)
+                out[s][j] = acc[s] + b[j];
         }
         return out;
     };
@@ -181,18 +195,12 @@ inline std::vector<float> stepTable(const Net& net, const vai::Checkpoint& ckpt,
         for (uint32_t o = 0; o < D; ++o)
         {
             const float* w = w2.weight.data() + size_t(o) * w2.inDim + D;
-            float acc = w2.bias[o];
+            float acc = 0.0f;
             for (uint32_t i = 0; i < D; ++i)
                 acc += w[i] * tau[i];
             row(s, C)[o] = acc;
         }
     }
-
-    vai::Tensor posTen(ckpt["action_head.position_embedding.weight"], vai::Dtype::Fp32);
-    const float* pos = static_cast<const float*>(posTen.hostData());
-    VAI_ASSERT(posTen.shape()[0] >= net.actionChunk && posTen.shape()[1] == D);
-    for (uint32_t s = 0; s < S; ++s)
-        std::copy(pos, pos + size_t(net.actionChunk) * D, row(s, C + 1));
 
     return table;
 }
@@ -223,8 +231,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     };
     auto loadRMSNorm = [&](auto& rn, const std::string& wKey) { rn["scale"] = vai::Tensor(ckpt[wKey], normDt); };
     auto loadEmbodimentLin = [&](auto& lin, const EmbodimentLinear& src) {
-        lin["weight"] = vai::Tensor({ src.outDim, src.inDim }, wDt).setFloats(std::vector<float>(src.weight));
-        lin["bias"] = vai::Tensor({ src.outDim }, wDt).setFloats(std::vector<float>(src.bias));
+        lin["weight"] = vai::Tensor({ src.outDim, src.inDim }, wDt).setFloats(src.weight);
+        lin["bias"] = vai::Tensor({ src.outDim }, wDt).setFloats(src.bias);
     };
 
     // Vision tower
@@ -349,11 +357,16 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         }
     }
 
-    // DiT. A cross-attention block's keys and values project in the prefill (crossKv);
-    // its norm3 has no affine, so the scale is ones and the shift stays empty.
+    // DiT. The cross-attention blocks' keys and values project in the prefill, one
+    // KvProjection per context, its weight [K0 V0 K1 V1 ...] over the blocks reading it
+    // in block order. norm3 has no affine, so the scale is ones and the shift stays empty.
     {
         const std::string root = "action_head.model.transformer_blocks.";
         const uint32_t D = modelCfg.action.embedDim;
+        struct KvRefs
+        {
+            std::vector<vai::SafetensorRef> weight, bias;
+        } text, images;
 
         for (uint32_t i = 0; i < modelCfg.action.nBlocks; ++i)
         {
@@ -362,9 +375,12 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
             if (block.crossAttn)
             {
-                auto& kv = net.crossKv[i / 2];
-                loadLin(kv.projK, prefix + "attn1.to_k");
-                loadLin(kv.projV, prefix + "attn1.to_v");
+                KvRefs& refs = i % 4 == 2 ? images : text;   // DiT block 4k reads the text, 4k + 2 the images
+                for (const char* proj : { "attn1.to_k", "attn1.to_v" })
+                {
+                    refs.weight.push_back(ckpt[prefix + proj + ".weight"]);
+                    refs.bias.push_back(ckpt[prefix + proj + ".bias"]);
+                }
                 loadLin(block.crossAttn->projQ, prefix + "attn1.to_q");
                 loadLin(block.crossAttn->projOut, prefix + "attn1.to_out.0");
             }
@@ -383,27 +399,66 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadLin(block.ffn.fc2, prefix + "ff.net.2");
         }
 
+        net.textKv.proj["weight"] = vai::concat(text.weight, wDt);
+        net.textKv.proj["bias"] = vai::concat(text.bias, wDt);
+        net.imageKv.proj["weight"] = vai::concat(images.weight, wDt);
+        net.imageKv.proj["bias"] = vai::concat(images.bias, wDt);
+
         loadLin(net.actionDiT.projOut, "action_head.model.proj_out_2");
     }
 
-    // The embodiment's encoders and decoder. W2 reads [W1 out ; tau]: its action half
-    // loads, its timestep half goes into the step table with its bias.
+    // The embodiment's encoders and decoder. W2 reads [W1 out ; tau]: its timestep half
+    // goes into the step table, its action half folds into W1.
     loadEmbodimentLin(net.stateEncoder.fc1, embodimentLinear(ckpt, "action_head.state_encoder.layer1", embodiment));
     loadEmbodimentLin(net.stateEncoder.fc2, embodimentLinear(ckpt, "action_head.state_encoder.layer2", embodiment));
 
-    loadEmbodimentLin(net.actionEncoder.w1, embodimentLinear(ckpt, "action_head.action_encoder.W1", embodiment));
     const EmbodimentLinear w2 = embodimentLinear(ckpt, "action_head.action_encoder.W2", embodiment);
     {
+        // No activation between them: W2a (W1 x + b1) + b2 = (W2a W1) x + (W2a b1 + b2),
+        // W2a W2's action half. Each output sums over W1's rows in order; the inner loop
+        // runs along a W1 row, so it vectorizes.
+        const EmbodimentLinear w1 = embodimentLinear(ckpt, "action_head.action_encoder.W1", embodiment);
         const uint32_t D = w2.outDim;
-        std::vector<float> actionHalf(size_t(D) * D);
+        const uint32_t A = w1.inDim;
+        VAI_ASSERT(w1.outDim == D && w2.inDim == 2 * D);
+        std::vector<float> weight(size_t(D) * A);
+        std::vector<float> bias(D);
         for (uint32_t o = 0; o < D; ++o)
-            std::copy_n(w2.weight.data() + size_t(o) * w2.inDim, D, actionHalf.data() + size_t(o) * D);
-        net.actionEncoder.w2["weight"] = vai::Tensor({ D, D }, wDt).setFloats(std::move(actionHalf));
+        {
+            const float* w2Row = w2.weight.data() + size_t(o) * w2.inDim;
+            float* out = weight.data() + size_t(o) * A;
+            float b = w2.bias[o];
+            for (uint32_t m = 0; m < D; ++m)
+            {
+                const float wm = w2Row[m];
+                const float* w1Row = w1.weight.data() + size_t(m) * A;
+                for (uint32_t j = 0; j < A; ++j)
+                    out[j] += wm * w1Row[j];
+                b += wm * w1.bias[m];
+            }
+            bias[o] = b;
+        }
+        net.actionEncoder.w12["weight"] = vai::Tensor({ D, A }, wDt).setFloats(std::move(weight));
+        net.actionEncoder.w12["bias"] = vai::Tensor({ D }, wDt).setFloats(std::move(bias));
     }
-    loadEmbodimentLin(net.actionEncoder.w3, embodimentLinear(ckpt, "action_head.action_encoder.W3", embodiment));
+    {
+        // The position rows don't change with the step: W3's bias joins each row a chunk
+        // reads, so w3 adds both as one [actionChunk, D] bias.
+        const EmbodimentLinear w3 = embodimentLinear(ckpt, "action_head.action_encoder.W3", embodiment);
+        const uint32_t D = w3.outDim;
+        const vai::Tensor posTen =
+            vai::slice(ckpt["action_head.position_embedding.weight"], 0, net.actionChunk, vai::Dtype::Fp32);
+        VAI_ASSERT(posTen.shape()[1] == D);
+        const float* pos = static_cast<const float*>(posTen.hostData());
+        std::vector<float> bias(size_t(net.actionChunk) * D);
+        for (size_t i = 0; i < bias.size(); ++i)
+            bias[i] = pos[i] + w3.bias[i % D];
+        net.actionEncoder.w3["weight"] = vai::Tensor({ D, w3.inDim }, wDt).setFloats(w3.weight);
+        net.actionEncoder.w3["bias"] = vai::Tensor({ net.actionChunk, D }, wDt).setFloats(std::move(bias));
+    }
 
-    loadEmbodimentLin(net.actionDecoder, embodimentLinear(ckpt, "action_head.action_decoder.layer1", embodiment));
-    loadEmbodimentLin(net.velocityHead, embodimentLinear(ckpt, "action_head.action_decoder.layer2", embodiment));
+    loadEmbodimentLin(net.actionDecoder.fc1, embodimentLinear(ckpt, "action_head.action_decoder.layer1", embodiment));
+    loadEmbodimentLin(net.actionDecoder.fc2, embodimentLinear(ckpt, "action_head.action_decoder.layer2", embodiment));
 
     net.stepTable["table"] =
         vai::Tensor({ net.runtimeCfg.denoiseSteps, net.stepRows(), modelCfg.action.embedDim }, vai::Dtype::Fp32)
