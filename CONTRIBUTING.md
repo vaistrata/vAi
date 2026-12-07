@@ -7,7 +7,7 @@ The contribution guide is part of the documentation:
   commit and a pull request run, how to fix a failed check, and the rules for
   branches, commit messages and versions.
 - [Common code conventions](docs/en/index.md#3-common-code-conventions)
-  ([한국어](docs/ko/index.md#3-공통-코드-컨벤션)): names, braces and namespaces.
+  ([한국어](docs/ko/contributing/README.md#5-코드-컨벤션)): names, braces and namespaces.
 - Writing [a model](docs/en/05-build/models.md),
   [a node and its kernel](docs/en/05-build/nodes.md), with the Python
   binding and the test a new node comes with, and

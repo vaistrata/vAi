@@ -1,7 +1,7 @@
 # 기여 절차와 자동 검사
 
 이 문서는 수정한 코드가 `master`에 들어가기까지의 절차를 설명합니다.
-처음 한 번 준비할 것, 커밋과 PR에서 실행되는 검사, 검사가 실패했을 때 고치는 방법, 브랜치·커밋 메시지·버전 규칙을 순서대로 다룹니다.
+처음 한 번 준비할 것, 커밋과 PR에서 실행되는 검사, 검사가 실패했을 때 고치는 방법, 코드 컨벤션, 브랜치와 커밋 메시지, 버전 규칙을 순서대로 다룹니다.
 
 코드를 만드는 방법은 직접 만들기의 각 문서에서, 공식 저장소에 제출할 때 지키는 규칙은 기여 규칙 문서에서 다룹니다.
 
@@ -152,18 +152,47 @@ git은 경로에 `/`를 쓰고 clang-tidy는 `\`를 써서, 문제가 있어도 
 python docs/tools/gen-node-docs.py
 ```
 
-## 5. 자동 검사가 확인하는 규칙
+## 5. 코드 컨벤션
 
-규칙의 기준은 저장소 루트의 설정 파일입니다. 이 절은 설정 파일의 내용을 요약한 것입니다.
+규칙의 기준은 저장소 루트의 설정 파일입니다. 대부분은 커밋과 PR에서 도구가 확인하고, 도구가 확인하지 못하는 규칙은 리뷰에서 확인합니다. 리뷰에서 확인하는 규칙은 각 절에 따로 적습니다.
 
-### 5.1 C++ 형식
+### 5.1 C++ 이름
+
+[`.clang-tidy`](../../../.clang-tidy)가 확인합니다. 타입은 대문자로 시작하고, 함수와 변수는 소문자로 시작합니다.
+
+```cpp
+class Linear;            // 타입
+void addSlot(...);       // 함수
+uint32_t numQHeads;      // 변수
+```
+
+| 대상 | 규칙 | 예 |
+|---|---|---|
+| 클래스, 구조체, `enum`, 타입 별칭, `concept` | `PascalCase` | `NeuralNet`, `PipeParams` |
+| 함수, 멤버 함수 | `camelCase` | `loadWeights()`, `setProfileTag()` |
+| 변수, 매개변수 | `camelCase` | `outShape`, `targetDtype` |
+| `public` 멤버 변수 | `camelCase` | `acceptResidual`, `iDtype` |
+| `private`, `protected` 멤버 변수 | `camelCase` 뒤에 `_` | `device_`, `cmdBuffer_` |
+| `enum`의 값 | `PascalCase` | `Fp16`, `Bilinear` |
+| 상수 | `camelCase`. 앞에 `k`를 붙이지 않습니다. | `tokensPerSide` |
+| 네임스페이스 | 소문자 | `vai`, `node`, `detail` |
+| 매크로 | `UPPER_CASE` | `VAI_ASSERT` |
+
+다음 이름은 위 규칙의 예외입니다.
+
+- 텐서의 차원은 수식의 문자를 그대로 씁니다. (예: `N`, `K`, `Co`, `Dh`, `Tmax`.)
+- 모델의 크기별 설정 함수는 `_`로 시작합니다. 이름이 숫자로 시작할 수 없기 때문입니다. (예: `_124M()`, `_3B_224()`.)
+- `Node`의 `public` 멤버 `config_`는 `_`를 붙입니다. 생성자의 매개변수 `config`와 구분하기 위한 이름입니다.
+
+**리뷰에서 확인**: 상수 앞에 `k`를 붙이지 않는 규칙은 도구가 확인하지 못합니다. `kBeginOfText`도 형태는 `camelCase`이기 때문입니다.
+
+### 5.2 C++ 형식
 
 [`.clang-format`](../../../.clang-format)이 확인합니다.
 
 | 항목 | 규칙 |
 |---|---|
 | 들여쓰기와 줄 길이 | 공백 4칸을 쓰고 탭은 쓰지 않습니다. 한 줄은 120자까지입니다. |
-| 여는 중괄호 | [공통 코드 컨벤션](../index.md#3-공통-코드-컨벤션)의 3.2를 따릅니다. |
 | 한 줄에 쓸 수 있는 것 | 클래스 안의 짧은 함수, 본문이 빈 함수, 짧은 람다, 짧은 `enum`입니다. `if`와 `for`의 본문은 항상 다음 줄에 둡니다. |
 | 함수 호출의 인자 | 한 줄에 다 들어가지 않으면 인자마다 한 줄씩 씁니다. |
 | 생성자 초기화 목록 | 멤버마다 한 줄씩 쓰고, `:`와 `,`를 줄 앞에 둡니다. |
@@ -173,13 +202,51 @@ python docs/tools/gen-node-docs.py
 | 포함문과 주석 | 포함문의 순서와 주석의 줄바꿈은 작성한 그대로 둡니다. |
 | 제외 대상 | `external/`, `vai/shaders/`, `vai/utils/`의 외부 헤더(`stb_image.h`, `stb_image_write.h`, `tiny-json.h`)는 포맷하지 않습니다. |
 
-### 5.2 C++ 이름
+여는 중괄호는 대상에 따라 위치가 다릅니다.
 
-[`.clang-tidy`](../../../.clang-tidy)가 확인합니다. 규칙과 예외는 [공통 코드 컨벤션](../index.md#3-공통-코드-컨벤션)의 3.1에 있습니다.
+| 대상 | 여는 중괄호 |
+|---|---|
+| 일반 함수, 멤버 함수 | 다음 줄 (Allman) |
+| `if`, `for`, `while`, `switch` 블록 | 다음 줄 (Allman) |
+| 구조체, 클래스 선언 | 다음 줄 (Allman) |
+| 람다 함수, `namespace`, `enum` | 같은 줄 |
 
-상수 앞에 `k`를 붙이지 않는 규칙은 도구가 확인하지 못합니다. `kBeginOfText`도 형태는 `camelCase`이기 때문입니다. 이 규칙은 리뷰에서 확인합니다.
+```cpp
+namespace vai::node {
 
-### 5.3 C++ 실수 검사
+enum class Mode { Fast, Exact };
+
+class Linear : public vai::Node
+{
+public:
+    void prepare()
+    {
+        if (config_.acceptResidual)
+            addResidual();
+        auto scaled = [&](uint32_t x) { return x * factor_; };
+    }
+};
+
+}   // namespace vai::node
+```
+
+### 5.3 네임스페이스
+
+**리뷰에서 확인**: 엔진은 `vai`, 공통 `Node`와 그룹은 `vai::node`, `vai::group`을 사용합니다.
+모델과 모델 전용 `Node`, 그룹은 `model::<impl>::<모델명>` 아래에 둡니다. `<impl>`은 `production` 또는 `experimental`입니다.
+
+```cpp
+namespace vai
+namespace vai::node
+namespace vai::group
+
+// YOLOX의 경우
+namespace model::experimental::yolox
+namespace model::experimental::yolox::node
+namespace model::experimental::yolox::group
+```
+
+### 5.4 C++ 실수 검사
 
 [`.clang-tidy`](../../../.clang-tidy)가 `bugprone-*`, `performance-*`, `clang-analyzer-*` 검사를 실행합니다.
 취향에 가까운 검사 네 개(`narrowing-conversions`, `exception-escape`, `easily-swappable-parameters`, `enum-size`)와 선택형 분석 검사(`clang-analyzer-optin.*`)는 제외했습니다.
@@ -192,14 +259,14 @@ const float pad = float(M) / float(CEIL_DIV(M, b) * b);   // NOLINT(bugprone-int
 
 검사 이름이 없는 `// NOLINT`는 그 줄의 모든 검사를 끄므로 쓰지 않습니다.
 
-### 5.4 Python
+### 5.5 Python
 
 [`pyproject.toml`](../../../pyproject.toml)의 설정을 따릅니다.
 
 | 항목 | 규칙 |
 |---|---|
 | 형식 | ruff format을 따릅니다. 한 줄은 100자까지입니다. |
-| 검사 | ruff check의 `F`(pyflakes), `E4`·`E7`·`E9`(오류에 가까운 pycodestyle 규칙), `B`(bugbear)를 실행합니다. |
+| 검사 | ruff check의 `F`(pyflakes), `E4`, `E7`, `E9`(오류에 가까운 pycodestyle 규칙), `B`(bugbear)를 실행합니다. |
 | 예외 | 결과가 해당 줄에 맞지 않으면 `# noqa: <규칙>`을 붙이고 이유를 적습니다. |
 
 ## 6. 브랜치, 커밋 메시지, PR
@@ -259,7 +326,24 @@ BREAKING CHANGE: load_model(path) now takes a format argument.
 Change existing calls to load_model(path, format).
 ```
 
-### 6.3 PR 올리고 머지하기
+### 6.3 PR 올리기 전 확인
+
+PR을 올리기 전에 다음을 확인합니다. 자동 검사가 확인하지 않는 항목도 포함합니다.
+
+| 대상 | 확인할 것 | 참조 |
+|---|---|---|
+| 모든 PR | 브랜치 이름은 `<종류>/<짧은-설명>`, 커밋 제목은 `종류(범위): 설명` 형식입니다. | [6.1](#61-브랜치), [6.2](#62-커밋-메시지) |
+| 모든 PR | PR 하나에 목적 하나만 담습니다. | [6.2](#62-커밋-메시지) |
+| 처음 올리는 PR | 기여자 라이선스 동의서에 서명합니다. | [3.4](#34-기여자-라이선스-동의서) |
+| C++ 코드 | 상수 앞에 `k`를 붙이지 않고, 네임스페이스 규칙을 따릅니다. | [5.1](#51-c-이름), [5.3](#53-네임스페이스) |
+| C++ 코드 | `NOLINT`에는 검사 이름과 이유를 적습니다. | [5.4](#54-c-실수-검사) |
+| 모델 | 기준 출력과 비교한 결과와 재현 방법을 PR 설명에 적습니다. | [모델 기여 규칙](models.md#3-빌드와-검증-기록) |
+| `Node` | Python 바인딩, 이름 공개, 테스트, 노드 문서를 함께 넣습니다. | [노드 기여 규칙](nodes.md#4-pr에-함께-넣는-파일) |
+| `Node` | 비교한 입력, 기준 구현, dtype, 허용 오차를 PR 설명에 적습니다. | [노드 기여 규칙](nodes.md#2-검증-기록) |
+| 그룹 | 설명 주석에 계산식, 입력과 출력, 조건부 슬롯, 지원 조건을 적습니다. | [그룹 기여 규칙](groups.md#2-코드와-주석-작성-규칙) |
+| PR 설명 | 바꾼 내용과 확인한 방법을 적습니다. 호환되지 않는 변경이면 `BREAKING CHANGE:` 문단을 넣습니다. | [6.4](#64-pr-올리고-머지하기) |
+
+### 6.4 PR 올리고 머지하기
 
 | 항목 | 규칙 |
 |---|---|

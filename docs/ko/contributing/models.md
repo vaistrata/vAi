@@ -70,7 +70,7 @@ cmake --build build --target demo-gpt2 --config Release
 
 | 항목 | 규칙 |
 |---|---|
-| 코드 형식 | [공통 코드 컨벤션](../index.md#3-공통-코드-컨벤션)을 따릅니다. |
+| 코드 형식 | [코드 컨벤션](README.md#5-코드-컨벤션)을 따릅니다. |
 | 모델과 그룹 | 모델과 모델 전용 그룹은 `model::<impl>::<모델명>` 네임스페이스에 둡니다. `struct`를 사용해 모델은 `vai::NeuralNet`, 그룹은 `vai::NodeGroup`을 `public`으로 상속합니다. |
 | 모델 이름 | 모델 구조체 이름은 `Net`으로 고정합니다. `model::production::gpt2::Net`, `model::production::llama3::Net`처럼 네임스페이스로 구분합니다. 사용하는 코드에서는 `namespace gpt2 = model::production::gpt2;`처럼 별칭으로 줄여 씁니다. |
 | 헤더 스탬프 | 파일 상단에 `/* === ... === */` 형식의 블록 주석을 둡니다. 첫 항목은 `Written by`입니다. |
