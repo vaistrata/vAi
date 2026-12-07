@@ -34,8 +34,7 @@ Every bench checks its prediction against the actions [reference.py](scripts/ref
 
 ```bash
 pip install lerobot==0.6.0 transformers==5.5.4 torch==2.8.0 torchvision==0.23.0 numpy pillow
-python benchmarks/pi05/scripts/reference.py --cameras 2 --chunk 50 --steps 10                   # vlacpp, migraphx
-python benchmarks/pi05/scripts/reference.py --cameras 2 --chunk 10 --steps 10 --policy openpi   # trt
+python benchmarks/pi05/scripts/reference.py --cameras 2 --chunk 50 --steps 10   # vlacpp, trt, migraphx
 ```
 
 ## Building and running
@@ -62,7 +61,7 @@ Each comparison runs one `VlaConfig` from [`common/vla-config.h`](common/vla-con
 | Comparison | Framework | `VlaConfig` | Policy | Cameras | Action chunk | Denoise steps |
 |---|---|---|---|---:|---:|---:|
 | `vlacpp` | vla.cpp | `lerobotLibero` | LeRobot | 2 | 50 | 10 |
-| `trt` | TensorRT Edge-LLM | `openpiLibero` | openpi `pi05_libero` | 2 | 10 | 10 |
+| `trt` | TensorRT Edge-LLM | `lerobotLibero` | LeRobot | 2 | 50 | 10 |
 | `migraphx` | MIGraphX | `lerobotLibero` | LeRobot | 2 | 50 | 10 |
 
 Options:
