@@ -20,51 +20,6 @@ namespace model::experimental::gr00t17::group {
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
-// ActionEncoder - the noisy action chunk to DiT tokens, its timestep and positions added
-// Input: in0      [T, actionDim]
-//        timeBias [1, embedDim]   W2's timestep half applied to this step's sinusoid, and W2's bias
-// Output: out0 [T, embedDim]
-//
-// out0 = W3 swish(W2 [W1 in0 ; tau]) + positions
-//
-// tau is one sinusoid per denoise step, so W2's half that reads it is a row the
-// host computes once per step, added before the activation. No activation sits
-// between W1 and W2's action half, so w12 is their product, one Linear. The learned
-// position rows don't change with the step, so w3's bias is [T, embedDim]: W3's
-// bias added to each of them.
-/////////////////////////////////////////////////////////////////////////////////////////
-struct ActionEncoder : public vai::NodeGroup
-{
-    vai::node::Linear w12;   // [T, actionDim] -> [T, D], swish(... + timeBias)
-    vai::node::Linear w3;    //                -> [T, D], + positions
-
-    struct Config
-    {
-        uint32_t actionDim;
-        uint32_t embedDim;
-    };
-
-    ActionEncoder(Config config)
-    : w12({
-          .inDim = config.actionDim,
-          .outDim = config.embedDim,
-          .residualOrder = vai::ResidualOrder::BeforeActivation,
-          .actType = vai::ActType::Silu,
-      })
-    , w3({ .inDim = config.embedDim, .outDim = config.embedDim })
-    {
-        // clang-format off
-        w12 - w3;
-        // clang-format on
-
-        defineSlot("in0", w12.slot("in0"));
-        defineSlot("timeBias", w12.slot("residual"));
-        defineSlot("out0", w3.slot("out0"));
-    }
-};
-
-
-/////////////////////////////////////////////////////////////////////////////////////////
 // KvProjection - the keys and values of every cross-attention block reading one context
 // Input: in0 [N, contextDim]
 // Output: out0 [2 * blocks * H, N, Dh], head-major: block m's H K heads, then its H V heads
@@ -185,7 +140,7 @@ struct ActionDiTBlock : public vai::NodeGroup
     ActionDiTBlock(Config config)
     : condRows{ { { { .start = 0 } },
                   { { .start = 1 } } }, }
-    , norm1({ .eps = config.base.normEps, .coeffsAsInputs = true })
+    , norm1({ .eps = config.base.normEps })
     , norm3({ .eps = config.base.normEps })
     , ffn({
           .inDim = config.base.embedDim,
@@ -208,8 +163,8 @@ struct ActionDiTBlock : public vai::NodeGroup
         cond - condRows[0] - "scale"/norm1;
         cond - condRows[1] - "shift"/norm1;
 
-        input - norm1 -               selfAttn -               crossAttn - norm3 -               ffn;
-        input -           "residual"/selfAttn -   "residual"/crossAttn -           "residual"/ffn;
+        input - norm1 -    selfAttn -            crossAttn - norm3 -    ffn;
+        input - "residual"/selfAttn - "residual"/crossAttn - "residual"/ffn;
         // clang-format on
 
         defineSlot("in0", input.slot("in0"));
@@ -227,15 +182,17 @@ struct ActionDiTBlock : public vai::NodeGroup
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // ActionDiT - GR00T's flow-matching DiT: ActionDiTBlock, self- and cross-attention
-// in turn, then a modulated norm and the output projection
+// in turn, then a modulated norm
 // Input: in0  [1 + actionChunk, embedDim]   the state token, then the action tokens
 //        cond [2 * nBlocks + 2, embedDim]   each block's scale and shift, then scale
 //             and shift of the final norm
 //        K<j>, V<j> [numQHeads, N, headDim], cross-attention block j's context
-// Output: out0 [actionChunk, outDim], the action tokens' rows
+// Output: out0 [actionChunk, embedDim], the action tokens' rows
 //
 // The even blocks cross-attend, odd ones self-attend. Cross block j (block 2j)
-// reads the text tokens when j is even and the image tokens when j is odd.
+// reads the text tokens when j is even and the image tokens when j is odd. The
+// checkpoint's output projection (proj_out_2) meets no activation before the
+// action decoder's first Linear, so the loader folds it into that one.
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ActionDiT : public vai::NodeGroup
 {
@@ -243,7 +200,6 @@ struct ActionDiT : public vai::NodeGroup
 
     std::vector<Block> blocks;
     vai::node::LayerNorm finalNorm;
-    vai::node::Linear projOut;
     vai::node::Slice actionRows;   // the state token leads; a view, no copy
 
     vai::node::Identity cond;
@@ -252,15 +208,13 @@ struct ActionDiT : public vai::NodeGroup
     struct Config
     {
         vai::TransformerConfig base;
-        uint32_t outDim;
         uint32_t actionChunk;
     };
 
     static constexpr bool crossAttends(uint32_t block) { return block % 2 == 0; }
 
     ActionDiT(Config config)
-    : finalNorm({ .eps = 1e-6f, .coeffsAsInputs = true, .inPlace = true })
-    , projOut({ .inDim = config.base.embedDim, .outDim = config.outDim })
+    : finalNorm({ .eps = 1e-6f, .inPlace = true })
     , actionRows({ .start = 1, .count = config.actionChunk })
     {
         const uint32_t L = config.base.nBlocks;
@@ -273,7 +227,7 @@ struct ActionDiT : public vai::NodeGroup
         // clang-format off
         for (size_t i = 1; i < blocks.size(); ++i)
             blocks[i - 1] - blocks[i];
-        blocks.back() - finalNorm - projOut - actionRows;
+        blocks.back() - finalNorm - actionRows;
         // clang-format on
 
         condSubTables.reserve(L + 2);

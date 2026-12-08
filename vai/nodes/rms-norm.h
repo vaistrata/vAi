@@ -11,8 +11,8 @@ namespace vai::node {
   Input : in0    activations [..., D]
   Output: out0   normalized  [..., D]
   scale / shift   [D] (or [1, D] as an input), each applied when present: a
-                 parameter the loader filled, or an input wired upstream under
-                 Config::coeffsAsInputs (e.g. pi0.5's adaRMS)
+                 parameter the loader filled, or an input wired from upstream
+                 (e.g. pi0.5's adaRMS)
   residual       [..., D] as out0, added to the output when wired
 
   O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[j]) (+ residual[i, j])
@@ -40,16 +40,12 @@ public:
         bool       aligned  = false;  // vec4 I/O loads (fp32, featSize % 4 == 0)
         vai::Dtype iDtype   = vai::Dtype::None;
         vai::Dtype wDtype   = vai::Dtype::None;
-        bool hasScale = false;
-        bool hasShift = false;
-        bool hasResidual = false;
 
         bool operator==(const PipeParams&) const = default;
     };
 
     struct Config {
         float eps = 1e-5f;
-        bool coeffsAsInputs = false;   // scale / shift are inputs, not parameters
         bool inPlace = false;          // out0 is in0
         uint32_t rowOffset = 0;        // with rowCount: rows of each [N, D] ahead of the first normalized
         uint32_t rowCount = 0;         // rows normalized of each [N, D]; 0: every row
@@ -59,7 +55,7 @@ public:
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    // The loader filled it, or under coeffsAsInputs it is wired.
+    // The loader filled it, or the graph wires it.
     bool hasScale() const { return (*this)["scale"].validShape(); }
     bool hasShift() const { return (*this)["shift"].validShape(); }
     // The graph wires it.
@@ -102,9 +98,8 @@ inline RmsNorm::RmsNorm(Config config)
 {
     addSlot("out0", NodeSlot::output);
     addSlot("in0", NodeSlot::input);
-    const NodeSlot::Type wSlot = config_.coeffsAsInputs ? NodeSlot::input : NodeSlot::persistent;
-    addSlot("scale", wSlot);
-    addSlot("shift", wSlot);
+    addSlot("scale", NodeSlot::persistentOrInput);
+    addSlot("shift", NodeSlot::persistentOrInput);
     addSlot("residual", NodeSlot::input);
 }
 
@@ -131,7 +126,7 @@ inline void RmsNorm::prepare()
     // (65535 per axis) devices, so this is defense against a broken query.
     VAI_ASSERT(
         uint64_t(rows_) <= uint64_t(device().maxComputeWorkGroupCount()[0]) * device().maxComputeWorkGroupCount()[1]);
-    // scale / shift share typeW: the loader's dtype, or the producer's under coeffsAsInputs.
+    // scale / shift share typeW: the loader's dtype, or the producer's when wired.
     // Neither present: None, typeW unread. With rowCount, one for each row or one for all.
     const Dtype wDtype = scaleTen ? scaleTen->dtype() : shiftTen ? shiftTen->dtype() : Dtype::None;
     for (const Tensor* t : {scaleTen, shiftTen})
@@ -156,10 +151,7 @@ inline void RmsNorm::prepare()
         VAI_ASSERT(rTen.dtype() == iDtype);
     }
 
-    PipeParams p = rmsTuning(featSize, iDtype, wDtype, config_.inPlace ? iDtype : oDtype, device());
-    p.hasScale = scaleTen != nullptr;
-    p.hasShift = shiftTen != nullptr;
-    p.hasResidual = hasResidual();
+    const PipeParams p = rmsTuning(featSize, iDtype, wDtype, config_.inPlace ? iDtype : oDtype, device());
     if (!pipe || p != pipeParams)
     {
         pipeParams = p;
@@ -167,9 +159,9 @@ inline void RmsNorm::prepare()
         pipe = pipelinePool().request("rms-norm", {
             eva::constant_id<0>(p.wgSize),                       // wgSize
             eva::constant_id<1>(p.sgReduce ? 1u : 0u),           // sgReduce
-            eva::constant_id<2>(p.hasScale ? 1u : 0u),           // hasScale
-            eva::constant_id<3>(p.hasShift ? 1u : 0u),           // hasShift
-            eva::constant_id<4>(p.hasResidual ? 1u : 0u),        // hasResidual
+            eva::constant_id<2>(scaleTen ? 1u : 0u),             // hasScale
+            eva::constant_id<3>(shiftTen ? 1u : 0u),             // hasShift
+            eva::constant_id<4>(hasResidual() ? 1u : 0u),        // hasResidual
             eva::constant_id<5>(config_.inPlace ? 1u : 0u),      // inPlace
             eva::constant_id<SPEC_ID_TYPE_O>(config_.inPlace ? iDtype : oDtype),   // typeO
             eva::constant_id<SPEC_ID_TYPE_I>(iDtype),            // typeI
@@ -188,9 +180,9 @@ inline void RmsNorm::run(eva::CommandBuffer cmdBuff)
 {
     auto outBuf = (*this)["out0"].buffer();
     auto inBuf = config_.inPlace ? eva::Buffer() : (*this)["in0"].buffer();
-    auto scaleBuf = pipeParams.hasScale ? (*this)["scale"].buffer() : eva::Buffer();
-    auto shiftBuf = pipeParams.hasShift ? (*this)["shift"].buffer() : eva::Buffer();
-    auto resBuf = pipeParams.hasResidual ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
+    auto scaleBuf = hasScale() ? (*this)["scale"].buffer() : eva::Buffer();
+    auto shiftBuf = hasShift() ? (*this)["shift"].buffer() : eva::Buffer();
+    auto resBuf = hasResidual() ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
 
     descSet.write({ outBuf, inBuf, scaleBuf, shiftBuf, resBuf });
 

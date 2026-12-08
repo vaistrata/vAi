@@ -502,19 +502,12 @@ element-wise affine, O = scale * in0 + shift
 | `in0` | input |  |
 | `out0` | output |  |
 
-**Config**
-
-| 필드 | 타입 | 기본값 | 설명 |
-|---|---|---|---|
-| `scaleAsInput` | `bool` | `false` | input instead of persistent |
-| `shiftAsInput` | `bool` | `false` |  |
-
 **동작 및 제약**
 
-scale / shift are inputs under scaleAsInput / shiftAsInput, otherwise
-parameters at the loader's dtype. Each applies when present: filled by the
-loader, or wired; at least one has to be. Each may broadcast over any axes as long as the axes it keeps
-are adjacent, e.g. [1, D] over [T, D], or [C, 1, 1] over [C, H, W].
+scale / shift are parameters at the loader's dtype, or inputs once wired. Each
+applies when present, filled or wired; at least one has to be. Each may broadcast
+over any axes as long as the axes it keeps are adjacent, e.g. [1, D] over
+[T, D], or [C, 1, 1] over [C, H, W].
 
 An add is shift alone, a multiply scale alone, and a gated residual x + g * y
 both, EleAffine(in0 = y, scale = g, shift = x) (e.g. pi0.5's adaRMS blocks).
@@ -650,7 +643,6 @@ group normalization over a CHW feature map
 |---|---|---|---|
 | `groups` | `uint32_t` | — |  |
 | `eps` | `float` | `1e-5f` |  |
-| `coeffsAsInputs` | `bool` | `false` | scale / shift are inputs, not parameters |
 | `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `inPlace` | `bool` | `false` | out0 is in0 |
@@ -658,9 +650,8 @@ group normalization over a CHW feature map
 **동작 및 제약**
 
 The channel axis is third from the end; the axes before it are independent
-samples. scale / shift [C] are parameters, or inputs under coeffsAsInputs
-(e.g. AdaGN's timestep modulation); shift applies when present, filled by
-the loader or wired. The "residual" input (input dtype) applies when wired,
+samples. scale / shift [C] are parameters the loader fills, or inputs wired
+from upstream (e.g. AdaGN's timestep modulation); shift applies when present. The "residual" input (input dtype) applies when wired,
 added after the activation or, with ResidualOrder::BeforeActivation,
 before it. The channels split into `groups` consecutive groups; each group's statistics
 are computed at run time over its C/groups channels and all of their spatial
@@ -825,14 +816,13 @@ layer normalization over the feature axis, single kernel
 | 필드 | 타입 | 기본값 | 설명 |
 |---|---|---|---|
 | `eps` | `float` | `1e-5f` |  |
-| `coeffsAsInputs` | `bool` | `false` | scale / shift are inputs, not parameters |
 | `inPlace` | `bool` | `false` | out0 is in0 |
 
 **동작 및 제약**
 
-scale / shift   [D] (or [1, D] as an input); parameters, or inputs computed
-upstream under Config::coeffsAsInputs (e.g. DiT's adaLN).
-shift applies when present: filled by the loader, or wired.
+scale / shift   [D] (or [1, D] as an input); parameters the loader fills, or
+inputs wired from upstream (e.g. DiT's adaLN). shift applies
+when present.
 residual        [..., D] as out0, added to the output when wired.
 
 O[i, j] = (I[i, j] - mean(I[i, :])) * rsqrt(var(I[i, :]) + eps) * scale[j] + shift[j]
@@ -878,7 +868,6 @@ O = I · Wᵀ, split between two output decompositions
 | `in0` | input |  |
 | `residual` | input |  |
 | `out0` | output |  |
-| `bias` | persistent |  |
 | `weight` | persistent |  |
 | `inputF16` | temporary |  |
 | `partial` | temporary |  |
@@ -889,7 +878,6 @@ O = I · Wᵀ, split between two output decompositions
 |---|---|---|---|
 | `inDim` | `uint32_t` | — |  |
 | `outDim` | `uint32_t` | — |  |
-| `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `scalarScale` | `float` | `1.0f` | s, right after the activation |
 | `splitSize` | `uint32_t` | `0` | split-K: K length per split (0: the vendor's count per shape) |
@@ -933,15 +921,15 @@ and folds them in a second pass (linear-reduce); bias / activation / the
 residual live in that reduce pass, unless linear-cm-amd fuses them into an
 unsplit tile.
 
-O = s · activation(I · Wᵀ + bias) + R      residualOrder AfterActivation
-O = s · activation(I · Wᵀ + bias + R)      residualOrder BeforeActivation
+O = s · activation(I · Wᵀ + bias) + R
 
 s is Config::scalarScale (e.g. dt of an Euler step x + dt · v), 1 by default.
 
-"bias" (its own dtype) is a parameter and "residual" R (oDtype) an input. Each is
-[M, N] or rows that repeat over M: [N], or one image's position table under
-a batch. Both slots always exist; the bias applies only when the weight loader
-filled it, the residual only when it is wired.
+"bias" (its own dtype) is a parameter the weight loader fills, or an input once
+wired (e.g. a per-step row added ahead of the activation); "residual" R (oDtype)
+is an input. Each is [M, N] or rows that repeat over M: [N], or one image's
+position table under a batch. Both slots always exist and apply only when
+filled or wired.
 
 **커널**
 
@@ -1146,7 +1134,6 @@ RMS normalization over the feature axis, single kernel
 | 필드 | 타입 | 기본값 | 설명 |
 |---|---|---|---|
 | `eps` | `float` | `1e-5f` |  |
-| `coeffsAsInputs` | `bool` | `false` | scale / shift are inputs, not parameters |
 | `inPlace` | `bool` | `false` | out0 is in0 |
 | `rowOffset` | `uint32_t` | `0` | with rowCount: rows of each [N, D] ahead of the first normalized |
 | `rowCount` | `uint32_t` | `0` | rows normalized of each [N, D]; 0: every row |
@@ -1154,8 +1141,8 @@ RMS normalization over the feature axis, single kernel
 **동작 및 제약**
 
 scale / shift   [D] (or [1, D] as an input), each applied when present: a
-parameter the loader filled, or an input wired upstream under
-Config::coeffsAsInputs (e.g. pi0.5's adaRMS)
+parameter the loader filled, or an input wired from upstream
+(e.g. pi0.5's adaRMS)
 residual       [..., D] as out0, added to the output when wired
 
 O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[j]) (+ residual[i, j])

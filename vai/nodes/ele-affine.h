@@ -14,10 +14,10 @@ namespace vai::node {
          shift  likewise; shift 0 when absent
   Output: out0  in0's shape
 
-  scale / shift are inputs under scaleAsInput / shiftAsInput, otherwise
-  parameters at the loader's dtype. Each applies when present: filled by the
-  loader, or wired; at least one has to be. Each may broadcast over any axes as long as the axes it keeps
-  are adjacent, e.g. [1, D] over [T, D], or [C, 1, 1] over [C, H, W].
+  scale / shift are parameters at the loader's dtype, or inputs once wired. Each
+  applies when present, filled or wired; at least one has to be. Each may broadcast
+  over any axes as long as the axes it keeps are adjacent, e.g. [1, D] over
+  [T, D], or [C, 1, 1] over [C, H, W].
 
   An add is shift alone, a multiply scale alone, and a gated residual x + g * y
   both, EleAffine(in0 = y, scale = g, shift = x) (e.g. pi0.5's adaRMS blocks).
@@ -44,22 +44,20 @@ public:
         vai::Dtype iDtype     = vai::Dtype::None;
         vai::Dtype scaleDtype = vai::Dtype::None;
         vai::Dtype shiftDtype = vai::Dtype::None;
-        bool hasScale = false;
-        bool hasShift = false;
 
         bool operator==(const PipeParams&) const = default;
     };
 
-    struct Config {
-        bool scaleAsInput = false;   // input instead of persistent
-        bool shiftAsInput = false;
+    struct Config
+    {
     } config_;
 
+    EleAffine();
     EleAffine(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    // The loader filled it, or under scaleAsInput / shiftAsInput it is wired.
+    // The loader filled it, or the graph wires it.
     bool hasScale() const { return (*this)["scale"].validShape(); }
     bool hasShift() const { return (*this)["shift"].validShape(); }
 
@@ -108,13 +106,15 @@ inline EleAffine::Broadcast eleAffineBroadcast(const std::vector<uint32_t>& o, c
 }
 
 
+inline EleAffine::EleAffine() : EleAffine(Config()) {}
+
 inline EleAffine::EleAffine(Config config)
 : config_(config)
 {
     addSlot("out0", NodeSlot::output);
     addSlot("in0", NodeSlot::input);
-    addSlot("scale", config_.scaleAsInput ? NodeSlot::input : NodeSlot::persistent);
-    addSlot("shift", config_.shiftAsInput ? NodeSlot::input : NodeSlot::persistent);
+    addSlot("scale", NodeSlot::persistentOrInput);
+    addSlot("shift", NodeSlot::persistentOrInput);
 }
 
 inline void EleAffine::prepare()
@@ -148,8 +148,6 @@ inline void EleAffine::prepare()
         .iDtype = inTen.dtype(),
         .scaleDtype = scaleTen ? scaleTen->dtype() : Dtype::None,
         .shiftDtype = shiftTen ? shiftTen->dtype() : Dtype::None,
-        .hasScale = scaleTen != nullptr,
-        .hasShift = shiftTen != nullptr,
     };
     p.aligned = N % 4u == 0 && inTen.byteOffset() % (4u * bytesPerElement(inTen.dtype())) == 0
              && vec4Ok(scaleTen, p.scale) && vec4Ok(shiftTen, p.shift);
@@ -162,8 +160,8 @@ inline void EleAffine::prepare()
             eva::constant_id<1>(p.scale.count),                  // scaleCount
             eva::constant_id<2>(p.shift.inner),                  // shiftInner
             eva::constant_id<3>(p.shift.count),                  // shiftCount
-            eva::constant_id<4>(p.hasScale ? 1u : 0u),           // hasScale
-            eva::constant_id<5>(p.hasShift ? 1u : 0u),           // hasShift
+            eva::constant_id<4>(scaleTen ? 1u : 0u),             // hasScale
+            eva::constant_id<5>(shiftTen ? 1u : 0u),             // hasShift
             eva::constant_id<6>(p.scaleDtype),                   // typeScale
             eva::constant_id<7>(p.shiftDtype),                   // typeShift
             eva::constant_id<SPEC_ID_TYPE_O>(oDtype),    // typeO
@@ -182,8 +180,8 @@ inline void EleAffine::run(eva::CommandBuffer cmdBuff)
 {
     auto outBuf   = (*this)["out0"].buffer();
     auto inBuf    = (*this)["in0"].buffer();
-    auto scaleBuf = pipeParams.hasScale ? (*this)["scale"].buffer() : eva::Buffer();
-    auto shiftBuf = pipeParams.hasShift ? (*this)["shift"].buffer() : eva::Buffer();
+    auto scaleBuf = hasScale() ? (*this)["scale"].buffer() : eva::Buffer();
+    auto shiftBuf = hasShift() ? (*this)["shift"].buffer() : eva::Buffer();
 
     descSet.write({ outBuf, inBuf, scaleBuf, shiftBuf });
 

@@ -32,9 +32,9 @@ def test_layer_norm_residual():
     )
 
 
-def test_layer_norm_coeffs_as_inputs():
+def test_layer_norm_wired_coeffs():
     check_node(
-        lambda: nodes.LayerNormNode(eps=1e-5, coeffs_as_inputs=True),
+        lambda: nodes.LayerNormNode(eps=1e-5),
         {"in0": (5, 64), "scale": (64,), "shift": (64,)},
         lambda in0, scale, shift: F.layer_norm(in0, (64,), scale, shift, 1e-5),
     )

@@ -351,6 +351,12 @@ void NeuralNet::sortNodes()
     // cost nothing to check in every configuration.
     if (!controller_->fanInIsGateMergeOnly())
         throw std::runtime_error("Input slot with two producers outside a gate merge!");
+
+    // A wired persistentOrInput takes its producer's tensor, so the loader leaves it empty.
+    for (Node* node : sortedNodes_)
+        for (auto& [name, slot] : node->slots_)
+            if (slot.type_ == NodeSlot::persistentOrInput && !slot.connections_.empty() && slot.value_.validShape())
+                throw std::runtime_error("Wired slot also filled by the weight loader!");
 }
 
 void NeuralNet::uploadModelParams()

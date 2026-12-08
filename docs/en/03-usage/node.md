@@ -24,7 +24,7 @@ Linear::Linear(Config config)
     addSlot("in0", NodeSlot::input);
     addSlot("weight", NodeSlot::persistent);
     addSlot("partial", NodeSlot::temporary);   // Allocated only when using the reduce pass
-    addSlot("bias", NodeSlot::persistent);
+    addSlot("bias", NodeSlot::persistentOrInput);
     addSlot("residual", NodeSlot::input);
 }
 ```
@@ -54,7 +54,7 @@ The slot configuration can depend on the options. Attention's cache slots exist 
 
 ## 1. Slots
 
-Slots are ports through which `Tensor` values pass. There are four types, each with a different source of values.
+Slots are ports through which `Tensor` values pass. There are five types, each with a different source of values.
 
 | Type | Source of the value (tensor) | Value lifetime |
 |---|---|---|
@@ -62,6 +62,7 @@ Slots are ports through which `Tensor` values pass. There are four types, each w
 | `output` | The node itself (created in `prepare()` and filled by `run()`) | Updated on each execution |
 | `persistent` | The user (weights) or the node (caches and constant tables) | Retained across network executions |
 | `temporary` | The node itself | Valid only during `run()` |
+| `persistentOrInput` | As `persistent`, or a preceding node once connected | As `persistent`, or as `input` once connected |
 
 ### 1.1 `input`
 
@@ -96,6 +97,10 @@ Whether the value is fixed, as with weights, or accumulates at each step, as wit
 ### 1.4 `temporary`
 
 These are workspace buffers used only inside an operation. They may be needed only on a particular execution path, as with `Linear`'s `partial`; no buffer is allocated when that path is not used.
+
+### 1.5 `persistentOrInput`
+
+A `persistent` slot that becomes an `input` once connected, such as `Linear`'s `bias` or a norm's `scale` / `shift`: the weight loader fills it, or a preceding node supplies it (e.g. a per-step row added ahead of the activation, or adaLN's modulation). The loader must leave a connected one empty.
 
 ## 2. Working with slots
 
@@ -154,7 +159,7 @@ The connection above can therefore be shortened to:
 conv - flatten - linear;
 ```
 
-Only `input` slots can appear with `/` before a node, and only `output` slots can appear after it. `persistent` and `temporary` slots are not used for graph connections.
+Only `input` and `persistentOrInput` slots can appear with `/` before a node, and only `output` slots can appear after it. `persistent` and `temporary` slots are not used for graph connections.
 
 ### 3.2 Nodes with multiple slots
 

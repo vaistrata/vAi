@@ -23,9 +23,9 @@ def test_rms_norm_scale_shift_residual():
     )
 
 
-def test_rms_norm_coeffs_as_inputs():
+def test_rms_norm_wired_coeffs():
     check_node(
-        lambda: nodes.RmsNormNode(eps=1e-5, coeffs_as_inputs=True),
+        lambda: nodes.RmsNormNode(eps=1e-5),
         {"in0": (5, 64), "scale": (64,)},
         lambda in0, scale: F.rms_norm(in0, (64,), scale, 1e-5),
     )

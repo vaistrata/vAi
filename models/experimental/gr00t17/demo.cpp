@@ -152,13 +152,12 @@ void setProfileTags(gr00t::Net& net)
         b.ffn.fc2.setProfileTag(lin("Action", Daff, Da));
     }
     net.actionDiT.finalNorm.setProfileTag("Action.LayerNorm");
-    net.actionDiT.projOut.setProfileTag(lin("Action", Da, modelCfg.hiddenDim));
 
     net.stepTable.setProfileTag("Action.CyclicTableReader");
-    net.actionEncoder.w12.setProfileTag(lin("Action", modelCfg.actionDim, Da));
-    net.actionEncoder.w3.setProfileTag(lin("Action", Da, Da));
+    net.actionEncoder.fc1.setProfileTag(lin("Action", modelCfg.actionDim, Da));
+    net.actionEncoder.fc2.setProfileTag(lin("Action", Da, Da));
     net.catStateActions.setProfileTag("Action.Concat");
-    net.actionDecoder.fc1.setProfileTag(lin("Action", modelCfg.hiddenDim, modelCfg.hiddenDim));
+    net.actionDecoder.fc1.setProfileTag(lin("Action", Da, modelCfg.hiddenDim));
     net.actionDecoder.fc2.setProfileTag("Action.VelocityHead");
 }
 

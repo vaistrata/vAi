@@ -29,7 +29,7 @@
 ```cpp
 class NodeSlot {
 public:
-    enum Type { input, output, temporary, persistent, none };
+    enum Type { input, output, temporary, persistent, persistentOrInput };
 
 private:
     Type type_;                          // 슬롯의 역할

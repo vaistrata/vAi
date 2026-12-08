@@ -123,7 +123,6 @@ struct Net : public vai::NeuralNet
     , actionTimeIn({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.action.embedDim,
-          .residualOrder = vai::ResidualOrder::BeforeActivation,
           .actType = vai::ActType::Silu,
       })
     , actionTimeOut({
@@ -154,7 +153,7 @@ struct Net : public vai::NeuralNet
 
         input("inStateToken")                                                       - "in0"/catStateActs;
         input("inActions") - actionProj              - actionTimeIn - actionTimeOut - "in1"/catStateActs;
-        input("inActions") - stepTimeBias - "residual"/actionTimeIn;
+        input("inActions") - stepTimeBias - "bias"/actionTimeIn;
         input("inActions")               - "residual"/velocityHead;
         catStateActs - actionDecoder - sliceActions - velocityHead - output("outActions");
         // clang-format on

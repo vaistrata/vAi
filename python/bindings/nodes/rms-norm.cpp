@@ -11,8 +11,8 @@ static void bindRmsNorm(nb::module_& m)
         "RmsNormNode",
         "RMS normalization of [..., feature] over the feature axis: x * "
         "rsqrt(mean(x^2) + eps) * scale + shift. `scale` and `shift` are [feature] "
-        "parameters, or inputs computed upstream with coeffs_as_inputs=True; each "
-        "applies when it is set or wired. A wired `residual` input is added to "
+        "parameters, or inputs once wired from upstream; each applies when it is "
+        "set or wired. A wired `residual` input is added to "
         "the output. Row statistics accumulate in fp32 whatever the I/O "
         "dtypes. in_place makes out0 the input itself. row_count > 0 reads the "
         "input as [..., rows, feature] and normalizes only rows [row_offset, "
@@ -20,7 +20,6 @@ static void bindRmsNorm(nb::module_& m)
         "input with the rest untouched in place); scale / shift may then hold "
         "one per row.",
         field("eps", &C::eps),
-        field("coeffs_as_inputs", &C::coeffsAsInputs),
         field("in_place", &C::inPlace),
         field("row_offset", &C::rowOffset),
         field("row_count", &C::rowCount));

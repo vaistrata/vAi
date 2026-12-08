@@ -108,7 +108,7 @@ The rules for each construct are as follows.
 | Classes, structs, `enum`, type aliases, `concept` | `PascalCase` | `NeuralNet`, `PipeParams` |
 | Functions, member functions | `camelCase` | `loadWeights()`, `setProfileTag()` |
 | Variables, parameters | `camelCase` | `outShape`, `targetDtype` |
-| `public` member variables | `camelCase` | `coeffsAsInputs`, `iDtype` |
+| `public` member variables | `camelCase` | `kvHeadFirst`, `iDtype` |
 | `private`, `protected` member variables | `camelCase` followed by `_` | `device_`, `cmdBuffer_` |
 | `enum` values | `PascalCase` | `Fp16`, `Bilinear` |
 | Constants | `camelCase`, without a `k` prefix | `tokensPerSide` |

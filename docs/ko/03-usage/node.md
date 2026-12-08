@@ -26,7 +26,7 @@ Linear::Linear(Config config)
     addSlot("in0", NodeSlot::input);
     addSlot("weight", NodeSlot::persistent);
     addSlot("partial", NodeSlot::temporary);   // reduce 패스를 탈 때만 할당된다
-    addSlot("bias", NodeSlot::persistent);
+    addSlot("bias", NodeSlot::persistentOrInput);
     addSlot("residual", NodeSlot::input);
 }
 ```
@@ -58,7 +58,7 @@ Attention::Attention(Config config)
 
 ## 1. 슬롯
 
-슬롯은 `Tensor`가 드나드는 포트입니다. 네 종류가 있고 종류마다 값을 넣는 주체가
+슬롯은 `Tensor`가 드나드는 포트입니다. 다섯 종류가 있고 종류마다 값을 넣는 주체가
 다릅니다.
 
 | 종류 | 값(텐서)의 출처 | 값의 수명 |
@@ -67,6 +67,7 @@ Attention::Attention(Config config)
 | `output` | 노드 자신 (`prepare()`에서 만들고 `run()`이 채움) | 실행마다 갱신 |
 | `persistent` | 사용자(가중치) 또는 노드(캐시, 상수 테이블) | 네트워크 실행 동안 유지 |
 | `temporary` | 노드 자신 | `run()` 동안만 유효 |
+| `persistentOrInput` | `persistent`와 같음, 연결되면 앞 노드의 출력 | `persistent`와 같음, 연결되면 `input`과 같음 |
 
 ### 1.1 `input`
 
@@ -107,6 +108,12 @@ linear["bias"]   = vai::Tensor(ckpt["fc.bias"], wDt);
 
 연산 내부에서만 쓰는 작업 버퍼입니다. `Linear`의 `partial`처럼 특정 실행 경로에서만
 필요할 수 있어, 그 경로를 사용하지 않으면 버퍼를 할당하지 않습니다.
+
+### 1.5 `persistentOrInput`
+
+연결되면 `input`이 되는 `persistent` 슬롯입니다. `Linear`의 `bias`, 정규화 노드의 `scale`·`shift`가 그렇습니다.
+가중치 로더가 채우거나, 앞 노드가 값을 넘겨 줍니다(예: 활성화 앞에 더할 스텝별 행, adaLN의 변조값).
+연결된 슬롯은 로더가 비워 두어야 합니다.
 
 ## 2. 슬롯 다루기
 
@@ -170,7 +177,7 @@ conv/"out0" - "in0"/flatten/"out0" - "in0"/linear;
 conv - flatten - linear;
 ```
 
-노드 앞의 `/`에는 `input` 타입 슬롯만, 노드 뒤의 `/`에는 `output` 타입 슬롯만
+노드 앞의 `/`에는 `input`과 `persistentOrInput` 타입 슬롯만, 노드 뒤의 `/`에는 `output` 타입 슬롯만
 올 수 있습니다. `persistent`나 `temporary` 슬롯은 그래프 연결에 쓰이지 않습니다.
 
 ### 3.2 슬롯이 여러 개인 경우

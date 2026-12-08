@@ -164,10 +164,10 @@ struct Net : public vai::NeuralNet
     vai::node::CyclicTableReader stepTable;
     vai::node::Slice ditCond;
     vai::node::Slice timeBias;
-    group::ActionEncoder actionEncoder;
+    vai::group::FeedForward actionEncoder;   // fc1 W1 and W2's action half folded, timeBias its bias; fc2 W3
     vai::node::Concat catStateActions;
     group::ActionDiT actionDiT;
-    vai::group::FeedForward actionDecoder;   // the velocity v, then the Euler step x + v / denoiseSteps
+    vai::group::FeedForward actionDecoder;   // fc1 proj_out_2 folded in; the velocity v, then x + v / denoiseSteps
 
     eva::Buffer causalMask;
     eva::Buffer imageIndex;       // the image tokens' rows
@@ -220,16 +220,17 @@ struct Net : public vai::NeuralNet
     , ditCond({ .start = 0, .count = modelCfg.condRows() })
     , timeBias({ .start = modelCfg.condRows() })
     , actionEncoder({
-          .actionDim = modelCfg.actionDim,
-          .embedDim = modelCfg.action.embedDim,
+          .inDim = modelCfg.actionDim,
+          .hiddenDim = modelCfg.action.embedDim,
+          .outDim = modelCfg.action.embedDim,
+          .actType = vai::ActType::Silu,
       })
     , actionDiT({
           .base = modelCfg.action,
-          .outDim = modelCfg.hiddenDim,
           .actionChunk = actionChunk,
       })
     , actionDecoder({
-          .inDim = modelCfg.hiddenDim,
+          .inDim = modelCfg.action.embedDim,
           .hiddenDim = modelCfg.hiddenDim,
           .outDim = modelCfg.actionDim,
           .actType = vai::ActType::Relu,
@@ -276,14 +277,14 @@ struct Net : public vai::NeuralNet
             input(kv) - sliceV[j] - ("V" + n)/actionDiT;
         }
 
-        input("inStateFeatures") -           "in0"/catStateActions;
-        input("inActions") - actionEncoder - "in1"/catStateActions;
-        catStateActions - actionDiT - actionDecoder - output("outActions");
-        input("inActions") -          "residual"/actionDecoder;
-
         input("inActions") - stepTable;
-        stepTable - timeBias - "timeBias"/actionEncoder;
-        stepTable - ditCond -  "cond"/actionDiT;
+        stepTable - timeBias - "bias"/actionEncoder.fc1;
+        stepTable - ditCond - "cond"/actionDiT;
+
+        input("inStateFeatures") -                      "in0"/catStateActions;
+        input("inActions") -            actionEncoder - "in1"/catStateActions;
+        input("inActions") - "residual"/actionDecoder;
+        catStateActions - actionDiT -   actionDecoder - output("outActions");
         // clang-format on
 
         causalMask = vai::createCausalMask(device(), 1);

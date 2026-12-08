@@ -12,9 +12,8 @@ namespace vai::node {
   Output: activation(scale[c] * (in0 - μ[g(c)]) * rsqrt(σ²[g(c)] + eps) + shift[c]) + residual
 
   The channel axis is third from the end; the axes before it are independent
-  samples. scale / shift [C] are parameters, or inputs under coeffsAsInputs
-  (e.g. AdaGN's timestep modulation); shift applies when present, filled by
-  the loader or wired. The "residual" input (input dtype) applies when wired,
+  samples. scale / shift [C] are parameters the loader fills, or inputs wired
+  from upstream (e.g. AdaGN's timestep modulation); shift applies when present. The "residual" input (input dtype) applies when wired,
   added after the activation or, with ResidualOrder::BeforeActivation,
   before it. The channels split into `groups` consecutive groups; each group's statistics
   are computed at run time over its C/groups channels and all of their spatial
@@ -53,8 +52,6 @@ public:
         bool aligned = false;        // vec4 I/O: fp32 in and out, and HW % 4 == 0
         bool cached = false;         // aligned, and one quad per thread covers the group
         vai::Dtype iDtype = vai::Dtype::None;
-        bool hasShift = false;
-        bool hasResidual = false;
 
         bool operator==(const GnTuningParams&) const = default;
     };
@@ -63,7 +60,6 @@ public:
     {
         uint32_t groups;
         float eps = 1e-5f;
-        bool coeffsAsInputs = false;   // scale / shift are inputs, not parameters
         vai::ResidualOrder residualOrder = vai::ResidualOrder::AfterActivation;
         vai::ActType actType = vai::ActType::None;
         bool inPlace = false;   // out0 is in0
@@ -73,7 +69,7 @@ public:
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    // The loader filled it, or under coeffsAsInputs it is wired.
+    // The loader filled it, or the graph wires it.
     bool hasShift() const { return (*this)["shift"].validShape(); }
     // The graph wires it.
     bool hasResidual() const { return (*this)["residual"].validShape(); }
@@ -130,9 +126,8 @@ inline GroupNorm::GroupNorm(Config config)
 
     addSlot("out0", NodeSlot::output);
     addSlot("in0", NodeSlot::input);
-    const NodeSlot::Type wSlot = config_.coeffsAsInputs ? NodeSlot::input : NodeSlot::persistent;
-    addSlot("scale", wSlot);
-    addSlot("shift", wSlot);
+    addSlot("scale", NodeSlot::persistentOrInput);
+    addSlot("shift", NodeSlot::persistentOrInput);
     addSlot("residual", NodeSlot::input);
 }
 
@@ -156,7 +151,7 @@ inline void GroupNorm::prepare()
     const Dtype iDtype = inTen.dtype();
     if (config_.inPlace)   // in-place reads and writes the same buffer
         VAI_ASSERT(oDtype == iDtype);
-    // scale / shift share typeW: the loader's dtype, or the producer's under coeffsAsInputs.
+    // scale / shift share typeW: the loader's dtype, or the producer's when wired.
     const Dtype wDtype = scaleTen.dtype();
     VAI_ASSERT(scaleTen.isShapeOf(C));
     VAI_ASSERT(!shiftTen || shiftTen->dtype() == wDtype);
@@ -170,9 +165,7 @@ inline void GroupNorm::prepare()
 
     const uint32_t chPerGroup = C / config_.groups;
 
-    GnTuningParams t = gnTuning(chPerGroup, HW, iDtype, config_.inPlace ? iDtype : oDtype, device());
-    t.hasShift = shiftTen != nullptr;
-    t.hasResidual = hasResidual();
+    const GnTuningParams t = gnTuning(chPerGroup, HW, iDtype, config_.inPlace ? iDtype : oDtype, device());
     if (!pipe || !(t == gnParams))
     {
         gnParams = t;
@@ -183,13 +176,13 @@ inline void GroupNorm::prepare()
         pipe = pipelinePool().request("group-norm", {
             eva::constant_id<0>(t.wgSize),                          // wgSize
             eva::constant_id<1>(t.sgReduce ? 1u : 0u),              // sgReduce
-            eva::constant_id<2>(t.hasShift ? 1u : 0u),              // hasShift
+            eva::constant_id<2>(shiftTen ? 1u : 0u),                // hasShift
             eva::constant_id<3>(t.chPerGroup),                      // chPerGroup
             eva::constant_id<4>(t.HW),                              // HW
             eva::constant_id<5>(t.numSubgroups),                    // numSubgroups
             eva::constant_id<6>(t.cached ? 1u : 0u),                // cached
             eva::constant_id<7>(config_.groups),                    // groups
-            eva::constant_id<8>(t.hasResidual ? 1u : 0u),           // hasResidual
+            eva::constant_id<8>(hasResidual() ? 1u : 0u),           // hasResidual
             eva::constant_id<9>((uint32_t)config_.residualOrder),   // residualOrder
             eva::constant_id<10>(config_.inPlace ? 1u : 0u),        // inPlace
             eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t)config_.actType),
@@ -212,8 +205,8 @@ inline void GroupNorm::run(eva::CommandBuffer cmdBuff)
     auto outBuf = (*this)["out0"].buffer();
     auto inBuf = config_.inPlace ? eva::Buffer() : (*this)["in0"].buffer();
     auto scaleBuf = (*this)["scale"].buffer();
-    auto shiftBuf = gnParams.hasShift ? (*this)["shift"].buffer() : eva::Buffer();
-    auto rBuf = gnParams.hasResidual ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
+    auto shiftBuf = hasShift() ? (*this)["shift"].buffer() : eva::Buffer();
+    auto rBuf = hasResidual() ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
 
     descSet.write({ outBuf, inBuf, scaleBuf, shiftBuf, rBuf });
 

@@ -9,9 +9,9 @@ namespace vai::node {
   LayerNorm - layer normalization over the feature axis, single kernel
   Input : activations [..., D]
   Output: normalized  [..., D]
-  scale / shift   [D] (or [1, D] as an input); parameters, or inputs computed
-                 upstream under Config::coeffsAsInputs (e.g. DiT's adaLN).
-                 shift applies when present: filled by the loader, or wired.
+  scale / shift   [D] (or [1, D] as an input); parameters the loader fills, or
+                 inputs wired from upstream (e.g. DiT's adaLN). shift applies
+                 when present.
   residual        [..., D] as out0, added to the output when wired.
 
   O[i, j] = (I[i, j] - mean(I[i, :])) * rsqrt(var(I[i, :]) + eps) * scale[j] + shift[j]
@@ -46,23 +46,20 @@ public:
         bool aligned = false;         // four-feature loads and stores (featSize % 4 == 0)
         vai::Dtype iDtype   = vai::Dtype::None;
         vai::Dtype wDtype = vai::Dtype::None;
-        bool hasShift = false;
-        bool hasResidual = false;
 
         bool operator==(const PipeParams&) const = default;
     };
 
     struct Config {
         float eps = 1e-5f;
-        bool coeffsAsInputs = false;   // scale / shift are inputs, not parameters
-        bool inPlace = false;          // out0 is in0
+        bool inPlace = false;   // out0 is in0
     } config_;
 
     LayerNorm(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    // The loader filled it, or under coeffsAsInputs it is wired.
+    // The loader filled it, or the graph wires it.
     bool hasShift() const { return (*this)["shift"].validShape(); }
     // The graph wires it.
     bool hasResidual() const { return (*this)["residual"].validShape(); }
@@ -101,9 +98,8 @@ inline LayerNorm::LayerNorm(Config config)
 {
     addSlot("out0", NodeSlot::output);
     addSlot("in0", NodeSlot::input);
-    const NodeSlot::Type wSlot = config_.coeffsAsInputs ? NodeSlot::input : NodeSlot::persistent;
-    addSlot("scale", wSlot);
-    addSlot("shift", wSlot);
+    addSlot("scale", NodeSlot::persistentOrInput);
+    addSlot("shift", NodeSlot::persistentOrInput);
     addSlot("residual", NodeSlot::input);
 }
 
@@ -122,7 +118,7 @@ inline void LayerNorm::prepare()
     // (65535 per axis) devices, so this is defense against a broken query.
     VAI_ASSERT(uint64_t(batchSize) <= uint64_t(device().maxComputeWorkGroupCount()[0])
                                       * device().maxComputeWorkGroupCount()[1]);
-    // scale / shift share typeW: the loader's dtype, or the producer's under coeffsAsInputs.
+    // scale / shift share typeW: the loader's dtype, or the producer's when wired.
     const Dtype wDtype = scaleTen.dtype();
     for (const Tensor* t : { &scaleTen, shiftTen })
     {
@@ -142,9 +138,7 @@ inline void LayerNorm::prepare()
         VAI_ASSERT(rTen.dtype() == iDtype);
     }
 
-    PipeParams p = lnTuning(featSize, iDtype, wDtype, config_.inPlace ? iDtype : oDtype, device());
-    p.hasShift = shiftTen != nullptr;
-    p.hasResidual = hasResidual();
+    const PipeParams p = lnTuning(featSize, iDtype, wDtype, config_.inPlace ? iDtype : oDtype, device());
     if (!pipe || p != pipeParams)
     {
         pipeParams = p;
@@ -152,8 +146,8 @@ inline void LayerNorm::prepare()
         pipe = pipelinePool().request("layer-norm", {
             eva::constant_id<0>(p.wgSize),                      // wgSize
             eva::constant_id<1>(p.sgReduce ? 1u : 0u),          // sgReduce
-            eva::constant_id<2>(p.hasShift ? 1u : 0u),          // hasShift
-            eva::constant_id<3>(p.hasResidual ? 1u : 0u),       // hasResidual
+            eva::constant_id<2>(shiftTen ? 1u : 0u),            // hasShift
+            eva::constant_id<3>(hasResidual() ? 1u : 0u),       // hasResidual
             eva::constant_id<4>(config_.inPlace ? 1u : 0u),     // inPlace
             eva::constant_id<SPEC_ID_TYPE_O>(config_.inPlace ? iDtype : oDtype),   // typeO
             eva::constant_id<SPEC_ID_TYPE_I>(iDtype),           // typeI
@@ -173,8 +167,8 @@ inline void LayerNorm::run(eva::CommandBuffer cmdBuff)
     auto outBuf = (*this)["out0"].buffer();
     auto inBuf = config_.inPlace ? eva::Buffer() : (*this)["in0"].buffer();
     auto scaleBuf = (*this)["scale"].buffer();
-    auto shiftBuf = pipeParams.hasShift ? (*this)["shift"].buffer() : eva::Buffer();
-    auto rBuf = pipeParams.hasResidual ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
+    auto shiftBuf = hasShift() ? (*this)["shift"].buffer() : eva::Buffer();
+    auto rBuf = hasResidual() ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
 
     descSet.write({ outBuf, inBuf, scaleBuf, shiftBuf, rBuf });
 

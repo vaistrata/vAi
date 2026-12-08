@@ -50,34 +50,30 @@ def test_linear(m, k, n, has_bias, activation, split_size, tol, alt_m):
     )
 
 
-# The residual joins after the activation (a following add) or before it.
-@pytest.mark.parametrize(
-    "m, order, tol",
-    [
-        pytest.param(4, "AFTER_ACTIVATION", FP32, id="slab_after"),
-        pytest.param(4, "BEFORE_ACTIVATION", FP32, id="slab_before"),
-        pytest.param(33, "AFTER_ACTIVATION", FP16, id="tile_after"),
-        pytest.param(33, "BEFORE_ACTIVATION", FP16, id="tile_before"),
-    ],
-)
-def test_linear_residual(m, order, tol):
+EPILOGUE_PATHS = [pytest.param(4, FP32, id="slab"), pytest.param(33, FP16, id="tile")]
+
+
+# The residual joins after the activation (a following add).
+@pytest.mark.parametrize("m, tol", EPILOGUE_PATHS)
+def test_linear_residual(m, tol):
     k, n = 64, 48
-
-    def ref(in0, residual, weight, bias):
-        out = F.linear(in0, weight, bias)
-        if order == "BEFORE_ACTIVATION":
-            return F.relu(out + residual)
-        return F.relu(out) + residual
-
     check_node(
-        lambda: nodes.LinearNode(
-            in_dim=k,
-            out_dim=n,
-            residual_order=getattr(pyvai.ResidualOrder, order),
-            act_type=pyvai.ActType.RELU,
-        ),
+        lambda: nodes.LinearNode(in_dim=k, out_dim=n, act_type=pyvai.ActType.RELU),
         {"in0": (m, k), "residual": (m, n)},
-        ref,
+        lambda in0, residual, weight, bias: F.relu(F.linear(in0, weight, bias)) + residual,
         params={"weight": normal((n, k), 1.0 / np.sqrt(k)), "bias": (n,)},
+        tol=tol,
+    )
+
+
+# A wired bias (e.g. a per-step row) joins before the activation.
+@pytest.mark.parametrize("m, tol", EPILOGUE_PATHS)
+def test_linear_wired_bias(m, tol):
+    k, n = 64, 48
+    check_node(
+        lambda: nodes.LinearNode(in_dim=k, out_dim=n, act_type=pyvai.ActType.RELU),
+        {"in0": (m, k), "bias": (m, n)},
+        lambda in0, bias, weight: F.relu(F.linear(in0, weight) + bias),
+        params={"weight": normal((n, k), 1.0 / np.sqrt(k))},
         tol=tol,
     )
