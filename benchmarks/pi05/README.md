@@ -9,7 +9,7 @@ Runs pi0.5 under vAi and a comparison framework on the same GPU and compares the
 - Conditions, and where the frameworks differ: [benchmarks/README.md](../README.md#vla-benchmarks). Their GPU APIs, precision and command submission differ, which may affect latency.
 
 > [!IMPORTANT]
-> Every bench checks one prediction against a PyTorch FP32 reference before it times any, and prints no latency when it fails the tolerances.
+> Every bench checks one prediction against a PyTorch FP32 reference before it times any. It prints the latency with the error either way; a row outside the tolerances is marked FAIL and the bench exits with status 1.
 
 ## Model preparation
 
@@ -34,8 +34,7 @@ Every bench checks its prediction against the actions [reference.py](scripts/ref
 
 ```bash
 pip install lerobot==0.6.0 transformers==5.5.4 torch==2.8.0 torchvision==0.23.0 numpy pillow
-python benchmarks/pi05/scripts/reference.py --cameras 2 --chunk 50 --steps 10                   # vlacpp, migraphx
-python benchmarks/pi05/scripts/reference.py --cameras 2 --chunk 10 --steps 10 --policy openpi   # trt
+python benchmarks/pi05/scripts/reference.py --cameras 2 --chunk 50 --steps 10   # vlacpp, trt, migraphx
 ```
 
 ## Building and running
@@ -62,7 +61,7 @@ Each comparison runs one `VlaConfig` from [`common/vla-config.h`](common/vla-con
 | Comparison | Framework | `VlaConfig` | Policy | Cameras | Action chunk | Denoise steps |
 |---|---|---|---|---:|---:|---:|
 | `vlacpp` | vla.cpp | `lerobotLibero` | LeRobot | 2 | 50 | 10 |
-| `trt` | TensorRT Edge-LLM | `openpiLibero` | openpi `pi05_libero` | 2 | 10 | 10 |
+| `trt` | TensorRT Edge-LLM | `lerobotLibero` | LeRobot | 2 | 50 | 10 |
 | `migraphx` | MIGraphX | `lerobotLibero` | LeRobot | 2 | 50 | 10 |
 
 Options:

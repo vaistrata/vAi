@@ -11,11 +11,9 @@ the model's own seeded noise. Written as little-endian FP32, each named <kind>_<
 
 The benches take all three, so they compare the model alone, not the image preprocessing.
 
---policy openpi swaps in the prompt of openpi's pi05_libero, which TensorRT Edge-LLM serves: the
-task alone, without the state. The bench configurations (common/vla-config.h) name the values to run:
+The bench configurations (common/vla-config.h) name the values to run:
 
-    MIGraphX, vla.cpp   --cameras 2 --chunk 50 --steps 10
-    TensorRT            --cameras 2 --chunk 10 --steps 10 --policy openpi
+    MIGraphX, vla.cpp, TensorRT   --cameras 2 --chunk 50 --steps 10
 """
 
 import argparse
@@ -43,22 +41,6 @@ def load_camera(name):  # as a LeRobotDataset frame holds it: CHW in [0, 1]
     return torch.from_numpy(pixels).permute(2, 0, 1).float() / 255
 
 
-def openpi_prompt(preprocess, length, device):
-    """openpi's PaligemmaTokenizer without a state: the cleaned task, then "\\n" on its own."""
-    tokenizer = next(
-        step.input_tokenizer for step in preprocess.steps if hasattr(step, "input_tokenizer")
-    )
-    task = TASK.strip().replace("_", " ").replace("\n", " ")
-    ids = tokenizer.encode(task, add_special_tokens=True) + tokenizer.encode(
-        "\n", add_special_tokens=False
-    )
-    tokens = torch.zeros((1, length), dtype=torch.long, device=device)
-    masks = torch.zeros((1, length), dtype=torch.bool, device=device)
-    tokens[0, : len(ids)] = torch.tensor(ids, device=device)
-    masks[0, : len(ids)] = True
-    return tokens, masks
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -70,12 +52,6 @@ def main():
     )
     parser.add_argument("--chunk", type=int, default=50, help="actions per chunk")
     parser.add_argument("--steps", type=int, default=10, help="denoising steps")
-    parser.add_argument(
-        "--policy",
-        choices=["lerobot", "openpi"],
-        default="lerobot",
-        help="the prompt: lerobot's carries the discretized state, openpi's pi05_libero the task alone",
-    )
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -95,8 +71,6 @@ def main():
         | {OBS_STATE: torch.tensor(STATE), "task": TASK}
     )
     tokens, token_masks = batch[OBS_LANGUAGE_TOKENS], batch[OBS_LANGUAGE_ATTENTION_MASK]
-    if args.policy == "openpi":
-        tokens, token_masks = openpi_prompt(preprocess, tokens.shape[1], tokens.device)
 
     # What sample_actions draws without a noise argument; kept to write it out.
     torch.manual_seed(SEED)
