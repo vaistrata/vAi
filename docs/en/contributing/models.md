@@ -116,7 +116,7 @@ In GPT-2, `step()` waits for the previous GPU work to complete before updating p
 
 ## 3. Loading weights
 
-After building the graph, assign the trained weights to each `Node`. The checkpoint loader adapts the file's tensors to the slots, shapes, dtypes, and value semantics required by the model. Assign weights to the corresponding `Node`'s `persistent` slots. State prepared by a `Node`, such as a cache, follows the initialization rules defined in section 2.
+After building the graph, assign the trained weights to each `Node`. The checkpoint loader adapts the file's tensors to the slots, shapes, dtypes, and value semantics required by the model. Assign weights to the corresponding `Node`'s `Persistent` slots. State prepared by a `Node`, such as a cache, follows the initialization rules defined in section 2.
 
 ### 3.1 Mapping checkpoint keys to slots
 

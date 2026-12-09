@@ -43,10 +43,10 @@ private:
 
 ```cpp
 // Node 파생 클래스의 생성자에서 사용
-addSlot("in0", NodeSlot::input);
-addSlot("out0", NodeSlot::output);
-addSlot("weight", NodeSlot::persistent);
-addSlot("workspace", NodeSlot::temporary);
+addSlot("in0", NodeSlot::Input);
+addSlot("out0", NodeSlot::Output);
+addSlot("weight", NodeSlot::Persistent);
+addSlot("workspace", NodeSlot::Temporary);
 ```
 
 슬롯의 종류와 기본 역할은 [노드: 슬롯](node.md#1-슬롯)을 참조하십시오.
@@ -54,9 +54,9 @@ addSlot("workspace", NodeSlot::temporary);
 ### 3.2 Slot 타입의 공통 규칙
 
 - **연결 가능 조합:** `NodeSlot::connect(a, b)`는 `a.type() == output`이고 `b.type() == input`인 경우만 허용합니다.
-- **버퍼와 슬롯은 별개:** 슬롯은 Tensor 핸들을 담습니다. `input`과 `output` 연결은 Tensor 데이터 복사가 아닌 핸들 전달입니다.
-- **기록 후 정리:** `persistent`를 제외한 슬롯 값은 실행 명령을 기록한 뒤 초기화됩니다. 단, 최종 출력은 `OutputNode::cachedOutput_`에 별도로 보관됩니다.
-- **비활성 노드:** 실행에서 제외된 노드의 슬롯도 `persistent`를 제외하고 초기화됩니다.
+- **버퍼와 슬롯은 별개:** 슬롯은 Tensor 핸들을 담습니다. `Input`과 `Output` 연결은 Tensor 데이터 복사가 아닌 핸들 전달입니다.
+- **기록 후 정리:** `Persistent`를 제외한 슬롯 값은 실행 명령을 기록한 뒤 초기화됩니다. 단, 최종 출력은 `OutputNode::cachedOutput_`에 별도로 보관됩니다.
+- **비활성 노드:** 실행에서 제외된 노드의 슬롯도 `Persistent`를 제외하고 초기화됩니다.
 
 ## 4. 그래프 생성과 연결 DSL
 
@@ -64,7 +64,7 @@ addSlot("workspace", NodeSlot::temporary);
 
 `NeuralNet::input(name)`은 이름별 `InputNode`를, `NeuralNet::output(name)`은 이름별 `OutputNode`를 반환합니다. 내부적으로 `std::map::try_emplace()`를 사용하므로 처음 호출할 때 생성하며 같은 이름을 다시 부르면 기존 경계를 반환합니다. **현재 API는 이름 인자가 필수입니다.**
 
-`InputNode`에는 `in0` (`input`)와 `out0` (`output`) 슬롯이 있습니다. `OutputNode`에는 `in0` (`input`) 슬롯만 있습니다.
+`InputNode`에는 `in0` (`Input`)와 `out0` (`Output`) 슬롯이 있습니다. `OutputNode`에는 `in0` (`Input`) 슬롯만 있습니다.
 
 여기서 **모델의 입력·출력 이름과 노드 내부의 슬롯 이름은 별개**입니다. `input("in0")`의 `"in0"`은 호스트에서 입력을 지정할 때 사용하는 이름이고, `input("features")`처럼 다른 이름을 지정해도 해당 `InputNode` 내부의 슬롯 이름은 여전히 `in0`과 `out0`입니다. 마찬가지로 `output("out0")`으로 만든 `OutputNode`의 내부 슬롯은 `in0`입니다.
 
@@ -209,7 +209,7 @@ model({{"in0", x}}, {{"out0", &y}});
 
 ## 6. 그래프 정렬(Graph Sorting)
 
-`NeuralNet::sortNodes()`는 **모든 입력 경계**를 시작점으로 각 노드의 `output` 슬롯 연결을 DFS로 추적합니다. 도달한 노드와 간선을 대상으로 진입 차수를 계산하고 **Kahn 알고리즘**으로 위상 정렬하여 `sortedNodes_`에 저장합니다. 정렬된 노드 수와 방문한 노드 수가 다르면 사이클 오류를 발생시킵니다.
+`NeuralNet::sortNodes()`는 **모든 입력 경계**를 시작점으로 각 노드의 `Output` 슬롯 연결을 DFS로 추적합니다. 도달한 노드와 간선을 대상으로 진입 차수를 계산하고 **Kahn 알고리즘**으로 위상 정렬하여 `sortedNodes_`에 저장합니다. 정렬된 노드 수와 방문한 노드 수가 다르면 사이클 오류를 발생시킵니다.
 
 정렬 대상은 출력 경계에서 역으로 추적한 최소 부분 그래프가 아니라 **입력 경계에서 도달 가능한 모든 노드**입니다. 도달할 수 없는 고립 노드는 포함되지 않습니다. 위상 정렬 뒤에는 `GraphController::build(sortedNodes_, totalInputs)`를 수행하고, Gate 합류가 아닌 입력 슬롯의 다중 생산자를 검사합니다.
 
@@ -237,7 +237,7 @@ model({{"in0", x}}, {{"out0", &y}});
 
 ### 7.3 Gate와 분기 합류
 
-Gate는 `then`과 `else` 출력 중 현재 상태에 맞는 경로만 명령에 포함합니다. 두 가지가 다시 합류하는 노드는 어느 가지가 선택되더라도 필요한 값이 공급되면 실행할 수 있습니다. 한 `input` 슬롯에 두 개 이상의 생산자가 연결된 형태는 이러한 **단일 Gate의 상호 배타적 분기 합류**로 판정될 때만 허용됩니다.
+Gate는 `then`과 `else` 출력 중 현재 상태에 맞는 경로만 명령에 포함합니다. 두 가지가 다시 합류하는 노드는 어느 가지가 선택되더라도 필요한 값이 공급되면 실행할 수 있습니다. 한 `Input` 슬롯에 두 개 이상의 생산자가 연결된 형태는 이러한 **단일 Gate의 상호 배타적 분기 합류**로 판정될 때만 허용됩니다.
 
 Gate 상태는 그래프 정렬을 다시 수행할 이유가 아니라, **이번에 기록할 명령 경로를 바꾸는 조건**입니다. 제공된 `NeuralNet::operator()`에는 Gate 상태 변화를 직접 비교하여 자동 재기록을 요청하는 코드가 없습니다. Gate setter 내부에서 `invalidateCommandBuffer()`를 호출하는지는 해당 Gate 구현을 확인해야 합니다. 그렇지 않다면 상태를 바꾼 뒤 명시적으로 무효화해야 합니다.
 
@@ -247,9 +247,9 @@ Gate 상태는 그래프 정렬을 다시 수행할 이유가 아니라, **이�
 |---|---|---|
 | 그래프 분석 | `sortNodes()` | 입력에서 도달 가능한 노드를 정렬하고 제어 정보 구축 |
 | 입력 준비 | `prepareInputs()` | 이번에 활성화된 외부 입력을 GPU에서 사용할 수 있도록 준비 |
-| 파라미터 준비 | `uploadModelParams()` | 정렬된 노드의 `persistent` 슬롯 검사 및 초기 GPU 버퍼 준비 |
+| 파라미터 준비 | `uploadModelParams()` | 정렬된 노드의 `Persistent` 슬롯 검사 및 초기 GPU 버퍼 준비 |
 | 명령 기록 | `recordCommands()` | 노드 선택, `prepare()`, 출력 연결·임시 버퍼 준비, `run(cmd)` |
-| 기록 후 정리 | `recordCommands()` 내부 | `persistent` 이외 슬롯 핸들 초기화; 최종 출력은 별도 캐시 |
+| 기록 후 정리 | `recordCommands()` 내부 | `Persistent` 이외 슬롯 핸들 초기화; 최종 출력은 별도 캐시 |
 | 실행 제출 | `operator()` | GPU 큐에 커맨드버퍼 제출, 요청된 출력 핸들 대입 |
 | 완료 대기 | `sync()` | 해당 NeuralNet에서 제출한 GPU 작업 완료 대기 |
 

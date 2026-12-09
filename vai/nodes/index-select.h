@@ -23,13 +23,13 @@ namespace vai::node {
 =============================================================================*/
 class IndexSelect : public Node
 {
-    eva::ComputePipeline pipe;
-    eva::DescriptorSet descSet;
-    eva::Buffer index;
-    uint32_t vecElems = 0;   // elements one thread moves: 4, 2 or 1
-    uint32_t rowUnits = 0;   // a row (the axes behind axis 0) in vecElems units
-    uint32_t rows = 0;       // N
-    uint32_t count = 0;      // K
+    eva::ComputePipeline pipe_;
+    eva::DescriptorSet descSet_;
+    eva::Buffer index_;
+    uint32_t vecElems_ = 0;   // elements one thread moves: 4, 2 or 1
+    uint32_t rowUnits_ = 0;   // a row (the axes behind axis 0) in vecElems_ units
+    uint32_t rows_ = 0;       // N
+    uint32_t count_ = 0;      // K
 
 public:
     struct Config
@@ -54,20 +54,20 @@ inline IndexSelect::IndexSelect()
 inline IndexSelect::IndexSelect(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", config_.constantInput ? NodeSlot::persistent : NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", config_.constantInput ? NodeSlot::Persistent : NodeSlot::Input);
     if (config_.indexSlot)
-        addSlot("index", NodeSlot::input);
+        addSlot("index", NodeSlot::Input);
 }
 
 // The recording binds the buffer and sizes out0 by K, so a change to either re-records.
 inline void IndexSelect::setIndex(eva::Buffer buffer, uint32_t entries)
 {
     VAI_ASSERT(!config_.indexSlot);
-    if (buffer != index || entries != count)
+    if (buffer != index_ || entries != count_)
         ownedNet_->invalidateCommandBuffer();
-    index = buffer;
-    count = entries;
+    index_ = buffer;
+    count_ = entries;
 }
 
 inline void IndexSelect::prepare()
@@ -79,35 +79,35 @@ inline void IndexSelect::prepare()
     {
         const Tensor& idx = (*this)["index"];
         VAI_ASSERT(idx.validShape() && idx.shape().size() == 1 && idx.dtype() == Dtype::Fp32);
-        count = idx.shape()[0];
+        count_ = idx.shape()[0];
     }
     else
     {
-        VAI_ASSERT(index && "IndexSelect: setIndex() was never called");
-        VAI_ASSERT(index.size() >= uint64_t(count) * sizeof(uint32_t));
+        VAI_ASSERT(index_ && "IndexSelect: setIndex() was never called");
+        VAI_ASSERT(index_.size() >= uint64_t(count_) * sizeof(uint32_t));
     }
 
     const auto& shape = in.shape();
-    rows = shape[0];
-    VAI_ASSERT(rows > 0 && count > 0);
-    VAI_ASSERT(count <= device().maxComputeWorkGroupCount()[1]);   // a row of workgroups per index entry
+    rows_ = shape[0];
+    VAI_ASSERT(rows_ > 0 && count_ > 0);
+    VAI_ASSERT(count_ <= device().maxComputeWorkGroupCount()[1]);   // a row of workgroups per index entry
 
-    const uint64_t rowElems = in.numElements() / rows;
-    vecElems = rowElems % 4 == 0 ? 4 : rowElems % 2 == 0 ? 2 : 1;
-    rowUnits = uint32_t(rowElems / vecElems);
-    VAI_ASSERT(uint64_t(std::max(rows, count)) * rowUnits <= std::numeric_limits<uint32_t>::max());
+    const uint64_t rowElems = in.numElements() / rows_;
+    vecElems_ = rowElems % 4 == 0 ? 4 : rowElems % 2 == 0 ? 2 : 1;
+    rowUnits_ = uint32_t(rowElems / vecElems_);
+    VAI_ASSERT(uint64_t(std::max(rows_, count_)) * rowUnits_ <= std::numeric_limits<uint32_t>::max());
 
     // clang-format off
-    pipe = pipelinePool().request("index-select", {
-        eva::constant_id<0>(vecElems),                 // vecElems
+    pipe_ = pipelinePool().request("index-select", {
+        eva::constant_id<0>(vecElems_),                // vecElems
         eva::constant_id<SPEC_ID_TYPE_I>(in.dtype())   // typeI (in0 and out0)
     });
     // clang-format on
-    if (!descSet)
-        descSet = gVaiDestSetPool(pipe.descSetLayout(0));
+    if (!descSet_)
+        descSet_ = gVaiDestSetPool(pipe_.descSetLayout(0));
 
     std::vector<uint32_t> outShape = shape;
-    outShape[0] = count;
+    outShape[0] = count_;
     (*this)["out0"] = Tensor(outShape, in.dtype());
 }
 
@@ -115,18 +115,18 @@ inline void IndexSelect::run(eva::CommandBuffer cmdBuff)
 {
     auto outBuf = (*this)["out0"].buffer();
     auto inBuf = (*this)["in0"].buffer();
-    auto indexBuf = config_.indexSlot ? (*this)["index"].buffer() : eva::BufferRange(index);
+    auto indexBuf = config_.indexSlot ? (*this)["index"].buffer() : eva::BufferRange(index_);
 
     struct
     {
         uint32_t rowUnits, rows, count;
-    } constants = { rowUnits, rows, count };
+    } constants = { rowUnits_, rows_, count_ };
 
-    descSet.write({ outBuf, inBuf, indexBuf });
-    cmdBuff.bindPipeline(pipe)
-        .bindDescSets({ descSet })
+    descSet_.write({ outBuf, inBuf, indexBuf });
+    cmdBuff.bindPipeline(pipe_)
+        .bindDescSets({ descSet_ })
         .setPushConstants(0, sizeof(constants), &constants)
-        .dispatch2(rowUnits, count)
+        .dispatch2(rowUnits_, count_)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 

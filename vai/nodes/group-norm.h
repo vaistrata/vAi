@@ -124,11 +124,11 @@ inline GroupNorm::GroupNorm(Config config)
     VAI_ASSERT(config_.groups != 0u);
     VAI_ASSERT(config_.actType < vai::ActType::Max);
 
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("scale", NodeSlot::persistentOrInput);
-    addSlot("shift", NodeSlot::persistentOrInput);
-    addSlot("residual", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("scale", NodeSlot::PersistentOrInput);
+    addSlot("shift", NodeSlot::PersistentOrInput);
+    addSlot("residual", NodeSlot::Input);
 }
 
 inline void GroupNorm::prepare()

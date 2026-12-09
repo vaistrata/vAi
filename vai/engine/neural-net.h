@@ -84,8 +84,8 @@ class NodeSlot
     friend class NeuralNet;
 
 public:
-    // persistentOrInput: a parameter the loader fills, or an input once wired.
-    enum Type { input, output, temporary, persistent, persistentOrInput };
+    // PersistentOrInput: a parameter the loader fills, or an input once wired.
+    enum Type { Input, Output, Temporary, Persistent, PersistentOrInput };
 
 private:
     Type type_;
@@ -97,11 +97,11 @@ private:
 public:
     NodeSlot(Type type, Node* parent) : type_(type), parent_(*parent) {}
 
-    // persistentOrInput resolves by its wiring, so callers see persistent or input.
+    // PersistentOrInput resolves by its wiring, so callers see Persistent or Input.
     Type type() const
     {
-        if (type_ == persistentOrInput)
-            return connections_.empty() ? persistent : input;
+        if (type_ == PersistentOrInput)
+            return connections_.empty() ? Persistent : Input;
         return type_;
     }
 
@@ -125,9 +125,16 @@ public:
         return value_;
     }
 
+    // Whether connect(a, b) takes the pair: an output into an input, or into a
+    // PersistentOrInput slot, which the wiring makes an input.
+    static bool connectable(const NodeSlot& a, const NodeSlot& b)
+    {
+        return a.type_ == Output && (b.type_ == Input || b.type_ == PersistentOrInput);
+    }
+
     static void connect(NodeSlot& a, NodeSlot& b)
     {
-        VAI_ASSERT(a.type_ == output && (b.type_ == input || b.type_ == persistentOrInput));
+        VAI_ASSERT(connectable(a, b));
         for (NodeSlot* s : a.connections_)
             if (s == &b) return;
         a.connections_.push_back(&b);

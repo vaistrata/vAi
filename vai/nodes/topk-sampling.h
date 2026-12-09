@@ -138,9 +138,9 @@ inline TopKSampling::TopKSampling() : TopKSampling(Config()) {}
 inline TopKSampling::TopKSampling(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0",  NodeSlot::input);
-    addSlot("cands", NodeSlot::temporary);   // pass-1 partial top-k, assigned when numGroups > 1
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("cands", NodeSlot::Temporary);   // pass-1 partial top-k, assigned when numGroups > 1
 
     VAI_ASSERT(config_.k >= 1 && config_.k <= maxK);
 

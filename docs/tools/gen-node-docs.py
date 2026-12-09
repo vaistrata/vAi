@@ -85,7 +85,7 @@ SIGNATURE = re.compile(r"^(Input|Inputs|Params|Param|Output|Outputs)\s*:\s*(.*)$
 # 클래스 선언: vai:: 접두사는 있을 수도 없을 수도
 CLASS_DECL = re.compile(r"^\s*(?:class|struct)\s+([A-Za-z0-9_]+)\s*:\s*public\s+(?:vai::)?Node\b")
 # addSlot("name", NodeSlot::kind) — 조건부/동적 호출도 잡아서 뒤에서 구분한다
-ADD_SLOT = re.compile(r'addSlot\(\s*("(?:[^"]*)"(?:\s*\+[^,]*)?)\s*,\s*NodeSlot::([a-z]+)\s*\)')
+ADD_SLOT = re.compile(r'addSlot\(\s*("(?:[^"]*)"(?:\s*\+[^,]*)?)\s*,\s*NodeSlot::([A-Za-z]+)\s*\)')
 CONFIG_OPEN = re.compile(r"^\s*struct\s+Config\s*\{?\s*$")
 # Config 필드: `<타입> <이름>[ = <기본값>];   // <주석>`
 OPT_FIELD = re.compile(
@@ -103,7 +103,7 @@ PIPELINE_REQUEST = re.compile(
 SHADER_ALIAS = re.compile(r"const\s+char\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?);", re.S)
 STRING_LITERAL = re.compile(r'"([^"]+)"')
 
-SLOT_ORDER = {"input": 0, "output": 1, "persistent": 2, "temporary": 3}
+SLOT_ORDER = {"Input": 0, "Output": 1, "Persistent": 2, "PersistentOrInput": 3, "Temporary": 4}
 
 
 class ParseError(Exception):

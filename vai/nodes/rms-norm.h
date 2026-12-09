@@ -96,11 +96,11 @@ inline RmsNorm::PipeParams rmsTuning(uint32_t featSize, Dtype iDtype, Dtype wDty
 inline RmsNorm::RmsNorm(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("scale", NodeSlot::persistentOrInput);
-    addSlot("shift", NodeSlot::persistentOrInput);
-    addSlot("residual", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("scale", NodeSlot::PersistentOrInput);
+    addSlot("shift", NodeSlot::PersistentOrInput);
+    addSlot("residual", NodeSlot::Input);
 }
 
 inline void RmsNorm::prepare()

@@ -55,8 +55,8 @@ inline Permute::Permute(std::vector<uint32_t> perms, Config config = Config())
 : perms_(std::move(perms))
 , config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
 
     VAI_ASSERT(!perms_.empty() && perms_.size() <= PERMUTE_MAX_RANK);
 }

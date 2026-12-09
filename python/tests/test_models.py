@@ -62,10 +62,10 @@ def test_all_models_declare_boundaries():
     assert Gemma3Model._pyvai_io == (("inImages", "inTokenIds"), ("nextTokenId",))
     assert PaliGemmaModel._pyvai_io == (("inImage", "inTokenIds"), ("nextTokenId",))
     assert Pi0Model._pyvai_io == (
-        ("inImages", "inPromptTokens", "inState", "inStateToken", "inActions"),
+        ("inImages", "inPromptTokenIds", "inState", "inStateToken", "inActions"),
         ("outStateToken", "outActions"),
     )
-    assert Pi05Model._pyvai_io == (("inImages", "inPromptTokens", "inActions"), ("outActions",))
+    assert Pi05Model._pyvai_io == (("inImages", "inPromptTokenIds", "inActions"), ("outActions",))
 
 
 @pytest.mark.parametrize(

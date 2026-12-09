@@ -58,8 +58,8 @@ public:
 inline Activation::Activation(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
 }
 ```
 
@@ -67,13 +67,13 @@ Register each slot according to its purpose.
 
 | Kind | Purpose |
 |---|---|
-| `input` | A `Tensor` received from a preceding node |
-| `output` | A `Tensor` passed to a following node |
-| `temporary` | A temporary `Tensor` used while computing this node |
-| `persistent` | A `Tensor` retained between executions, such as weights or a cache |
-| `persistentOrInput` | A `persistent` parameter that becomes an `input` once connected, such as `Linear`'s `bias` or a norm's `scale` / `shift` |
+| `Input` | A `Tensor` received from a preceding node |
+| `Output` | A `Tensor` passed to a following node |
+| `Temporary` | A temporary `Tensor` used while computing this node |
+| `Persistent` | A `Tensor` retained between executions, such as weights or a cache |
+| `PersistentOrInput` | A `Persistent` parameter that becomes an `Input` once connected, such as `Linear`'s `bias` or a norm's `scale` / `shift` |
 
-The shape and dtype of a `persistent` tensor are set in the constructor or weight loader. Before the first `prepare()`, the engine attaches GPU buffers and uploads values from the CPU. A cache that requires initial values must be filled before use.
+The shape and dtype of a `Persistent` tensor are set in the constructor or weight loader. Before the first `prepare()`, the engine attaches GPU buffers and uploads values from the CPU. A cache that requires initial values must be filled before use.
 
 <a id="prepare"></a>
 

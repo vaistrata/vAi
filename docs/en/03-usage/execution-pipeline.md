@@ -76,7 +76,7 @@ Input transfer and compute Command Buffers are also managed separately. Even whe
 
 ### 2.3 Model parameters and execution resources
 
-Model parameters are data used throughout inference, such as weights. They are usually loaded into Host memory during model construction and stored in Node `persistent` slots. During the first inference, the runtime prepares Device buffers for these Tensors and transfers any Host data to the GPU.
+Model parameters are data used throughout inference, such as weights. They are usually loaded into Host memory during model construction and stored in Node `Persistent` slots. During the first inference, the runtime prepares Device buffers for these Tensors and transfers any Host data to the GPU.
 
 Shapes and required buffers for intermediate results and temporary Tensors are determined during command recording. `BufferPool` retains returned Device buffers and reuses them when they fit later requests.
 
@@ -166,13 +166,13 @@ The sorted result is stored in `sortedNodes_`. Subsequent command recordings fol
 
 ### 3.6 Model parameter preparation
 
-`uploadModelParams()` checks the `persistent` slots of all sorted Nodes and prepares Device buffers for data used throughout inference.
+`uploadModelParams()` checks the `Persistent` slots of all sorted Nodes and prepares Device buffers for data used throughout inference.
 
 Tensors that already have Device buffers are skipped. For the others, it obtains Device buffers and transfers any Host data through `TensorUploader`. Large weights are processed in chunks of the configured size (256 MiB by default).
 
 Upload commands are submitted in `flush()`, which waits for completion. Host weights prepared for transfer are removed with `clearHostData(true)` to reduce duplicate storage.
 
-This stage also includes `persistent` slots on branches not selected by the current Gate. Tensors without Host data can still receive Device buffers, so not every slot causes an actual data transfer.
+This stage also includes `Persistent` slots on branches not selected by the current Gate. Tensors without Host data can still receive Device buffers, so not every slot causes an actual data transfer.
 
 Ordinary Command Buffer re-recording does not repeat model parameter preparation.
 
@@ -184,8 +184,8 @@ It then traverses the sorted Nodes and performs the following steps.
 
 1. Use `GraphController::hasNeedsFed()` to determine whether the Node is needed on the current execution path.
 2. Call the selected Node's `prepare()` to validate inputs and prepare Shapes for output and temporary Tensors.
-3. Obtain Device buffers needed for `output` and valid `temporary` slots.
-4. Pass output Tensor handles to the `input` slots of connected downstream Nodes.
+3. Obtain Device buffers needed for `Output` and valid `Temporary` slots.
+4. Pass output Tensor handles to the `Input` slots of connected downstream Nodes.
 5. Call `Node::run(cmdBuffer)` to record GPU compute commands.
 
 An output Tensor without an attached buffer can directly share a user-provided output buffer. The user buffer must have an Offset of 0, a matching Dtype, and sufficient size. Other required buffers are obtained through `BufferPool`. A suitable pooled buffer is reused when available; otherwise, a new GPU buffer is created.
@@ -201,7 +201,7 @@ InputNode's in0
 
 This is the process of **connecting Tensor handles while recording commands**. Actual GPU computation takes place after the recorded commands are submitted.
 
-After a Node's commands are recorded, its slot Tensor handles are reset, except for `persistent` slots. Nodes excluded from execution are cleaned up in the same way. When the last reference to an intermediate Tensor is released, its buffer returns to the pool and can be reused by operations whose usage periods do not overlap.
+After a Node's commands are recorded, its slot Tensor handles are reset, except for `Persistent` slots. Nodes excluded from execution are cleaned up in the same way. When the last reference to an intermediate Tensor is released, its buffer returns to the pool and can be reused by operations whose usage periods do not overlap.
 
 Final outputs are retained as separate references in `OutputNode::cachedOutput_`. For buffer return and lifetime details, see [Tensor memory lifecycle](tensor.md#8-typical-tensor-flows-and-lifecycles).
 

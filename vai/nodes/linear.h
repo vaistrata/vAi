@@ -2619,14 +2619,14 @@ inline uint32_t selectLinearSlabWgSize(uint32_t K, uint32_t N, uint32_t sgSize, 
 inline Linear::Linear(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("weight", NodeSlot::persistent);
-    addSlot("partial", NodeSlot::temporary);   // assigned only when the reduce pass runs
-    addSlot("inputF16", NodeSlot::temporary);   // assigned only when Xe3 casts an fp32 I (xe3CastInput_)
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("weight", NodeSlot::Persistent);
+    addSlot("partial", NodeSlot::Temporary);    // assigned only when the reduce pass runs
+    addSlot("inputF16", NodeSlot::Temporary);   // assigned only when Xe3 casts an fp32 I (xe3CastInput_)
 
-    addSlot("bias", NodeSlot::persistentOrInput);
-    addSlot("residual", NodeSlot::input);
+    addSlot("bias", NodeSlot::PersistentOrInput);
+    addSlot("residual", NodeSlot::Input);
 }
 
 inline bool Linear::weightPackedIntel() const

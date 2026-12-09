@@ -47,7 +47,7 @@ struct KvProjection : public vai::NodeGroup
 
     KvProjection(Config config)
     : proj({ .inDim = config.contextDim, .outDim = 2 * config.blocks * config.base.numQHeads * config.base.headDim })
-    , splitHeads({ 2 * config.blocks * config.base.numQHeads, config.base.headDim }, 1)
+    , splitHeads({ 2 * int64_t(config.blocks) * config.base.numQHeads, config.base.headDim }, 1)
     , perKV({ 1, 0, 2 })
     , H(config.base.numQHeads)
     {

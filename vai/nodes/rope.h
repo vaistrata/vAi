@@ -112,9 +112,9 @@ private:
 inline Rope::Rope(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("freqs", NodeSlot::persistent);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("freqs", NodeSlot::Persistent);
 
     (*this)["freqs"] =
         Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(config_.cfg, config_.headDim));

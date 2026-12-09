@@ -55,8 +55,8 @@ Applies an element-wise activation.
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -91,9 +91,9 @@ element-wise addition for residual connections
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `in1` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `in1` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -120,8 +120,8 @@ Row-wise argmax / greedy sampling
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -149,19 +149,19 @@ causal attention (GQA) over K / V rows, split between five paths
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `K` | input |  |
-| `Q` | input |  |
-| `V` | input |  |
-| `out0` | output |  |
-| `freqs` | persistent |  |
-| `partialML` | temporary |  |
-| `partialO` | temporary |  |
-| `turnedQ` | temporary |  |
-| `xe3L` | temporary |  |
-| `xe3P` | temporary |  |
-| `xe3Q` | temporary |  |
-| `xe3S` | temporary |  |
-| `xe3V` | temporary |  |
+| `K` | Input |  |
+| `Q` | Input |  |
+| `V` | Input |  |
+| `out0` | Output |  |
+| `freqs` | Persistent |  |
+| `partialML` | Temporary |  |
+| `partialO` | Temporary |  |
+| `turnedQ` | Temporary |  |
+| `xe3L` | Temporary |  |
+| `xe3P` | Temporary |  |
+| `xe3Q` | Temporary |  |
+| `xe3S` | Temporary |  |
+| `xe3V` | Temporary |  |
 
 **Config**
 
@@ -283,13 +283,13 @@ K turned by RoPE and K / V written into a KV cache from the start position to th
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `K` | input |  |
-| `V` | input |  |
-| `outK` | output |  |
-| `outV` | output |  |
-| `K_cache` | persistent |  |
-| `V_cache` | persistent |  |
-| `freqs` | persistent |  |
+| `K` | Input |  |
+| `V` | Input |  |
+| `outK` | Output |  |
+| `outV` | Output |  |
+| `K_cache` | Persistent |  |
+| `V_cache` | Persistent |  |
+| `freqs` | Persistent |  |
 
 **Config**
 
@@ -343,8 +343,8 @@ join inputs along one axis
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0, in1, …` | input |  |
-| `out0` | output |  |
+| `in0, in1, …` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -391,15 +391,15 @@ Off, every input is required, so a recording that cannot supply one drops this n
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
-| `bias` | persistent |  |
-| `scale` | persistent |  |
-| `weight` | persistent |  |
-| `split` | temporary |  |
-| `winM` | temporary |  |
-| `winV` | temporary |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `bias` | Persistent |  |
+| `scale` | Persistent |  |
+| `weight` | Persistent |  |
+| `split` | Temporary |  |
+| `winM` | Temporary |  |
+| `winV` | Temporary |  |
 
 **Config**
 
@@ -462,9 +462,9 @@ read successive table rows, wrapping at the end
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `table` | persistent |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `table` | Persistent |  |
 
 **Config**
 
@@ -499,8 +499,10 @@ element-wise affine, O = scale * in0 + shift
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **동작 및 제약**
 
@@ -533,8 +535,8 @@ Flatten tensor to 1D
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -557,9 +559,9 @@ conditional branch (no computation)
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `else` | output |  |
-| `then` | output |  |
+| `in0` | Input |  |
+| `else` | Output |  |
+| `then` | Output |  |
 
 **동작 및 제약**
 
@@ -594,8 +596,8 @@ element-wise multiply with one operand activated (GLU gating)
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -633,9 +635,11 @@ group normalization over a CHW feature map
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **Config**
 
@@ -694,8 +698,8 @@ Pass-through node (no computation)
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -718,10 +722,10 @@ write source slices where an index says, as torch.index_copy
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `index` | input |  |
-| `src` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `index` | Input |  |
+| `src` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -766,8 +770,8 @@ read the rows an index lists, as torch.index_select along axis 0
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `index` | input |  |
-| `out0` | output |  |
+| `index` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -807,9 +811,11 @@ layer normalization over the feature axis, single kernel
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **Config**
 
@@ -865,12 +871,13 @@ O = I · Wᵀ, split between two output decompositions
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
-| `weight` | persistent |  |
-| `inputF16` | temporary |  |
-| `partial` | temporary |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `weight` | Persistent |  |
+| `bias` | PersistentOrInput |  |
+| `inputF16` | Temporary |  |
+| `partial` | Temporary |  |
 
 **Config**
 
@@ -964,9 +971,9 @@ Element-wise multiplication
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `in1` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `in1` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -993,8 +1000,8 @@ Replicates CHW pixels by an integer scale factor.
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -1022,8 +1029,8 @@ Permutes the axes of a tensor of any rank.
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -1057,8 +1064,8 @@ The rank is a specialization constant, so the pool holds one pipeline per rank.
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -1097,8 +1104,8 @@ Reshape tensor to specified dimensions
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -1125,9 +1132,11 @@ RMS normalization over the feature axis, single kernel
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **Config**
 
@@ -1179,9 +1188,9 @@ rotary position embedding (half-split rotation)
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `freqs` | persistent |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `freqs` | Persistent |  |
 
 **Config**
 
@@ -1230,9 +1239,9 @@ write slices into rows, as torch.slice_scatter on dim 0
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `in1` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `in1` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -1263,8 +1272,8 @@ Take a run of consecutive indices along one axis
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -1306,10 +1315,10 @@ token embedding, optionally fused with positional embedding
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `posWeight` | persistent |  |
-| `weight` | persistent |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `posWeight` | Persistent |  |
+| `weight` | Persistent |  |
 
 **Config**
 
@@ -1354,9 +1363,9 @@ row-wise top-k sampling, one kernel run as two passes
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `cands` | temporary |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `cands` | Temporary |  |
 
 **Config**
 
@@ -1408,8 +1417,8 @@ Casts each tensor element to another dtype.
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -1443,8 +1452,8 @@ Split one axis into several, as torch.unflatten
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 

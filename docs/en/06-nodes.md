@@ -55,8 +55,8 @@ Source: [`vai/nodes/activation.h`](../../vai/nodes/activation.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -91,9 +91,9 @@ Source: [`vai/nodes/add.h`](../../vai/nodes/add.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `in1` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `in1` | Input |  |
+| `out0` | Output |  |
 
 **Behavior and constraints**
 
@@ -120,8 +120,8 @@ Source: [`vai/nodes/argmax.h`](../../vai/nodes/argmax.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Behavior and constraints**
 
@@ -149,19 +149,19 @@ Source: [`vai/nodes/attention.h`](../../vai/nodes/attention.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `K` | input |  |
-| `Q` | input |  |
-| `V` | input |  |
-| `out0` | output |  |
-| `freqs` | persistent |  |
-| `partialML` | temporary |  |
-| `partialO` | temporary |  |
-| `turnedQ` | temporary |  |
-| `xe3L` | temporary |  |
-| `xe3P` | temporary |  |
-| `xe3Q` | temporary |  |
-| `xe3S` | temporary |  |
-| `xe3V` | temporary |  |
+| `K` | Input |  |
+| `Q` | Input |  |
+| `V` | Input |  |
+| `out0` | Output |  |
+| `freqs` | Persistent |  |
+| `partialML` | Temporary |  |
+| `partialO` | Temporary |  |
+| `turnedQ` | Temporary |  |
+| `xe3L` | Temporary |  |
+| `xe3P` | Temporary |  |
+| `xe3Q` | Temporary |  |
+| `xe3S` | Temporary |  |
+| `xe3V` | Temporary |  |
 
 **Config**
 
@@ -283,13 +283,13 @@ Source: [`vai/nodes/cache-manager.h`](../../vai/nodes/cache-manager.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `K` | input |  |
-| `V` | input |  |
-| `outK` | output |  |
-| `outV` | output |  |
-| `K_cache` | persistent |  |
-| `V_cache` | persistent |  |
-| `freqs` | persistent |  |
+| `K` | Input |  |
+| `V` | Input |  |
+| `outK` | Output |  |
+| `outV` | Output |  |
+| `K_cache` | Persistent |  |
+| `V_cache` | Persistent |  |
+| `freqs` | Persistent |  |
 
 **Config**
 
@@ -343,8 +343,8 @@ Source: [`vai/nodes/concat.h`](../../vai/nodes/concat.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0, in1, …` | input |  |
-| `out0` | output |  |
+| `in0, in1, …` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -391,15 +391,15 @@ Source: [`vai/nodes/convolution.h`](../../vai/nodes/convolution.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
-| `bias` | persistent |  |
-| `scale` | persistent |  |
-| `weight` | persistent |  |
-| `split` | temporary |  |
-| `winM` | temporary |  |
-| `winV` | temporary |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `bias` | Persistent |  |
+| `scale` | Persistent |  |
+| `weight` | Persistent |  |
+| `split` | Temporary |  |
+| `winM` | Temporary |  |
+| `winV` | Temporary |  |
 
 **Config**
 
@@ -462,9 +462,9 @@ Source: [`vai/nodes/cyclic-table-reader.h`](../../vai/nodes/cyclic-table-reader.
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `table` | persistent |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `table` | Persistent |  |
 
 **Config**
 
@@ -499,8 +499,10 @@ Source: [`vai/nodes/ele-affine.h`](../../vai/nodes/ele-affine.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **Behavior and constraints**
 
@@ -533,8 +535,8 @@ Source: [`vai/nodes/flatten.h`](../../vai/nodes/flatten.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Behavior and constraints**
 
@@ -557,9 +559,9 @@ Source: [`vai/nodes/gate.h`](../../vai/nodes/gate.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `else` | output |  |
-| `then` | output |  |
+| `in0` | Input |  |
+| `else` | Output |  |
+| `then` | Output |  |
 
 **Behavior and constraints**
 
@@ -594,8 +596,8 @@ Source: [`vai/nodes/gated-mul.h`](../../vai/nodes/gated-mul.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -633,9 +635,11 @@ Source: [`vai/nodes/group-norm.h`](../../vai/nodes/group-norm.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **Config**
 
@@ -694,8 +698,8 @@ Source: [`vai/nodes/identity.h`](../../vai/nodes/identity.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Behavior and constraints**
 
@@ -718,10 +722,10 @@ Source: [`vai/nodes/index-copy.h`](../../vai/nodes/index-copy.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `index` | input |  |
-| `src` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `index` | Input |  |
+| `src` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -766,8 +770,8 @@ Source: [`vai/nodes/index-select.h`](../../vai/nodes/index-select.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `index` | input |  |
-| `out0` | output |  |
+| `index` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -807,9 +811,11 @@ Source: [`vai/nodes/layer-norm.h`](../../vai/nodes/layer-norm.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **Config**
 
@@ -865,12 +871,13 @@ Source: [`vai/nodes/linear.h`](../../vai/nodes/linear.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
-| `weight` | persistent |  |
-| `inputF16` | temporary |  |
-| `partial` | temporary |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `weight` | Persistent |  |
+| `bias` | PersistentOrInput |  |
+| `inputF16` | Temporary |  |
+| `partial` | Temporary |  |
 
 **Config**
 
@@ -964,9 +971,9 @@ Source: [`vai/nodes/mul.h`](../../vai/nodes/mul.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `in1` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `in1` | Input |  |
+| `out0` | Output |  |
 
 **Behavior and constraints**
 
@@ -993,8 +1000,8 @@ Source: [`vai/nodes/nearest-upsample.h`](../../vai/nodes/nearest-upsample.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Behavior and constraints**
 
@@ -1022,8 +1029,8 @@ Source: [`vai/nodes/permute.h`](../../vai/nodes/permute.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Behavior and constraints**
 
@@ -1057,8 +1064,8 @@ Source: [`vai/nodes/pool2d.h`](../../vai/nodes/pool2d.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -1097,8 +1104,8 @@ Source: [`vai/nodes/reshape.h`](../../vai/nodes/reshape.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Behavior and constraints**
 
@@ -1125,9 +1132,11 @@ Source: [`vai/nodes/rms-norm.h`](../../vai/nodes/rms-norm.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **Config**
 
@@ -1179,9 +1188,9 @@ Source: [`vai/nodes/rope.h`](../../vai/nodes/rope.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `freqs` | persistent |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `freqs` | Persistent |  |
 
 **Config**
 
@@ -1230,9 +1239,9 @@ Source: [`vai/nodes/row-slice-scatter.h`](../../vai/nodes/row-slice-scatter.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `in1` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `in1` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -1263,8 +1272,8 @@ Source: [`vai/nodes/slice.h`](../../vai/nodes/slice.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -1306,10 +1315,10 @@ Source: [`vai/nodes/token-embedding.h`](../../vai/nodes/token-embedding.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `posWeight` | persistent |  |
-| `weight` | persistent |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `posWeight` | Persistent |  |
+| `weight` | Persistent |  |
 
 **Config**
 
@@ -1354,9 +1363,9 @@ Source: [`vai/nodes/topk-sampling.h`](../../vai/nodes/topk-sampling.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `cands` | temporary |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `cands` | Temporary |  |
 
 **Config**
 
@@ -1408,8 +1417,8 @@ Source: [`vai/nodes/type-cast.h`](../../vai/nodes/type-cast.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -1443,8 +1452,8 @@ Source: [`vai/nodes/unflatten.h`](../../vai/nodes/unflatten.h)
 
 | Slot | Type | Notes |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 

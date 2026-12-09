@@ -58,8 +58,8 @@ public:
 inline Activation::Activation(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
 }
 ```
 
@@ -67,13 +67,13 @@ inline Activation::Activation(Config config)
 
 | 종류 | 용도 |
 |---|---|
-| `input` | 앞 `Node`에서 받은 `Tensor` |
-| `output` | 다음 `Node`에 전달할 `Tensor` |
-| `temporary` | 이 `Node`를 계산하는 동안 사용할 임시 `Tensor` |
-| `persistent` | 가중치나 캐시처럼 실행 사이에 유지할 `Tensor` |
-| `persistentOrInput` | 연결되면 `input`이 되는 `persistent` 파라미터. `Linear`의 `bias`, 정규화 노드의 `scale`·`shift` |
+| `Input` | 앞 `Node`에서 받은 `Tensor` |
+| `Output` | 다음 `Node`에 전달할 `Tensor` |
+| `Temporary` | 이 `Node`를 계산하는 동안 사용할 임시 `Tensor` |
+| `Persistent` | 가중치나 캐시처럼 실행 사이에 유지할 `Tensor` |
+| `PersistentOrInput` | 연결되면 `Input`이 되는 `Persistent` 파라미터. `Linear`의 `bias`, 정규화 노드의 `scale`·`shift` |
 
-용도가 `persistent`인 `Tensor`는 생성자나 가중치 로더에서 형상과 dtype을 정합니다. 엔진은 첫 `prepare()` 전에 GPU 버퍼를 연결하고, CPU에 있는 값을 업로드합니다. 초기값이 필요한 캐시는 사용 전에 그 값을 채우도록 합니다.
+용도가 `Persistent`인 `Tensor`는 생성자나 가중치 로더에서 형상과 dtype을 정합니다. 엔진은 첫 `prepare()` 전에 GPU 버퍼를 연결하고, CPU에 있는 값을 업로드합니다. 초기값이 필요한 캐시는 사용 전에 그 값을 채우도록 합니다.
 
 <a id="prepare"></a>
 

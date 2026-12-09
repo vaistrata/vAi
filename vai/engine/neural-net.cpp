@@ -293,7 +293,7 @@ void NeuralNet::sortNodes()
 
         for (auto& [name, slot] : node.slots_)
         {
-            if (slot.type() != NodeSlot::output)
+            if (slot.type() != NodeSlot::Output)
                 continue;
 
             for (NodeSlot* connected : slot.connections_)
@@ -355,7 +355,7 @@ void NeuralNet::sortNodes()
     // A wired persistentOrInput takes its producer's tensor, so the loader leaves it empty.
     for (Node* node : sortedNodes_)
         for (auto& [name, slot] : node->slots_)
-            if (slot.type_ == NodeSlot::persistentOrInput && !slot.connections_.empty() && slot.value_.validShape())
+            if (slot.type_ == NodeSlot::PersistentOrInput && !slot.connections_.empty() && slot.value_.validShape())
                 throw std::runtime_error("Wired slot also filled by the weight loader!");
 }
 
@@ -369,7 +369,7 @@ void NeuralNet::uploadModelParams()
     {
         for (auto& [name, slot] : node->slots_)
         {
-            if (!(slot.type() == NodeSlot::persistent))
+            if (!(slot.type() == NodeSlot::Persistent))
                 continue;
 
             // A slot the weight loader left empty (e.g. Linear's "bias") stays off.
@@ -434,7 +434,7 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
         if (!controller_->hasNeedsFed(nodeIdx))
         {
             for (auto& [name, slot] : sortedNodes_[nodeIdx]->slots_)
-                if (slot.type() != NodeSlot::persistent)
+                if (slot.type() != NodeSlot::Persistent)
                     slot.getValueRef() = Tensor();
             continue;
         }
@@ -449,11 +449,11 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
         {
             Tensor& tensor = slot.getValueRef();
 
-            if (slot.type() == NodeSlot::persistent)
+            if (slot.type() == NodeSlot::Persistent)
             {
                 // Uploaded by uploadModelParams(), or left empty by the weight loader.
             }
-            else if (slot.type() == NodeSlot::input)
+            else if (slot.type() == NodeSlot::Input)
             {
                 // Nothing to require of an input here: a wired slot is not
                 // necessarily read. A gate leaves one branch out of the
@@ -465,7 +465,7 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
             {
                 // Temporary slots may stay unassigned (e.g. a split-K partial
                 // buffer when this shape does not split).
-                if (slot.type() == NodeSlot::temporary && !tensor.validShape())
+                if (slot.type() == NodeSlot::Temporary && !tensor.validShape())
                     continue;
 
                 if (!tensor.gpuBufferBound())
@@ -491,8 +491,8 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
                         ));
                 }
 
-                
-                if (slot.type() == NodeSlot::output)
+
+                if (slot.type() == NodeSlot::Output)
                 {
                     for (NodeSlot* connected : slot.connections_)
                         connected->getValueRef() = tensor;
@@ -512,7 +512,7 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
         // Release transient bindings so their pooled buffers can be reused.
         for (auto& [name, slot] : node->slots_)
         {
-            if (slot.type() == NodeSlot::persistent)
+            if (slot.type() == NodeSlot::Persistent)
                 continue;
 
             slot.getValueRef() = Tensor();
@@ -547,8 +547,8 @@ void NeuralNet::printProfile(bool withResetRecords)
 
 InputNode::InputNode()
 {
-    addSlot("in0", NodeSlot::input);
-    addSlot("out0", NodeSlot::output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("out0", NodeSlot::Output);
 }
 
 void InputNode::prepare()
@@ -565,8 +565,8 @@ void InputNode::prepare()
 
 OutputNode::OutputNode()
 {
-    addSlot("in0", NodeSlot::input);
-    // addSlot("out0", NodeSlot::output);
+    addSlot("in0", NodeSlot::Input);
+    // addSlot("out0", NodeSlot::Output);
 }
 
 void OutputNode::prepare()

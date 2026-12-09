@@ -179,7 +179,7 @@ When using weights, check the Shape required by the operation Node. If the file'
 linear["weight"] = Tensor(parser["fc.weight"], weightDtype);
 ```
 
-Assigning a Tensor to a Node slot alone does not transfer data to a Device buffer. `NeuralNet` uploads weights in `persistent` slots to Device buffers while preparing the first run.
+Assigning a Tensor to a Node slot alone does not transfer data to a Device buffer. `NeuralNet` uploads weights in `Persistent` slots to Device buffers while preparing the first run.
 
 For weight upload details, see [NeuralNet](neural-net.md).
 
@@ -303,9 +303,9 @@ Input Tensors also retain Host data after upload. Subsequent changes through `se
 
 ### 5.2 Weight Tensor upload
 
-`persistent` Tensors, such as weights, are transferred to Device buffers in `NeuralNet::uploadModelParams()`.
+`Persistent` Tensors, such as weights, are transferred to Device buffers in `NeuralNet::uploadModelParams()`.
 
-This function checks Tensors in `persistent` slots and performs the following steps for those without an attached Device buffer.
+This function checks Tensors in `Persistent` slots and performs the following steps for those without an attached Device buffer.
 
 1. Obtain a Device buffer through `BufferPool::requestBuffer()`.
 2. If Host data exists, record transfer commands with `TensorUploader`.
@@ -512,11 +512,11 @@ Load a Safetensors file
   -> Retain the Device buffer
 ```
 
-`NeuralNet::uploadModelParams()` checks Tensors stored in `persistent` slots and obtains buffers for those without an attached Device buffer.
+`NeuralNet::uploadModelParams()` checks Tensors stored in `Persistent` slots and obtains buffers for those without an attached Device buffer.
 
 If Host data exists, it uses `TensorUploader` to transfer it to the Device buffer. It then calls `clearHostData(true)` to remove Host data and request that its memory capacity be released.
 
-Unlike ordinary intermediate results, Tensors in `persistent` slots are not reset during Command Buffer recording. Their Device buffers can therefore remain in use while references to their `TensorData` exist.
+Unlike ordinary intermediate results, Tensors in `Persistent` slots are not reset during Command Buffer recording. Their Device buffers can therefore remain in use while references to their `TensorData` exist.
 
 Weights that already have Device buffers are not uploaded again by `uploadModelParams()`.
 
@@ -562,7 +562,7 @@ When an output Tensor has no attached Device buffer, `NeuralNet::recordCommands(
 
 It then passes the output Tensor to connected input slots. This shares the same `TensorData` without copying data.
 
-After recording a Node's GPU commands, Tensor handles are reset except in `persistent` slots. If no other references remain, the `TensorData` is destroyed and its Device buffer is returned to `BufferPool`.
+After recording a Node's GPU commands, Tensor handles are reset except in `Persistent` slots. If no other references remain, the `TensorData` is destroyed and its Device buffer is returned to `BufferPool`.
 
 **Device buffers returned to BufferPool are retained for reuse by later operations rather than freed immediately.**
 

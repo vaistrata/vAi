@@ -76,7 +76,7 @@ GPU:                                         └→ 명령 실행 → 완료
 
 ### 2.3 모델 파라미터와 실행 리소스
 
-모델 파라미터는 가중치처럼 추론 중 계속 사용하는 데이터입니다. 일반적으로 모델 구성 과정에서 Host 메모리로 읽고 Node의 `persistent` Slot에 저장합니다. 런타임은 최초 추론에서 해당 Tensor에 Device 버퍼를 준비하고, Host 데이터가 있으면 GPU로 전송합니다.
+모델 파라미터는 가중치처럼 추론 중 계속 사용하는 데이터입니다. 일반적으로 모델 구성 과정에서 Host 메모리로 읽고 Node의 `Persistent` Slot에 저장합니다. 런타임은 최초 추론에서 해당 Tensor에 Device 버퍼를 준비하고, Host 데이터가 있으면 GPU로 전송합니다.
 
 중간 연산 결과와 임시 Tensor는 명령 기록 과정에서 Shape와 필요한 버퍼가 결정됩니다. `BufferPool`은 반환된 Device 버퍼를 보관하고, 이후 요청에 맞는 버퍼가 있으면 재사용합니다.
 
@@ -166,13 +166,13 @@ Staging Buffer는 CPU가 기록한 데이터를 Device 버퍼로 전달하기 �
 
 ### 3.6 모델 파라미터 준비
 
-`uploadModelParams()`는 정렬된 모든 Node의 `persistent` Slot을 확인하고, 추론에서 계속 사용할 데이터의 Device 버퍼를 준비합니다.
+`uploadModelParams()`는 정렬된 모든 Node의 `Persistent` Slot을 확인하고, 추론에서 계속 사용할 데이터의 Device 버퍼를 준비합니다.
 
 이미 Device 버퍼가 연결된 Tensor는 건너뜁니다. 그렇지 않은 Tensor에는 Device 버퍼를 확보하고, Host 데이터가 있으면 `TensorUploader`를 통해 전송합니다. 큰 가중치는 설정된 청크 크기(기본 256 MiB)로 나누어 처리합니다.
 
 업로드 명령은 `flush()`에서 제출하며 완료될 때까지 기다립니다. 전송을 준비한 Host 가중치는 `clearHostData(true)`로 제거하여 중복 보관을 줄입니다.
 
-이 단계는 현재 Gate에서 선택하지 않은 가지의 `persistent` Slot도 포함합니다. Host 데이터가 없는 Tensor도 Device 버퍼를 확보할 수 있으므로, 모든 Slot에서 실제 데이터 전송이 발생하는 것은 아닙니다.
+이 단계는 현재 Gate에서 선택하지 않은 가지의 `Persistent` Slot도 포함합니다. Host 데이터가 없는 Tensor도 Device 버퍼를 확보할 수 있으므로, 모든 Slot에서 실제 데이터 전송이 발생하는 것은 아닙니다.
 
 일반적인 Command Buffer 재기록에서는 모델 파라미터 준비를 다시 수행하지 않습니다.
 
@@ -184,8 +184,8 @@ Staging Buffer는 CPU가 기록한 데이터를 Device 버퍼로 전달하기 �
 
 1. `GraphController::hasNeedsFed()`로 현재 실행 경로에 필요한 Node인지 판단합니다.
 2. 실행할 Node의 `prepare()`를 호출하여 입력을 검증하고 출력·임시 Tensor의 Shape를 준비합니다.
-3. `output`과 유효한 `temporary` Slot에 필요한 Device 버퍼를 확보합니다.
-4. 출력 Tensor 핸들을 연결된 후속 Node의 `input` Slot에 전달합니다.
+3. `Output`과 유효한 `Temporary` Slot에 필요한 Device 버퍼를 확보합니다.
+4. 출력 Tensor 핸들을 연결된 후속 Node의 `Input` Slot에 전달합니다.
 5. `Node::run(cmdBuffer)`를 호출하여 GPU 연산 명령을 기록합니다.
 
 버퍼가 아직 연결되지 않은 출력 Tensor는 사용자가 제공한 출력 버퍼를 직접 공유할 수 있습니다. 이때 사용자 버퍼의 Offset은 0이어야 하고, Dtype이 일치하며, 버퍼 크기가 필요한 크기 이상이어야 합니다. 그 외에 버퍼 확보가 필요한 경우에는 `BufferPool`을 사용합니다. 풀에 적합한 버퍼가 있으면 재사용하고, 없을 때 새로운 GPU 버퍼를 생성합니다.
@@ -201,7 +201,7 @@ InputNode의 in0
 
 이 흐름은 **명령을 기록하면서 Tensor 핸들을 연결하는 과정**입니다. 실제 GPU 계산은 기록된 명령을 제출한 뒤 수행됩니다.
 
-Node의 명령을 기록한 후에는 `persistent`를 제외한 Slot의 Tensor 핸들을 초기화합니다. 실행에서 제외된 Node도 같은 방식으로 정리합니다. 마지막 참조가 해제된 중간 Tensor의 버퍼는 풀로 반환되어, 사용 시점이 겹치지 않는 연산에서 재사용할 수 있습니다.
+Node의 명령을 기록한 후에는 `Persistent`를 제외한 Slot의 Tensor 핸들을 초기화합니다. 실행에서 제외된 Node도 같은 방식으로 정리합니다. 마지막 참조가 해제된 중간 Tensor의 버퍼는 풀로 반환되어, 사용 시점이 겹치지 않는 연산에서 재사용할 수 있습니다.
 
 최종 출력은 `OutputNode::cachedOutput_`에 별도 참조로 유지합니다. 버퍼 반환과 수명에 대한 자세한 내용은 [Tensor 메모리 생명주기](tensor.md#8-대표적인-tensor-흐름-및-생명주기)를 참조하십시오.
 

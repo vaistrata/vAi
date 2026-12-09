@@ -43,10 +43,10 @@ Slots are added with `addSlot(name, type)` in a `Node` subclass constructor. Add
 
 ```cpp
 // Used in a Node subclass constructor
-addSlot("in0", NodeSlot::input);
-addSlot("out0", NodeSlot::output);
-addSlot("weight", NodeSlot::persistent);
-addSlot("workspace", NodeSlot::temporary);
+addSlot("in0", NodeSlot::Input);
+addSlot("out0", NodeSlot::Output);
+addSlot("weight", NodeSlot::Persistent);
+addSlot("workspace", NodeSlot::Temporary);
 ```
 
 For slot types and their basic roles, see [Node: Slots](node.md#1-slots).
@@ -54,9 +54,9 @@ For slot types and their basic roles, see [Node: Slots](node.md#1-slots).
 ### 3.2 Common rules for slot types
 
 - **Allowed connections:** `NodeSlot::connect(a, b)` allows a connection only when `a.type() == output` and `b.type() == input`.
-- **Buffers and slots are separate:** Slots hold Tensor handles. An `input` / `output` connection passes a handle without copying Tensor data.
-- **Cleanup after recording:** Slot values other than `persistent` are reset after execution commands have been recorded. Final outputs are retained separately in `OutputNode::cachedOutput_`.
-- **Inactive nodes:** Slots of nodes excluded from execution are also reset, except for `persistent` slots.
+- **Buffers and slots are separate:** Slots hold Tensor handles. An `Input` / `Output` connection passes a handle without copying Tensor data.
+- **Cleanup after recording:** Slot values other than `Persistent` are reset after execution commands have been recorded. Final outputs are retained separately in `OutputNode::cachedOutput_`.
+- **Inactive nodes:** Slots of nodes excluded from execution are also reset, except for `Persistent` slots.
 
 ## 4. Graph construction and connection DSL
 
@@ -64,7 +64,7 @@ For slot types and their basic roles, see [Node: Slots](node.md#1-slots).
 
 `NeuralNet::input(name)` returns a named `InputNode`, and `NeuralNet::output(name)` returns a named `OutputNode`. Both use `std::map::try_emplace()` internally: the first call creates a boundary, and subsequent calls with the same name return the existing one. **The current API requires the name argument.**
 
-`InputNode` has `in0` (`input`) and `out0` (`output`) slots. `OutputNode` has only an `in0` (`input`) slot.
+`InputNode` has `in0` (`Input`) and `out0` (`Output`) slots. `OutputNode` has only an `in0` (`Input`) slot.
 
 **Model input and output names are separate from internal node slot names.** The `"in0"` in `input("in0")` is the name used to specify input from the host. Even with a different name, such as `input("features")`, the slots inside that `InputNode` are still named `in0` and `out0`. Similarly, the internal slot of an `OutputNode` created with `output("out0")` is `in0`.
 
@@ -209,7 +209,7 @@ External inputs are assigned to the corresponding `InputNode`'s `in0` and passed
 
 ## 6. Graph sorting
 
-`NeuralNet::sortNodes()` starts from **all input boundaries** and follows each node's `output` slot connections with DFS. It computes incoming degrees for the reached nodes and edges, performs a topological sort with **Kahn's algorithm**, and stores the result in `sortedNodes_`. If the number of sorted nodes differs from the number visited, it raises a cycle error.
+`NeuralNet::sortNodes()` starts from **all input boundaries** and follows each node's `Output` slot connections with DFS. It computes incoming degrees for the reached nodes and edges, performs a topological sort with **Kahn's algorithm**, and stores the result in `sortedNodes_`. If the number of sorted nodes differs from the number visited, it raises a cycle error.
 
 The sort includes **all nodes reachable from input boundaries**, rather than the minimal subgraph traced backward from output boundaries. Unreachable isolated nodes are excluded. After the topological sort, `GraphController::build(sortedNodes_, totalInputs)` runs and checks for multiple producers on input slots that are not Gate merges.
 
@@ -237,7 +237,7 @@ A node with the `Node::partialInputs` flag can be activated by **at least one** 
 
 ### 7.3 Gate branches and merges
 
-A Gate includes only the path corresponding to its current state, either the `then` or `else` output, in the commands. A node where the two branches merge can execute whichever branch is selected, as long as it receives the required values. Multiple producers on one `input` slot are allowed only when recognized as a merge of **mutually exclusive branches from a single Gate**.
+A Gate includes only the path corresponding to its current state, either the `then` or `else` output, in the commands. A node where the two branches merge can execute whichever branch is selected, as long as it receives the required values. Multiple producers on one `Input` slot are allowed only when recognized as a merge of **mutually exclusive branches from a single Gate**.
 
 A Gate state change is a **condition that changes the command path to record**, rather than a reason to sort the graph again. The provided `NeuralNet::operator()` does not directly compare Gate states to request re-recording automatically. Check the Gate implementation to determine whether its setter calls `invalidateCommandBuffer()`. If it does not, invalidate the recording explicitly after changing the state.
 
@@ -247,9 +247,9 @@ A Gate state change is a **condition that changes the command path to record**, 
 |---|---|---|
 | Graph analysis | `sortNodes()` | Sort nodes reachable from inputs and build control information |
 | Input preparation | `prepareInputs()` | Prepare the current active external inputs for GPU use |
-| Parameter preparation | `uploadModelParams()` | Inspect sorted nodes' `persistent` slots and prepare initial GPU buffers |
+| Parameter preparation | `uploadModelParams()` | Inspect sorted nodes' `Persistent` slots and prepare initial GPU buffers |
 | Command recording | `recordCommands()` | Select nodes, call `prepare()`, connect outputs and prepare temporary buffers, then call `run(cmd)` |
-| Cleanup after recording | Inside `recordCommands()` | Reset non-`persistent` slot handles; cache final outputs separately |
+| Cleanup after recording | Inside `recordCommands()` | Reset non-`Persistent` slot handles; cache final outputs separately |
 | Execution submission | `operator()` | Submit the command buffer to the GPU queue and assign requested output handles |
 | Completion wait | `sync()` | Wait for GPU work submitted by this NeuralNet to finish |
 

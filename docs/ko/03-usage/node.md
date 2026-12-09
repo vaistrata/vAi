@@ -22,12 +22,12 @@ vai::node::Attention attn({
 Linear::Linear(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("weight", NodeSlot::persistent);
-    addSlot("partial", NodeSlot::temporary);   // reduce 패스를 탈 때만 할당된다
-    addSlot("bias", NodeSlot::persistentOrInput);
-    addSlot("residual", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("weight", NodeSlot::Persistent);
+    addSlot("partial", NodeSlot::Temporary);   // reduce 패스를 탈 때만 할당된다
+    addSlot("bias", NodeSlot::PersistentOrInput);
+    addSlot("residual", NodeSlot::Input);
 }
 ```
 
@@ -35,18 +35,18 @@ Linear::Linear(Config config)
 Attention::Attention(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("Q", NodeSlot::input);
-    addSlot("K", NodeSlot::input);
-    addSlot("V", NodeSlot::input);
-    addSlot("partialO", NodeSlot::temporary);    // split-K 부분합, kCount > 1일 때만 할당된다
-    addSlot("partialML", NodeSlot::temporary);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("Q", NodeSlot::Input);
+    addSlot("K", NodeSlot::Input);
+    addSlot("V", NodeSlot::Input);
+    addSlot("partialO", NodeSlot::Temporary);    // split-K 부분합, kCount > 1일 때만 할당된다
+    addSlot("partialML", NodeSlot::Temporary);
 
     // ... Hkv 계산
     if (config_.kvCacheSize > 0)
     {
-        addSlot("K_cache", NodeSlot::persistent);
-        addSlot("V_cache", NodeSlot::persistent);
+        addSlot("K_cache", NodeSlot::Persistent);
+        addSlot("V_cache", NodeSlot::Persistent);
         // ... 캐시 텐서 생성
     }
 }
@@ -63,22 +63,22 @@ Attention::Attention(Config config)
 
 | 종류 | 값(텐서)의 출처 | 값의 수명 |
 |---|---|---|
-| `input` | 앞 노드의 출력 또는 외부 입력 | 실행마다 갱신 |
-| `output` | 노드 자신 (`prepare()`에서 만들고 `run()`이 채움) | 실행마다 갱신 |
-| `persistent` | 사용자(가중치) 또는 노드(캐시, 상수 테이블) | 네트워크 실행 동안 유지 |
-| `temporary` | 노드 자신 | `run()` 동안만 유효 |
-| `persistentOrInput` | `persistent`와 같음, 연결되면 앞 노드의 출력 | `persistent`와 같음, 연결되면 `input`과 같음 |
+| `Input` | 앞 노드의 출력 또는 외부 입력 | 실행마다 갱신 |
+| `Output` | 노드 자신 (`prepare()`에서 만들고 `run()`이 채움) | 실행마다 갱신 |
+| `Persistent` | 사용자(가중치) 또는 노드(캐시, 상수 테이블) | 네트워크 실행 동안 유지 |
+| `Temporary` | 노드 자신 | `run()` 동안만 유효 |
+| `PersistentOrInput` | `Persistent`와 같음, 연결되면 앞 노드의 출력 | `Persistent`와 같음, 연결되면 `Input`과 같음 |
 
-### 1.1 `input`
+### 1.1 `Input`
 
 연결 연산자 `-`로 이어진 앞 노드의 출력을 받습니다. 그래프의 시작점이라면
 `NeuralNet`이 외부 입력으로 연결시킵니다.
 
-### 1.2 `output`
+### 1.2 `Output`
 
 노드가 `prepare()`에서 dtype을 정하고 결과 형상을 계산해 텐서를 만들어 둡니다. `run()`은 그 버퍼를 채울 GPU 명령을 기록하고, 실행이 끝나면 결과가 저장됩니다.
 
-### 1.3 `persistent`
+### 1.3 `Persistent`
 
 실행 사이에 값이 유지되는 슬롯입니다. 두 갈래가 있습니다.
 
@@ -101,17 +101,17 @@ linear["bias"]   = vai::Tensor(ckpt["fc.bias"], wDt);
 ```
 
 가중치처럼 고정된 값이든 KV 캐시처럼 매 스텝 쌓이는 상태든 버퍼가 실행 사이에
-살아 있다는 점이 `persistent`의 공통점입니다. `input`, `output` 버퍼는 실행마다
+살아 있다는 점이 `Persistent`의 공통점입니다. `Input`, `Output` 버퍼는 실행마다
 갱신되고 버퍼 풀에서 재사용됩니다.
 
-### 1.4 `temporary`
+### 1.4 `Temporary`
 
 연산 내부에서만 쓰는 작업 버퍼입니다. `Linear`의 `partial`처럼 특정 실행 경로에서만
 필요할 수 있어, 그 경로를 사용하지 않으면 버퍼를 할당하지 않습니다.
 
-### 1.5 `persistentOrInput`
+### 1.5 `PersistentOrInput`
 
-연결되면 `input`이 되는 `persistent` 슬롯입니다. `Linear`의 `bias`, 정규화 노드의 `scale`·`shift`가 그렇습니다.
+연결되면 `Input`이 되는 `Persistent` 슬롯입니다. `Linear`의 `bias`, 정규화 노드의 `scale`·`shift`가 그렇습니다.
 가중치 로더가 채우거나, 앞 노드가 값을 넘겨 줍니다(예: 활성화 앞에 더할 스텝별 행, adaLN의 변조값).
 연결된 슬롯은 로더가 비워 두어야 합니다.
 
@@ -143,7 +143,7 @@ linear.slot("out0");    // NodeSlot&  연결에 사용한다
 
 ## 3. 연결
 
-연산자 `-`는 왼쪽 노드의 `output` 슬롯을 오른쪽 노드의 `input` 슬롯에
+연산자 `-`는 왼쪽 노드의 `Output` 슬롯을 오른쪽 노드의 `Input` 슬롯에
 잇습니다. 어느 슬롯인지는 `/`로 이름을 붙여 정합니다.
 
 ```cpp
@@ -152,7 +152,7 @@ conv/"out0" - "in0"/flatten/"out0" - "in0"/linear;
 
 ### 3.1 슬롯 지정
 
-슬롯 지정 연산자 `/`는 노드 왼쪽에 붙으면 `input` 슬롯, 오른쪽에 붙으면 `output` 슬롯입니다.
+슬롯 지정 연산자 `/`는 노드 왼쪽에 붙으면 `Input` 슬롯, 오른쪽에 붙으면 `Output` 슬롯입니다.
 데이터가 왼쪽에서 오른쪽으로 흐르는 것과 같은 방향입니다.
 
 ```
@@ -164,7 +164,7 @@ conv/"out0" - "in0"/flatten/"out0" - "in0"/linear;
 슬롯 지정 연산자 `/`를 생략하면 노드 앞자리에는 `in0`, 뒷자리에는 `out0` 슬롯이
 쓰입니다.
 
-| 표기 | `input` 슬롯 | `output` 슬롯 |
+| 표기 | `Input` 슬롯 | `Output` 슬롯 |
 |---|---|---|
 | `node` | `in0` | `out0` |
 | `"X"/node` | **`X`** | `out0` |
@@ -177,8 +177,8 @@ conv/"out0" - "in0"/flatten/"out0" - "in0"/linear;
 conv - flatten - linear;
 ```
 
-노드 앞의 `/`에는 `input`과 `persistentOrInput` 타입 슬롯만, 노드 뒤의 `/`에는 `output` 타입 슬롯만
-올 수 있습니다. `persistent`나 `temporary` 슬롯은 그래프 연결에 쓰이지 않습니다.
+노드 앞의 `/`에는 `Input`과 `PersistentOrInput` 타입 슬롯만, 노드 뒤의 `/`에는 `Output` 타입 슬롯만
+올 수 있습니다. `Persistent`나 `Temporary` 슬롯은 그래프 연결에 쓰이지 않습니다.
 
 ### 3.2 슬롯이 여러 개인 경우
 
