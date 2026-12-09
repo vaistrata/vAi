@@ -39,16 +39,16 @@ public:
         bool       sgReduce = false;  // subgroupAdd two-level reduction instead of the shared tree
         bool       aligned  = false;  // vec4 I/O loads (fp32, featSize % 4 == 0)
         vai::Dtype iDtype   = vai::Dtype::None;
-        vai::Dtype wDtype   = vai::Dtype::None;
+        vai::Dtype wDtype = vai::Dtype::None;
 
         bool operator==(const PipeParams&) const = default;
     };
 
     struct Config {
         float eps = 1e-5f;
-        bool inPlace = false;          // out0 is in0
-        uint32_t rowOffset = 0;        // with rowCount: rows of each [N, D] ahead of the first normalized
-        uint32_t rowCount = 0;         // rows normalized of each [N, D]; 0: every row
+        bool inPlace = false;     // out0 is in0
+        uint32_t rowOffset = 0;   // with rowCount: rows of each [N, D] ahead of the first normalized
+        uint32_t rowCount = 0;    // rows normalized of each [N, D]; 0: every row
     } config_;
 
     RmsNorm(Config config);

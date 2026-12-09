@@ -266,7 +266,7 @@ void bindPi05(nb::module_& m)
             "The K/V width: the cache and what feeds it.");
 
     // The graph is built in C++, out of sight of the Python input()/output().
-    declareBoundaries(cls, {"inImages", "inPromptTokenIds", "inActions"}, {"outActions"});
+    declareBoundaries(cls, { "inImages", "inPromptTokenIds", "inActions" }, { "outActions" });
 
     m.def("pi05_make_prompt",
           [](const std::string& task, std::vector<float> state)

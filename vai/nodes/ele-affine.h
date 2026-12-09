@@ -106,7 +106,10 @@ inline EleAffine::Broadcast eleAffineBroadcast(const std::vector<uint32_t>& o, c
 }
 
 
-inline EleAffine::EleAffine() : EleAffine(Config()) {}
+inline EleAffine::EleAffine()
+: EleAffine(Config())
+{
+}
 
 inline EleAffine::EleAffine(Config config)
 : config_(config)

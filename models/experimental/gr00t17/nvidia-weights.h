@@ -235,8 +235,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     auto loadQkv = [&](auto& lin, const std::string& prefix) {
         lin["weight"] = vai::concat(
             { ckpt[prefix + "to_q.weight"], ckpt[prefix + "to_k.weight"], ckpt[prefix + "to_v.weight"] }, wDt);
-        lin["bias"] = vai::concat(
-            { ckpt[prefix + "to_q.bias"], ckpt[prefix + "to_k.bias"], ckpt[prefix + "to_v.bias"] }, wDt);
+        lin["bias"] =
+            vai::concat({ ckpt[prefix + "to_q.bias"], ckpt[prefix + "to_k.bias"], ckpt[prefix + "to_v.bias"] }, wDt);
     };
     auto loadEmbodimentLin = [&](auto& lin, const EmbodimentLinear& src) {
         lin["weight"] = vai::Tensor({ src.outDim, src.inDim }, wDt).setFloats(src.weight);
@@ -325,10 +325,11 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadRMSNorm(block.norm2, prefix + "post_attention_layernorm.weight");
 
             // Q, K and V are one projection here, their rows stacked in that order.
-            block.mhAttn.projQKV["weight"] = vai::concat({ ckpt[prefix + "self_attn.q_proj.weight"],
-                                                           ckpt[prefix + "self_attn.k_proj.weight"],
-                                                           ckpt[prefix + "self_attn.v_proj.weight"] },
-                                                         wDt);
+            block.mhAttn.projQKV["weight"] = vai::concat(
+                { ckpt[prefix + "self_attn.q_proj.weight"],
+                  ckpt[prefix + "self_attn.k_proj.weight"],
+                  ckpt[prefix + "self_attn.v_proj.weight"] },
+                wDt);
             loadLinNoBias(block.mhAttn.projOut, prefix + "self_attn.o_proj");
 
             // One QK norm over Q's heads then K's, a scale row for each head: q_norm's

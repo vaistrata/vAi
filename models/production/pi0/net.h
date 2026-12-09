@@ -196,9 +196,10 @@ struct Net : public vai::NeuralNet
         languageEncoder.resetCache();
         stepTimeBias.rewind();
 
-        (*this)({ { "inImages", images }, { "inPromptTokenIds", promptTokenIds }, { "inState", state } },
-                { { "outStateToken", &stateToken_ } },
-                false);
+        (*this)(
+            { { "inImages", images }, { "inPromptTokenIds", promptTokenIds }, { "inState", state } },
+            { { "outStateToken", &stateToken_ } },
+            false);
     }
 
     // Input: action [actionChunk, actionDim], initialized with noise.

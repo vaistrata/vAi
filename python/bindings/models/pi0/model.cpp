@@ -267,8 +267,10 @@ void bindPi0(nb::module_& m)
             "The K/V width: the cache and what feeds it.");
 
     // The graph is built in C++, out of sight of the Python input()/output().
-    declareBoundaries(cls, {"inImages", "inPromptTokenIds", "inState", "inStateToken", "inActions"},
-                      {"outStateToken", "outActions"});
+    declareBoundaries(
+        cls,
+        { "inImages", "inPromptTokenIds", "inState", "inStateToken", "inActions" },
+        { "outStateToken", "outActions" });
 
     m.def("pi0_sample_noise",
           [](size_t count, uint64_t seed)
