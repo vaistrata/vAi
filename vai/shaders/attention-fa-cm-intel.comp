@@ -298,6 +298,7 @@ void main()
                                                : (b * kvRows * kvStride + kOffset) / 4u + kvh * DH4;
     const uint vBase       = (kvHeadFirst != 0u) ? kBase : (b * kvRows * kvStride + vOffset) / 4u + kvh * DH4;
     const uint rowBase     = sg * ROWS_PER_SG;   // my subgroup's softmax rows (tile-local)
+    const uint keys        = keyCount();   // read before the Q staging: keeps the K/V sweep's bounds uniform
 
     // Copy loops below use the `idx = idx0 + tid` compile-time-trip idiom so
     // [[unroll]] batches the loads (= ggml; measured essential on decode).
@@ -336,8 +337,6 @@ void main()
 
     // KV sweep over key positions; position j sits at row rowOf(j).
     {
-        const uint keys = keyCount();
-
         // Split-K: my span of the keys the tile reaches, which the tile's last
         // row bounds (keyEnd rises with the row). The span comes from the live
         // count, not the host: the command buffer outlives the count it was

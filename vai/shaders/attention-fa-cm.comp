@@ -118,6 +118,9 @@ layout(push_constant) uniform PushConstants {
     uint vOffset;  // elements to V's first head in a token row (kvHeadFirst == 0)
 };
 
+// Accumulator zero from a push constant (DhPush = Dh, so always 0.0): AMD's Windows
+// driver (LLPC) drops a constant-zero coopmat accumulator in the dc / kc loops.
+#define ACC_ZERO ((DhPush == 0xFFFFFFFFu) ? 1.0 : 0.0)
 #define CAUSAL_MASK_BINDING 7
 #include "common/causal_mask.h"
 
@@ -381,6 +384,7 @@ void main()
                                                : (b * kvRows * kvStride + kOffset) / 4u + kvh * DH4;
     const uint vBase       = (kvHeadFirst != 0u) ? kBase : (b * kvRows * kvStride + vOffset) / 4u + kvh * DH4;
     const uint rowBase     = sg * ROWS_PER_SG;   // my subgroup's softmax rows (tile-local)
+    const uint keys        = keyCount();   // read before the Q staging: keeps the K/V sweep's bounds uniform
 
     // Copy loops below use the `idx = idx0 + tid` compile-time-trip idiom so
     // [[unroll]] batches the loads (= ggml; measured essential on decode).
@@ -415,12 +419,10 @@ void main()
     coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> oacc[PERSISTENT_O ? OC_PER_SG : 1u];
     if (PERSISTENT_O)
         [[unroll]] for (uint i = 0u; i < OC_PER_SG; ++i)
-            oacc[i] = coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(0.0);
+            oacc[i] = coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
 
     // KV sweep over key positions; position j sits at row rowOf(j).
     {
-        const uint keys = keyCount();
-
         // Split-K: my span of the keys the tile reaches, which the tile's last
         // row bounds (keyEnd rises with the row). The span comes from the live
         // count, not the host: the command buffer outlives the count it was
@@ -501,7 +503,7 @@ void main()
             // the s_s declaration).
             {
                 coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> S =
-                    coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(0.0);
+                    coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
                 [[unroll]] for (uint dc = 0u; dc < DH_CHUNKS; ++dc)
                 {
                     coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> A;
@@ -631,7 +633,7 @@ void main()
                     if (sg < VP_CHUNKS && dc < DH_CHUNKS)
                     {
                         coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> PV =
-                            coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(0.0);
+                            coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
                         [[unroll]] for (uint kc = 0u; kc < KV_CHUNKS; ++kc)
                         {
                             coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> A;
@@ -716,7 +718,7 @@ void main()
                     barrier();
                 }
                 coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> PV =
-                    coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(0.0);
+                    coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
                 [[unroll]] for (uint kc = 0u; kc < KV_CHUNKS; ++kc)
                 {
                     coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> A;
