@@ -1,5 +1,5 @@
-#ifndef EXPERIMENTAL_GR00T17_GROUPS_ACTION_DIT_H
-#define EXPERIMENTAL_GR00T17_GROUPS_ACTION_DIT_H
+#ifndef EXPERIMENTAL_GR00T17_GROUPS_ACTION_H
+#define EXPERIMENTAL_GR00T17_GROUPS_ACTION_H
 
 #include "vai/groups/feed-forward.h"
 #include "vai/groups/multi-head-attention.h"
@@ -20,43 +20,47 @@ namespace model::experimental::gr00t17::group {
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
-// KvProjection - a cross-attention block's keys and values from the context
+// KvProjection - the keys and values of every cross-attention block reading one context
 // Input: in0 [N, contextDim]
-// Output: K, V [numQHeads, N, headDim], the layout Attention reads
+// Output: out0 [2 * blocks * H, N, Dh], head-major: block m's H K heads, then its H V heads
 //
 // The context is the backbone's, the same for every denoise step, so the
-// projections run once per prefill and the steps read their outputs.
+// projection runs once per prefill and the steps read its output. The blocks
+// share the context, so their weights stack into one, [K0 V0 K1 V1 ...], and one
+// Permute lays every head out as Attention reads it. Block m's K and V are then
+// the head ranges from kHead(m) and vHead(m), which a Slice takes without a copy.
 /////////////////////////////////////////////////////////////////////////////////////////
 struct KvProjection : public vai::NodeGroup
 {
-    vai::node::Identity input;
-    vai::node::Linear projK, projV;      // [N, contextDim] -> [N, H * Dh]
-    vai::node::Reshape splitK, splitV;   //                 -> [N, H, Dh]
-    vai::node::Permute perK, perV;       //                 -> [H, N, Dh]
+    vai::node::Linear proj;          // [N, contextDim] -> [N, 2 * blocks * H * Dh]
+    vai::node::Reshape splitHeads;   //                 -> [N, 2 * blocks * H, Dh]
+    vai::node::Permute perKV;        //                 -> [2 * blocks * H, N, Dh]
 
     struct Config
     {
-        vai::TransformerConfig base;
+        vai::TransformerConfig base;   // the DiT's
         uint32_t contextDim;
+        uint32_t blocks;   // cross-attention blocks reading this context
     };
 
+    const uint32_t H;   // heads of one block's K, and of its V
+
     KvProjection(Config config)
-    : projK({ .inDim = config.contextDim, .outDim = config.base.numQHeads * config.base.headDim })
-    , projV({ .inDim = config.contextDim, .outDim = config.base.numQHeads * config.base.headDim })
-    , splitK({ config.base.numQHeads, config.base.headDim }, 1)
-    , splitV({ config.base.numQHeads, config.base.headDim }, 1)
-    , perK({ 1, 0, 2 })
-    , perV({ 1, 0, 2 })
+    : proj({ .inDim = config.contextDim, .outDim = 2 * config.blocks * config.base.numQHeads * config.base.headDim })
+    , splitHeads({ 2 * int64_t(config.blocks) * config.base.numQHeads, config.base.headDim }, 1)
+    , perKV({ 1, 0, 2 })
+    , H(config.base.numQHeads)
     {
         // clang-format off
-        input - projK - splitK - perK;
-        input - projV - splitV - perV;
+        proj - splitHeads - perKV;
         // clang-format on
 
-        defineSlot("in0", input.slot("in0"));
-        defineSlot("K", perK.slot("out0"));
-        defineSlot("V", perV.slot("out0"));
+        defineSlot("in0", proj.slot("in0"));
+        defineSlot("out0", perKV.slot("out0"));
     }
+
+    uint32_t kHead(uint32_t m) const { return 2 * m * H; }
+    uint32_t vHead(uint32_t m) const { return (2 * m + 1) * H; }
 };
 
 
@@ -71,7 +75,6 @@ struct CrossAttention : public vai::NodeGroup
 {
     vai::node::Linear projQ;       // [T, D] -> [T, H * Dh]
     vai::node::Reshape splitQ;     //        -> [T, H, Dh]
-    vai::node::Permute perQ;       //        -> [H, T, Dh]
     vai::node::Attention attn;     //        -> [T, H, Dh]
     vai::node::Reshape mergeOut;   //        -> [T, H * Dh]
     vai::node::Linear projOut;     //        -> [T, D]
@@ -84,17 +87,15 @@ struct CrossAttention : public vai::NodeGroup
     CrossAttention(Config config)
     : projQ({ .inDim = config.base.embedDim, .outDim = config.base.numQHeads * config.base.headDim })
     , splitQ({ config.base.numQHeads, config.base.headDim }, 1)
-    , perQ({ 1, 0, 2 })
     , attn({ .headDim = config.base.headDim, .numQHeads = config.base.numQHeads })
     , mergeOut({ int64_t(config.base.numQHeads) * config.base.headDim }, 2)
     , projOut({
           .inDim = config.base.numQHeads * config.base.headDim,
           .outDim = config.base.embedDim,
-          .acceptResidual = true,
       })
     {
         // clang-format off
-        projQ - splitQ - perQ - "Q"/attn - mergeOut - projOut;
+        projQ - splitQ - "Q"/attn - mergeOut - projOut;
         // clang-format on
 
         defineSlot("in0", projQ.slot("in0"));
@@ -131,7 +132,7 @@ struct ActionDiTBlock : public vai::NodeGroup
     vai::node::Identity cond;
     std::array<vai::node::Slice, 2> condRows;   // [scale], [shift]
     vai::node::LayerNorm norm1;
-    std::optional<vai::group::MultiHeadAttention<>> selfAttn;
+    std::optional<vai::group::MultiHeadAttention<vai::QkvLayout::Fused>> selfAttn;   // to_q, to_k, to_v stacked
     std::optional<CrossAttention> crossAttn;
     vai::node::LayerNorm norm3;
     vai::group::FeedForward ffn;
@@ -139,14 +140,13 @@ struct ActionDiTBlock : public vai::NodeGroup
     ActionDiTBlock(Config config)
     : condRows{ { { { .start = 0 } },
                   { { .start = 1 } } }, }
-    , norm1({ .eps = config.base.normEps, .coeffsAsInputs = true })
+    , norm1({ .eps = config.base.normEps })
     , norm3({ .eps = config.base.normEps })
     , ffn({
           .inDim = config.base.embedDim,
           .hiddenDim = config.base.ffnHiddenDim,
           .outDim = config.base.embedDim,
           .actType = config.base.ffnActType,
-          .acceptResidual = true,
       })
     {
         if (config.crossAttention)
@@ -157,15 +157,14 @@ struct ActionDiTBlock : public vai::NodeGroup
                 .headDim = config.base.headDim,
                 .numQHeads = config.base.numQHeads,
                 .numKVHeads = config.base.numKVHeads,
-                .acceptResidual = true,
             });
 
         // clang-format off
         cond - condRows[0] - "scale"/norm1;
         cond - condRows[1] - "shift"/norm1;
 
-        input - norm1 -               selfAttn -               crossAttn - norm3 -               ffn;
-        input -           "residual"/selfAttn -   "residual"/crossAttn -           "residual"/ffn;
+        input - norm1 -    selfAttn -            crossAttn - norm3 -    ffn;
+        input - "residual"/selfAttn - "residual"/crossAttn - "residual"/ffn;
         // clang-format on
 
         defineSlot("in0", input.slot("in0"));
@@ -183,15 +182,17 @@ struct ActionDiTBlock : public vai::NodeGroup
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // ActionDiT - GR00T's flow-matching DiT: ActionDiTBlock, self- and cross-attention
-// in turn, then a modulated norm and the output projection
-// Input: in0  [T, embedDim]
+// in turn, then a modulated norm
+// Input: in0  [1 + actionChunk, embedDim]   the state token, then the action tokens
 //        cond [2 * nBlocks + 2, embedDim]   each block's scale and shift, then scale
 //             and shift of the final norm
 //        K<j>, V<j> [numQHeads, N, headDim], cross-attention block j's context
-// Output: out0 [T, outDim]
+// Output: out0 [actionChunk, embedDim], the action tokens' rows
 //
 // The even blocks cross-attend, odd ones self-attend. Cross block j (block 2j)
-// reads the text tokens when j is even and the image tokens when j is odd.
+// reads the text tokens when j is even and the image tokens when j is odd. The
+// checkpoint's output projection (proj_out_2) meets no activation before the
+// action decoder's first Linear, so the loader folds it into that one.
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ActionDiT : public vai::NodeGroup
 {
@@ -199,7 +200,7 @@ struct ActionDiT : public vai::NodeGroup
 
     std::vector<Block> blocks;
     vai::node::LayerNorm finalNorm;
-    vai::node::Linear projOut;
+    vai::node::Slice actionRows;   // the state token leads; a view, no copy
 
     vai::node::Identity cond;
     std::vector<vai::node::Slice> condSubTables;   // each block's [2], then the final norm's [scale], [shift]
@@ -207,15 +208,14 @@ struct ActionDiT : public vai::NodeGroup
     struct Config
     {
         vai::TransformerConfig base;
-        uint32_t outDim;
+        uint32_t actionChunk;
     };
 
     static constexpr bool crossAttends(uint32_t block) { return block % 2 == 0; }
-    static constexpr bool readsImages(uint32_t crossBlock) { return crossBlock % 2 == 1; }
 
     ActionDiT(Config config)
-    : finalNorm({ .eps = 1e-6f, .coeffsAsInputs = true })
-    , projOut({ .inDim = config.base.embedDim, .outDim = config.outDim })
+    : finalNorm({ .eps = 1e-6f, .inPlace = true })
+    , actionRows({ .start = 1, .count = config.actionChunk })
     {
         const uint32_t L = config.base.nBlocks;
         VAI_ASSERT(L >= 1);
@@ -227,7 +227,7 @@ struct ActionDiT : public vai::NodeGroup
         // clang-format off
         for (size_t i = 1; i < blocks.size(); ++i)
             blocks[i - 1] - blocks[i];
-        blocks.back() - finalNorm - projOut;
+        blocks.back() - finalNorm - actionRows;
         // clang-format on
 
         condSubTables.reserve(L + 2);
@@ -251,11 +251,11 @@ struct ActionDiT : public vai::NodeGroup
                 defineSlot("K" + std::to_string(i / 2), blocks[i].slot("K"));
                 defineSlot("V" + std::to_string(i / 2), blocks[i].slot("V"));
             }
-        defineSlot("out0", projOut.slot("out0"));
+        defineSlot("out0", actionRows.slot("out0"));
     }
 };
 
 
 }   // namespace model::experimental::gr00t17::group
 
-#endif   // EXPERIMENTAL_GR00T17_GROUPS_ACTION_DIT_H
+#endif   // EXPERIMENTAL_GR00T17_GROUPS_ACTION_H

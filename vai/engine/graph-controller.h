@@ -137,7 +137,7 @@ inline void GraphController::build(const std::vector<Node*>& sortedNodes, const 
             std::vector<uint64_t> anySlot;
             for (auto& [name, slot] : node->slots())
             {
-                if (slot.type() != NodeSlot::input || slot.connections().empty())
+                if (slot.type() != NodeSlot::Input || slot.connections().empty())
                     continue;
 
                 for (const NodeSlot* producer : slot.connections())
@@ -151,7 +151,7 @@ inline void GraphController::build(const std::vector<Node*>& sortedNodes, const 
             std::vector<uint64_t> neededInputs = { 0 };
             for (auto& [name, slot] : node->slots())
             {
-                if (slot.type() != NodeSlot::input || slot.connections().empty())
+                if (slot.type() != NodeSlot::Input || slot.connections().empty())
                     continue;
 
                 std::vector<uint64_t> anyProducer;
@@ -186,7 +186,7 @@ inline void GraphController::build(const std::vector<Node*>& sortedNodes, const 
         // What this node inherited flows on through every branch it feeds.
         for (auto& [name, slot] : node->slots())
         {
-            if (slot.type() != NodeSlot::output)
+            if (slot.type() != NodeSlot::Output)
                 continue;
             for (const NodeSlot* c : slot.connections())
             {
@@ -272,7 +272,7 @@ inline bool GraphController::fanInIsGateMergeOnly() const
 {
     for (const auto& [node, i] : index_)
         for (const auto& [name, slot] : node->slots())
-            if (slot.type() == NodeSlot::input && slot.connections().size() >= 2)
+            if (slot.type() == NodeSlot::Input && slot.connections().size() >= 2)
                 if (!isGateMerge(slot))
                     return false;
     return true;

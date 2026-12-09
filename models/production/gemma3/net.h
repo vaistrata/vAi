@@ -182,7 +182,7 @@ struct Net : public vai::NeuralNet
 
         // clang-format off
         input("inTokenIds") - embedding -   "in0"/imageCopy;
-        input("inImages") - visionEncoder - "in1"/imageCopy;
+        input("inImages") - visionEncoder - "src"/imageCopy;
         imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
 

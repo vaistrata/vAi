@@ -115,12 +115,10 @@ static inline uint16_t bfloatToHalf(uint16_t b)
 // billions of them. Splitting [0, count) across cores pays once a tensor is large
 // enough that starting the threads disappears next to the work they do.
 template <typename Fn>
-static void parallelChunks(size_t count, Fn fn)
+static void parallelChunks(size_t count, Fn fn, size_t minPerThread = size_t(1) << 20)
 {
-    constexpr size_t kMinPerThread = 1u << 20;
-
-    const unsigned cores   = std::thread::hardware_concurrency();
-    const size_t   threads = std::min<size_t>(cores ? cores : 1, count / kMinPerThread);
+    const unsigned cores = std::thread::hardware_concurrency();
+    const size_t threads = std::min<size_t>(cores ? cores : 1, count / minPerThread);
 
     if (threads <= 1)
     {
@@ -150,6 +148,42 @@ static void transformParallel(const Src* src, Dst* dst, size_t count, Fn fn)
     parallelChunks(count, [=](size_t begin, size_t end) {
         std::transform(src + begin, src + end, dst + begin, fn);
     });
+}
+
+
+// 32 x 32 tiles keep both a tile's source rows and its destination rows in cache;
+// the bands of 32 source rows split across cores, about 1M elements a thread or more.
+template <typename T>
+static void transposeTiled(const T* src, T* dst, size_t rows, size_t cols)
+{
+    constexpr size_t kTile = 32;
+    const size_t bands = (rows + kTile - 1) / kTile;
+    const size_t minBands = std::max<size_t>(1, (size_t(1) << 20) / (kTile * std::max<size_t>(cols, 1)));
+
+    auto transposeBands = [=](size_t begin, size_t end) {
+        for (size_t r0 = begin * kTile; r0 < std::min(rows, end * kTile); r0 += kTile)
+        {
+            const size_t r1 = std::min(rows, r0 + kTile);
+            for (size_t c0 = 0; c0 < cols; c0 += kTile)
+            {
+                const size_t c1 = std::min(cols, c0 + kTile);
+                for (size_t r = r0; r < r1; ++r)
+                    for (size_t c = c0; c < c1; ++c)
+                        dst[c * rows + r] = src[r * cols + c];
+            }
+        }
+    };
+    parallelChunks(bands, transposeBands, minBands);
+}
+
+void transpose2d(const void* src, void* dst, size_t rows, size_t cols, size_t elemSize)
+{
+    if (elemSize == 2)
+        transposeTiled(static_cast<const uint16_t*>(src), static_cast<uint16_t*>(dst), rows, cols);
+    else if (elemSize == 4)
+        transposeTiled(static_cast<const uint32_t*>(src), static_cast<uint32_t*>(dst), rows, cols);
+    else
+        VAI_ASSERT(false && "transpose2d: 2- or 4-byte elements only");
 }
 
 
@@ -266,6 +300,11 @@ Tensor::Tensor(const SafetensorRef& ref, Dtype targetDtype)
 // Checkpoint tensors stacked along the leading axis, the inverse of split().
 // Each is read into its own part of one buffer, so the bytes are written once.
 Tensor concat(std::initializer_list<SafetensorRef> refs, Dtype targetDtype)
+{
+    return concat(std::vector<SafetensorRef>(refs), targetDtype);
+}
+
+Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype)
 {
     VAI_ASSERT(refs.size() > 0);
     VAI_ASSERT(targetDtype != Dtype::None);

@@ -9,7 +9,8 @@
      Shares the scalar FA kernel's frame — token-major O [B, Tq, Hq, Dh], one
      sweep over key positions, key-count causality — with the Q·K / P·V inner
      products as 16x16x16 subgroup coopMatMulAdd. Covers prefill and
-     GQA-packed small-batch decode, with split-K.
+     GQA-packed small-batch decode, with split-K. Q / K / V lay out as in the
+     scalar kernel.
 
  Decomposition (fixed: wgRows = 16, wgKv = 64, 4 subgroups). Per tile:
    GEMM1   subgroup sg owns KV columns [sg*16, +16): S^T = K * Q^T (K the A
@@ -72,6 +73,7 @@ layout(constant_id = 3) const uint Dh           = 64;   // head dim
 layout(constant_id = 6) const uint sgSize       = 32;   // device subgroup size (forced on the pipeline)
 layout(constant_id = 7) const uint shmemStaging = 0;    // stage K/V tiles through shared f16 (NVIDIA; = upstream SHMEM_STAGING)
 layout(constant_id = 10) const uint accF16      = 0;    // tile-to-tile O accumulator registers in f16 (= upstream O_TYPE Of[]; the rescale+drain runs f16 too)
+layout(constant_id = 11) const uint kvHeadFirst = 1;   // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys    = 0;   // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint typeI       = 0;   // Q dtype
 layout(constant_id = 14) const uint typeKV      = 0;   // K / V dtype
@@ -82,11 +84,11 @@ layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { vec4 bO_f32[]; };   // attention O [B, Tq, Hq, Dh]
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F16 { f16vec4 bO_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
-layout(set = 0, binding = 1) readonly buffer Q_BUF_F32 { vec4 bQ_f32[]; };   // query Q [B, Hq, Tq, Dh]
+layout(set = 0, binding = 1) readonly buffer Q_BUF_F32 { vec4 bQ_f32[]; };   // query Q [B, Tq, Hq, Dh]
 layout(set = 0, binding = 1) readonly buffer Q_BUF_F16 { f16vec4 bQ_f16[]; };
-layout(set = 0, binding = 2) readonly buffer K_BUF_F32 { vec4 bK_f32[]; };   // key   K [B, Hkv, kvRows, Dh]
+layout(set = 0, binding = 2) readonly buffer K_BUF_F32 { vec4 bK_f32[]; };   // key   K [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 2) readonly buffer K_BUF_F16 { f16vec4 bK_f16[]; };
-layout(set = 0, binding = 3) readonly buffer V_BUF_F32 { vec4 bV_f32[]; };   // value V [B, Hkv, kvRows, Dh]
+layout(set = 0, binding = 3) readonly buffer V_BUF_F32 { vec4 bV_f32[]; };   // value V [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 3) readonly buffer V_BUF_F16 { f16vec4 bV_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 4) uniform UB { uint keyCountValue; };   // hasKeyCount only
@@ -104,6 +106,10 @@ layout(push_constant) uniform PushConstants {
     uint kCount;   // KV splits (1 = no split; > 1 = two-pass with the reduce kernel)
     float scale;
     uint gridW;    // Q's RoPE, Grid2D: tokens per grid row
+    uint qStride;  // elements from one Q token row to the next
+    uint kvStride; // elements from one K / V token row to the next (kvHeadFirst == 0)
+    uint kOffset;  // elements to K's first head in a token row (kvHeadFirst == 0)
+    uint vOffset;  // elements to V's first head in a token row (kvHeadFirst == 0)
 };
 
 #define CAUSAL_MASK_BINDING 7
@@ -177,24 +183,25 @@ shared f16vec4 s_p[wgKv * P_STRIDE];        // P^T = exp(S - m) exchange
 shared f16vec4 s_pv[wgRows * PV_STRIDE];    // P.V exchange (f16, = upstream O_TYPEV4 pvsh)
 
 // Direct global coopMatLoad for unstaged full f16 tiles; f32-source tiles
-// stage instead (an f32 A/B coopmat is a shape no device reports).
-coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> loadKDirect(uint off)
+// stage instead (an f32 A/B coopmat is a shape no device reports). kvStep (here and
+// below): vec4s from one key row to the next.
+coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> loadKDirect(uint off, uint kvStep)
 {
     coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> A;
-    coopMatLoad(A, bK_f16, off, DH4, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(A, bK_f16, off, kvStep, gl_CooperativeMatrixLayoutRowMajor);
     return A;
 }
 
-coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseB> loadVDirect(uint off)
+coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseB> loadVDirect(uint off, uint kvStep)
 {
     coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseB> B;
-    coopMatLoad(B, bV_f16, off, DH4, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(B, bV_f16, off, kvStep, gl_CooperativeMatrixLayoutRowMajor);
     return B;
 }
 
 // Tail-tile staging for the small buffer (SMALL_KV only): one 16-wide
 // head-dim chunk of K for the whole tile, zero past the keys.
-void stageKChunkSmall(uint jBase, uint dc, uint keys, uint tileBase, uint tid)
+void stageKChunkSmall(uint jBase, uint dc, uint keys, uint tileBase, uint kvStep, uint tid)
 {
     [[unroll]] for (uint idx0 = 0u; idx0 < wgKv * (MAT / 4u); idx0 += wgSize)
     {
@@ -206,14 +213,14 @@ void stageKChunkSmall(uint jBase, uint dc, uint keys, uint tileBase, uint tid)
             uint d = dc * (MAT / 4u) + dv;   // < DH4 under SMALL_KV (DH4_PAD == DH4)
             f16vec4 v = f16vec4(0.0);
             if ((DH4_PAD == DH4 || d < DH4) && j < keys)
-                v = readK4h(tileBase + j * DH4 + d);
+                v = readK4h(tileBase + j * kvStep + d);
             s_kv[c * KB_STRIDE + dv] = v;
         }
     }
 }
 
 // Same for V: all NUM_SG head-dim chunks of one GEMM2 pass.
-void stageVPassSmall(uint jBase, uint pass, uint keys, uint tileBase, uint tid)
+void stageVPassSmall(uint jBase, uint pass, uint keys, uint tileBase, uint kvStep, uint tid)
 {
     [[unroll]] for (uint idx0 = 0u; idx0 < wgKv * VS_STRIDE; idx0 += wgSize)
     {
@@ -225,7 +232,7 @@ void stageVPassSmall(uint jBase, uint pass, uint keys, uint tileBase, uint tid)
             uint d = pass * VS_STRIDE + dv;
             f16vec4 v = f16vec4(0.0);
             if (d < DH4 && j < keys)   // pass tail past Dh stays zero (DH_CHUNKS % NUM_SG != 0 shapes)
-                v = readV4h(tileBase + j * DH4 + d);
+                v = readV4h(tileBase + j * kvStep + d);
             s_kv[c * VS_STRIDE + dv] = v;
         }
     }
@@ -241,7 +248,7 @@ void stageVPassSmall(uint jBase, uint pass, uint keys, uint tileBase, uint tid)
 
 // K tile, head-dim part p -> s_kv: a full tile copies straight, the tail tile
 // zero-fills past the keys.
-void stageKPart(uint jBase, uint p, bool fullTile, uint keys, uint tileBase, uint tid)
+void stageKPart(uint jBase, uint p, bool fullTile, uint keys, uint tileBase, uint kvStep, uint tid)
 {
     [[unroll]] for (uint idx0 = 0u; idx0 < wgKv * DH4_PART; idx0 += wgSize)
     {
@@ -250,13 +257,13 @@ void stageKPart(uint jBase, uint p, bool fullTile, uint keys, uint tileBase, uin
         {
             uint c = idx / DH4_PART, dp = idx % DH4_PART, d = p * DH4_PART + dp;
             s_kv[c * KV_STRIDE + dp] = ((DH4_PAD == DH4 || d < DH4) && (fullTile || jBase + c < keys))
-                ? readK4h(tileBase + (jBase + c) * DH4 + d) : f16vec4(0.0);
+                ? readK4h(tileBase + (jBase + c) * kvStep + d) : f16vec4(0.0);
         }
     }
 }
 
 // Same for V.
-void stageVPart(uint jBase, uint p, bool fullTile, uint keys, uint tileBase, uint tid)
+void stageVPart(uint jBase, uint p, bool fullTile, uint keys, uint tileBase, uint kvStep, uint tid)
 {
     [[unroll]] for (uint idx0 = 0u; idx0 < wgKv * DH4_PART; idx0 += wgSize)
     {
@@ -265,7 +272,7 @@ void stageVPart(uint jBase, uint p, bool fullTile, uint keys, uint tileBase, uin
         {
             uint c = idx / DH4_PART, dp = idx % DH4_PART, d = p * DH4_PART + dp;
             s_kv[c * KV_STRIDE + dp] = ((DH4_PAD == DH4 || d < DH4) && (fullTile || jBase + c < keys))
-                ? readV4h(tileBase + (jBase + c) * DH4 + d) : f16vec4(0.0);
+                ? readV4h(tileBase + (jBase + c) * kvStep + d) : f16vec4(0.0);
         }
     }
 }
@@ -283,10 +290,13 @@ void main()
     // The sequence rode in on the grid's z, which this kernel never used, so
     // the head index stays the model's and nothing has to be divided apart.
     const uint b           = gl_WorkGroupID.z;
-    const uint qHeadBase   = b * Hq;
     const uint Hkv         = Hq / groupSize;   // KV heads one sequence's block holds
-    const uint kvHead      = b * Hkv + (packed ? wgY : wgY / groupSize);
-    const uint kvBase      = kvHead * kvRows * DH4;   // vec4 units
+    const uint kvh         = packed ? wgY : wgY / groupSize;
+    // K / V in vec4 units: one key row to the next, and this KV head's row 0 of each.
+    const uint kvStep      = (kvHeadFirst != 0u) ? DH4 : kvStride / 4u;
+    const uint kBase       = (kvHeadFirst != 0u) ? (b * Hkv + kvh) * kvRows * DH4
+                                               : (b * kvRows * kvStride + kOffset) / 4u + kvh * DH4;
+    const uint vBase       = (kvHeadFirst != 0u) ? kBase : (b * kvRows * kvStride + vOffset) / 4u + kvh * DH4;
     const uint rowBase     = sg * ROWS_PER_SG;   // my subgroup's softmax rows (tile-local)
     const uint keys        = keyCount();   // read before the Q staging: keeps the K/V sweep's bounds uniform
 
@@ -301,7 +311,7 @@ void main()
         if (idx0 + wgSize <= wgRows * DH4_PAD || idx < wgRows * DH4_PAD)
         {
             uint row = idx / DH4_PAD, d = idx % DH4_PAD;
-            uint qRow = (qHeadBase + ROW_HEAD(row)) * Tq * DH4 + ROW_TOK(row) * DH4;
+            uint qRow = (b * Tq + ROW_TOK(row)) * (qStride / 4u) + ROW_HEAD(row) * DH4;
             vec4 q = vec4(0.0);
             if (ROW_VALID(row) && d < DH4)
                 q = (ropePosType != ROPE_NONE)
@@ -364,7 +374,8 @@ void main()
         for (uint jBase = jStart; jBase < sweepEnd; jBase += wgKv)
         {
             // This tile's rows: one shift from its positions (ring), or none.
-            const uint tileBase = kvBase - ((ringKeys != 0u) ? jBase - jBase % kvRows : 0u) * DH4;
+            const uint shift = (ringKeys != 0u) ? jBase - jBase % kvRows : 0u;
+            const uint kTile = kBase - shift * kvStep, vTile = vBase - shift * kvStep;
             // Tile classes (workgroup-uniform): staged = vendor policy, any
             // padded-Dh shape, an f32 source, or the tail tile; unstaged full
             // tiles skip s_kv entirely.
@@ -376,7 +387,7 @@ void main()
             if (stagedTile && !SMALL_KV)
             {
                 barrier();   // previous tile's V reads done with s_kv
-                stageKPart(jBase, 0u, fullTile, keys, tileBase, tid);
+                stageKPart(jBase, 0u, fullTile, keys, kTile, kvStep, tid);
                 barrier();
             }
 
@@ -398,7 +409,7 @@ void main()
                             // buffer (prior s_kv readers are past the last
                             // workgroup barrier).
                             barrier();
-                            stageKChunkSmall(jBase, dc, keys, tileBase, tid);
+                            stageKChunkSmall(jBase, dc, keys, kTile, kvStep, tid);
                             barrier();
                             coopMatLoad(A, s_kv, (sg * MAT) * KB_STRIDE, KB_STRIDE,
                                         gl_CooperativeMatrixLayoutRowMajor);
@@ -408,7 +419,7 @@ void main()
                             if (dc > 0u && dc % CHUNKS_PART == 0u)   // next head-dim part
                             {
                                 barrier();   // this part's reads done
-                                stageKPart(jBase, dc / CHUNKS_PART, fullTile, keys, tileBase, tid);
+                                stageKPart(jBase, dc / CHUNKS_PART, fullTile, keys, kTile, kvStep, tid);
                                 barrier();
                             }
                             coopMatLoad(A, s_kv, (sg * MAT) * KV_STRIDE + dc * (MAT / 4u) - (dc / CHUNKS_PART) * DH4_PART,
@@ -416,7 +427,7 @@ void main()
                         }
                     }
                     else
-                        A = loadKDirect(tileBase + (jBase + sg * MAT) * DH4 + dc * (MAT / 4u));
+                        A = loadKDirect(kTile + (jBase + sg * MAT) * kvStep + dc * (MAT / 4u), kvStep);
                     coopMatLoad(B, s_q, dc * (MAT / 4u), Q_STRIDE,
                                 gl_CooperativeMatrixLayoutColumnMajor);
                     S = coopMatMulAdd(A, B, S);
@@ -488,7 +499,7 @@ void main()
             // V tile, part 0: as (a); unstaged full tiles skip it, SMALL_KV
             // tail tiles stage per GEMM2 pass inside (d).
             if (stagedTile && !SMALL_KV)
-                stageVPart(jBase, 0u, fullTile, keys, tileBase, tid);
+                stageVPart(jBase, 0u, fullTile, keys, vTile, kvStep, tid);
             barrier();   // s_p and V staging ready
 
             // (d) GEMM2: my subgroup's head-dim chunks of PV = P * V; unstaged
@@ -502,7 +513,7 @@ void main()
                 for (uint pass = 0u; pass < VP; ++pass)
                 {
                     barrier();   // prior pass's V reads (pass 0: GEMM1's K chunk reads) done
-                    stageVPassSmall(jBase, pass, keys, tileBase, tid);
+                    stageVPassSmall(jBase, pass, keys, vTile, kvStep, tid);
                     barrier();
                     uint dc = pass * NUM_SG + sg;
                     if (dc < DH_CHUNKS)
@@ -530,7 +541,7 @@ void main()
                 if (!SMALL_KV && stagedTile && dc >= CHUNKS_PART && (dc - sg) % CHUNKS_PART == 0u)
                 {
                     barrier();   // this part's reads done
-                    stageVPart(jBase, dc / CHUNKS_PART, fullTile, keys, tileBase, tid);
+                    stageVPart(jBase, dc / CHUNKS_PART, fullTile, keys, vTile, kvStep, tid);
                     barrier();
                 }
                 coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> PV =
@@ -545,7 +556,7 @@ void main()
                         coopMatLoad(B, s_kv, (kc * MAT) * KV_STRIDE + dc * (MAT / 4u) - (dc / CHUNKS_PART) * DH4_PART,
                                     KV_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
                     else
-                        B = loadVDirect(tileBase + (jBase + kc * MAT) * DH4 + dc * (MAT / 4u));
+                        B = loadVDirect(vTile + (jBase + kc * MAT) * kvStep + dc * (MAT / 4u), kvStep);
                     PV = coopMatMulAdd(A, B, PV);
                 }
                 coopMatStore(PV, s_pv, dc * (MAT / 4u), PV_STRIDE, gl_CooperativeMatrixLayoutRowMajor);

@@ -112,9 +112,9 @@ private:
 inline Rope::Rope(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("freqs", NodeSlot::persistent);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("freqs", NodeSlot::Persistent);
 
     (*this)["freqs"] =
         Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(config_.cfg, config_.headDim));
@@ -193,7 +193,8 @@ inline void Rope::run(eva::CommandBuffer cmdBuff)
     struct {
         uint32_t H, Tq, Dh, gridW;
         int32_t posOffset;
-    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth_, 0 };
+        uint32_t seqHeads, iStride;   // token-major only
+    } constants = { H, shape[shape.size() - 2], shape.back(), gridWidth_, 0, H, 0 };
 
     cmdBuff
         .bindPipeline(pipe)

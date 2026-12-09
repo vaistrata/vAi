@@ -75,22 +75,24 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `acceptResidual`로 받아 커널 안에서 더합니다.
+별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `residual` 슬롯으로 받아 커널 안에서 더합니다.
 `lastRow`와 `gate`는 설정에 따라 생기는 `optional` 멤버이고, 없으면 연결에서 빠집니다. GPT-2는 마지막 블록에만 `lastRow`를 두어, 다음 토큰을 정하는 마지막 행만 FFN으로 보냅니다.
 
 #### MultiHeadAttention
 
-Q, K, V를 `{D, 3D}` 투영 하나로 계산한 뒤 헤드 축에서 세 조각으로 잘라냅니다.
+Q, K, V를 `{D, 3D}` 투영 하나로 계산합니다. `attn`은 Q를, `cacheMgr`는 K와 V를 투영 결과의 토큰 행에서 각자 놓인 자리 그대로 읽습니다.
 
 ```cpp
-projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/attn;
-                       perQKV - sliceK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-                       perQKV - sliceV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-`normQ`, `normK`도 `optional` 멤버입니다. GPT-2는 QK 정규화를 쓰지 않으므로 둘 다 생기지 않습니다.
+`normQK`는 Q와 K의 헤드를 제자리에서 RMS 정규화하는 `optional` 멤버입니다. GPT-2는 QK 정규화를 쓰지 않으므로 생기지 않고, `qkv`는 `splitHeads`입니다.
 
-`projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
+`projOut`이 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
 
 #### FeedForward
 
@@ -100,7 +102,7 @@ projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/att
 fc1 - fc2;   // 768 -> 3072 -> 768
 ```
 
-`fc2`도 `acceptResidual = true`로, 블록의 잔차를 `residual`로 받습니다.
+`fc2`도 블록의 잔차를 `residual`로 받습니다.
 
 ### 사용 노드
 
@@ -108,7 +110,6 @@ fc1 - fc2;   // 768 -> 3072 -> 768
 [`LayerNorm`](../06-nodes.md#layernorm) ·
 [`Linear`](../06-nodes.md#linear) ·
 [`Reshape`](../06-nodes.md#reshape) ·
-[`Permute`](../06-nodes.md#permute) ·
 [`Attention`](../06-nodes.md#attention) ·
 [`Identity`](../06-nodes.md#identity) ·
 [`Slice`](../06-nodes.md#slice) ·

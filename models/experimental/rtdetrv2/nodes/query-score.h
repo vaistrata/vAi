@@ -26,8 +26,8 @@ public:
 /////////////////////////////////////////////////////////////////////////////////////////
 inline QueryScore::QueryScore()
 {
-    addSlot("in0", vai::NodeSlot::input);
-    addSlot("out0", vai::NodeSlot::output);
+    addSlot("in0", vai::NodeSlot::Input);
+    addSlot("out0", vai::NodeSlot::Output);
     pipe_ = pipelinePool().request(EXPERIMENTAL_RTDETRV2_SHADER_OUTPUT_DIR, "query-score", {}, {});
     descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));
 }

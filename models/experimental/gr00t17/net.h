@@ -8,16 +8,16 @@
 #define EXPERIMENTAL_GR00T17_NET_H
 
 #include "config.h"
-#include "groups/action-dit.h"
-#include "groups/action-encoder.h"
-#include "groups/transformer.h"
-#include "groups/vision-encoder.h"
-#include "groups/vl-self-attention.h"
-#include "nodes/index-select.h"
+#include "groups/action.h"
+#include "groups/language.h"
+#include "groups/vision.h"
 #include "vai/groups/feed-forward.h"
+#include "vai/groups/transformer.h"
 #include "vai/nodes/concat.h"
 #include "vai/nodes/cyclic-table-reader.h"
 #include "vai/nodes/index-copy.h"
+#include "vai/nodes/index-select.h"
+#include "vai/nodes/layer-norm.h"
 #include "vai/nodes/linear.h"
 #include "vai/nodes/slice.h"
 #include "vai/nodes/token-embedding.h"
@@ -30,6 +30,10 @@
 
 
 namespace model::experimental::gr00t17 {
+
+
+// The loader stacks to_q, to_k and to_v into one weight, hence the Fused layout.
+using VlSelfAttention = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -49,16 +53,16 @@ struct ModelConfig
     uint32_t actionChunk = 40;                           // actions one chunk carries
     uint32_t hiddenDim = 1024;                           // the DiT's output, the state encoder's and decoder's hidden
 
-    vai::TransformerConfig vision = vm(24, 1024, 4096);         // the vision tower
-    vai::TransformerConfig language = lm(16, 2048, 16, 6144);   // the language decoder, 16 blocks of Cosmos-Reason2-2B
-    vai::TransformerConfig context = head(4, 2048, 8192);       // the VL self-attention over the backbone's tokens
-    vai::TransformerConfig action = head(32, 1536, 6144);       // the action DiT
+    vai::TransformerConfig vision = vm(24, 1024, 4096);     // the vision tower
+    vai::TransformerConfig language = lm(16, 2048, 6144);   // the language decoder, 16 blocks of Cosmos-Reason2-2B
+    vai::TransformerConfig context = head(4, 2048, 8192);   // the VL self-attention over the backbone's tokens
+    vai::TransformerConfig action = head(32, 1536, 6144);   // the action DiT
 
     // Rows of the DiT's condition: scale and shift of every block's first norm, then
     // scale and shift of its final norm.
     constexpr uint32_t condRows() const { return 2 * action.nBlocks + 2; }
 
-    constexpr uint32_t crossBlocks() const { return (action.nBlocks + 1) / 2; }
+    constexpr uint32_t crossBlocks() const { return action.nBlocks / 2; }
 
     static constexpr ModelConfig get(std::string_view embodiment)
     {
@@ -89,16 +93,14 @@ private:
         };
     }
 
-    // Qwen3's decoder: 128-wide heads over 8 KV heads, QK-normed, SwiGLU, and the
-    // interleaved MRoPE.
-    static constexpr vai::TransformerConfig lm(
-        uint32_t nBlocks, uint32_t embedDim, uint32_t numQHeads, uint32_t ffnHiddenDim)
+    // Qwen3's decoder at the 2B width: 16 heads over 8 KV heads, QK-normed, SwiGLU,
+    // and the interleaved MRoPE.
+    static constexpr vai::TransformerConfig lm(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim)
     {
         return {
             .nBlocks = nBlocks,
             .embedDim = embedDim,
-            .headDim = 128,
-            .numQHeads = numQHeads,
+            .headDim = embedDim / 16,
             .numKVHeads = 8,
             .ffnHiddenDim = ffnHiddenDim,
             .ffnActType = vai::ActType::Silu,
@@ -114,6 +116,8 @@ private:
     }
 
     // The action head's stacks, the VL self-attention and the DiT: 32 heads, gelu(tanh) MLP.
+    // Neither closes with a plain norm: the VL self-attention ends on its last block, and
+    // the DiT's closing norm is its own, set by the timestep.
     static constexpr vai::TransformerConfig head(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim)
     {
         return {
@@ -122,6 +126,7 @@ private:
             .headDim = embedDim / 32,
             .ffnHiddenDim = ffnHiddenDim,
             .ffnActType = vai::ActType::GeluTanh,
+            .finalNorm = false,
         };
     }
 };
@@ -129,6 +134,9 @@ private:
 
 struct RuntimeConfig
 {
+    std::vector<uint32_t> promptTokenIds;   // the prompt, its image placeholders expanded
+    uint32_t imageWidth = 0;                // every camera frame's, a multiple of 32
+    uint32_t imageHeight = 0;               // ... and its height
     uint32_t maxTokens = 1024;   // backbone tokens, images and text, the prompt buffers hold
     uint32_t actionChunk = 0;    // 0: the model's (trained) chunk, which is advised; > 0: override
     uint32_t denoiseSteps = 4;
@@ -144,33 +152,38 @@ struct Net : public vai::NeuralNet
     group::VisionEncoder visionEncoder;
     vai::node::TokenEmbedding embedding;
     vai::node::IndexCopy imageCopy;
-    group::Transformer languageEncoder;
-    group::VlSelfAttention vlSelfAttention;
-    node::IndexSelect imageTokens;
-    node::IndexSelect textTokens;
-    std::vector<group::KvProjection> crossKv;   // one per cross-attention block of the DiT
+    group::LanguageEncoder languageEncoder;
+
+    vai::node::LayerNorm vlln;         // the action head's norm on the backbone's tokens
+    VlSelfAttention vlSelfAttention;   // no position encoding, no mask: a set of tokens
+    vai::node::IndexSelect textTokens;
+    vai::node::IndexSelect imageTokens;
+    group::KvProjection textKv;                     // K / V of the cross-attention blocks reading the text
+    group::KvProjection imageKv;                    // ... and of those reading the images
+    std::vector<vai::node::Slice> sliceK, sliceV;   // cross block j's K / V heads of its context's projection
+
     vai::group::FeedForward stateEncoder;
 
     vai::node::CyclicTableReader stepTable;
     vai::node::Slice ditCond;
     vai::node::Slice timeBias;
-    vai::node::Slice positions;
-    group::ActionEncoder actionEncoder;
+    vai::group::FeedForward actionEncoder;   // fc1 W1 and W2's action half folded, timeBias its bias; fc2 W3
     vai::node::Concat catStateActions;
     group::ActionDiT actionDiT;
-    vai::node::Slice actionRows;
-    vai::node::Linear actionDecoder;
-    vai::node::Linear velocityHead;
+    vai::group::FeedForward actionDecoder;   // fc1 proj_out_2 folded in; the velocity v, then x + v / denoiseSteps
 
     eva::Buffer causalMask;
     eva::Buffer imageIndex;       // the image tokens' rows
+    eva::Buffer textIndex;        // the text tokens' rows
     eva::Buffer tokenPositions;   // [T, 3], each token's MRoPE (t, h, w)
 
-    // What the prefill leaves for the denoise steps.
-    vai::Tensor stateFeatures;   // [1, action.embedDim]
-    std::vector<vai::Tensor> crossK, crossV;
+    vai::Tensor promptTokens;   // [T] runtimeCfg's prompt, which every prefill reads
 
-    Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
+    // What the prefill leaves for the denoise steps.
+    vai::Tensor stateFeatures;           // [1, action.embedDim]
+    vai::Tensor textKvOut, imageKvOut;   // textKv's and imageKv's outputs
+
+    Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg)
     : NeuralNet(netCfg)
     , modelCfg(modelCfg)
     , runtimeCfg(runtimeCfg)
@@ -190,9 +203,18 @@ struct Net : public vai::NeuralNet
           .base = modelCfg.language,
           .deepstackCount = uint32_t(modelCfg.deepstack.size()),
       })
+    , vlln({ .eps = modelCfg.context.normEps, .inPlace = true })
     , vlSelfAttention({ .base = modelCfg.context })
-    , imageTokens({})
-    , textTokens({})
+    , textKv({
+          .base = modelCfg.action,
+          .contextDim = modelCfg.context.embedDim,
+          .blocks = modelCfg.crossBlocks() / 2,
+      })
+    , imageKv({
+          .base = modelCfg.action,
+          .contextDim = modelCfg.context.embedDim,
+          .blocks = modelCfg.crossBlocks() / 2,
+      })
     , stateEncoder({
           .inDim = modelCfg.stateDim,
           .hiddenDim = modelCfg.hiddenDim,
@@ -202,19 +224,21 @@ struct Net : public vai::NeuralNet
     , stepTable({ .numRows = runtimeCfg.denoiseSteps })
     , ditCond({ .start = 0, .count = modelCfg.condRows() })
     , timeBias({ .start = modelCfg.condRows() })
-    , positions({ .start = modelCfg.condRows() + 1, .count = actionChunk })
-    , actionEncoder({ .actionDim = modelCfg.actionDim, .embedDim = modelCfg.action.embedDim })
-    , actionDiT({ .base = modelCfg.action, .outDim = modelCfg.hiddenDim })
-    , actionRows({ .start = 1, .count = actionChunk })   // the state token leads
-    , actionDecoder({
-          .inDim = modelCfg.hiddenDim,
-          .outDim = modelCfg.hiddenDim,
-          .actType = vai::ActType::Relu,
+    , actionEncoder({
+          .inDim = modelCfg.actionDim,
+          .hiddenDim = modelCfg.action.embedDim,
+          .outDim = modelCfg.action.embedDim,
+          .actType = vai::ActType::Silu,
       })
-    , velocityHead({
-          .inDim = modelCfg.hiddenDim,
+    , actionDiT({
+          .base = modelCfg.action,
+          .actionChunk = actionChunk,
+      })
+    , actionDecoder({
+          .inDim = modelCfg.action.embedDim,
+          .hiddenDim = modelCfg.hiddenDim,
           .outDim = modelCfg.actionDim,
-          .acceptResidual = true,
+          .actType = vai::ActType::Relu,
           .scalarScale = 1.0f / runtimeCfg.denoiseSteps,
       })
     {
@@ -222,51 +246,50 @@ struct Net : public vai::NeuralNet
         VAI_ASSERT(emb.stateWidth() <= modelCfg.stateDim);
         VAI_ASSERT(emb.actionWidth() <= modelCfg.actionDim);
 
+        // Cross block j reads the text when j is even and the images when odd, as the
+        // (j / 2)-th block of that context's projection.
         const uint32_t crossBlocks = modelCfg.crossBlocks();
-        crossKv.reserve(crossBlocks);
+        sliceK.reserve(crossBlocks);
+        sliceV.reserve(crossBlocks);
         for (uint32_t j = 0; j < crossBlocks; ++j)
-            crossKv.emplace_back(group::KvProjection::Config{
-                .base = modelCfg.action,
-                .contextDim = modelCfg.context.embedDim,
-            });
-        crossK.resize(crossBlocks);
-        crossV.resize(crossBlocks);
+        {
+            const group::KvProjection& kv = j % 2 ? imageKv : textKv;
+            sliceK.emplace_back(vai::node::Slice::Config{ .start = kv.kHead(j / 2), .count = kv.H });
+            sliceV.emplace_back(vai::node::Slice::Config{ .start = kv.vHead(j / 2), .count = kv.H });
+        }
 
         // clang-format off
-        input("inTokenIds") - embedding -   "in0"/imageCopy;
-        input("inImages") - visionEncoder - "in1"/imageCopy;
-        imageCopy - languageEncoder - vlSelfAttention;
-
+        input("inImages") -       visionEncoder - "src"/imageCopy;
+        input("inPromptTokenIds") - embedding - "in0"/imageCopy - languageEncoder;
         for (size_t j = 0; j < modelCfg.deepstack.size(); ++j)
         {
             const std::string tap = "deep" + std::to_string(j);
             visionEncoder/tap - tap/languageEncoder;
         }
 
-        vlSelfAttention - imageTokens;   input("inImageRows") - "indices"/imageTokens;
-        vlSelfAttention - textTokens;    input("inTextRows")  - "indices"/textTokens;
-
-        for (uint32_t j = 0; j < crossBlocks; ++j)
-        {
-            const std::string n = std::to_string(j);
-            (group::ActionDiT::readsImages(j) ? imageTokens : textTokens) - crossKv[j];
-            crossKv[j]/"K" - output("outCrossK" + n);
-            crossKv[j]/"V" - output("outCrossV" + n);
-            input("inCrossK" + n) - ("K" + n)/actionDiT;
-            input("inCrossV" + n) - ("V" + n)/actionDiT;
-        }
+        languageEncoder - vlln - vlSelfAttention;
+        vlSelfAttention - textTokens  - textKv  - output("outTextKv");
+        vlSelfAttention - imageTokens - imageKv - output("outImageKv");
 
         input("inState") - stateEncoder - output("outStateFeatures");
 
-        input("inStateFeatures") -           "in0"/catStateActions;
-        input("inActions") - actionEncoder - "in1"/catStateActions;
-        input("inActions") -                            "residual"/velocityHead;
-        catStateActions - actionDiT - actionRows - actionDecoder - velocityHead - output("outActions");
+        // The action decode, i.e. the denoise steps, starts here.
+        for (uint32_t j = 0; j < crossBlocks; ++j)
+        {
+            const std::string n = std::to_string(j);
+            const char* kv = j % 2 ? "inImageKv" : "inTextKv";
+            input(kv) - sliceK[j] - ("K" + n)/actionDiT;
+            input(kv) - sliceV[j] - ("V" + n)/actionDiT;
+        }
 
         input("inActions") - stepTable;
-        stepTable - ditCond -   "cond"/actionDiT;
-        stepTable - timeBias -   "timeBias"/actionEncoder;
-        stepTable - positions - "positions"/actionEncoder;
+        stepTable - timeBias - "bias"/actionEncoder.fc1;
+        stepTable - ditCond - "cond"/actionDiT;
+
+        input("inStateFeatures") -                      "in0"/catStateActions;
+        input("inActions") -            actionEncoder - "in1"/catStateActions;
+        catStateActions - actionDiT -   actionDecoder - output("outActions");
+        input("inActions") - "residual"/actionDecoder;
         // clang-format on
 
         causalMask = vai::createCausalMask(device(), 1);
@@ -275,44 +298,43 @@ struct Net : public vai::NeuralNet
         imageIndex = hostBuffer(runtimeCfg.maxTokens);
         imageCopy.setIndex(imageIndex);
         languageEncoder.setImageIndex(imageIndex);
+        textIndex = hostBuffer(runtimeCfg.maxTokens);
 
         tokenPositions = hostBuffer(runtimeCfg.maxTokens * 3);
         languageEncoder.setPositions(tokenPositions);
 
-        velocityHead.setODtype(vai::Dtype::Fp32, dtypeKey());
+        actionDecoder.fc2.setODtype(vai::Dtype::Fp32, dtypeKey());
+
+        init();
     }
 
-    // Input: images [B, C, H, W], every camera frame of the observation, H and W
-    //        multiples of 32. promptTokenIds [T], on the host. state [1, stateDim],
-    //        normalized and padded.
-    // Images must match placeholder blocks in prompt order.
-    void prefill(const vai::Tensor& images, const vai::Tensor& promptTokenIds, const vai::Tensor& state)
+    // Lays out what runtimeCfg's prompt and image size fix, for every prefill to read:
+    // each token's MRoPE position, the image and text tokens' rows, and the ViT's grid
+    // width. The constructor calls it; call it again after changing either.
+    void init()
     {
-        VAI_ASSERT(promptTokenIds.hasHostData());
+        const std::vector<uint32_t>& promptIds = runtimeCfg.promptTokenIds;
+        const uint32_t total = uint32_t(promptIds.size());
+        VAI_ASSERT(total > 0 && total <= runtimeCfg.maxTokens);
 
-        const auto& shape = images.shape();
         const uint32_t pixelsPerToken = modelCfg.patchSize * modelCfg.mergeSize;
-        VAI_ASSERT(shape.size() == 4 && shape[0] == modelCfg.embodiment.frameCount());
-        VAI_ASSERT(shape[1] == 3);
-        VAI_ASSERT(shape[2] % pixelsPerToken == 0 && shape[3] % pixelsPerToken == 0);
+        VAI_ASSERT(runtimeCfg.imageWidth % pixelsPerToken == 0 && runtimeCfg.imageHeight % pixelsPerToken == 0);
 
-        const uint32_t total = promptTokenIds.shape()[0];
-        VAI_ASSERT(total <= runtimeCfg.maxTokens);
-
-        sync();   // The GPU may still be reading the positions and imageIndex.
+        sync();   // The GPU may still be reading the positions and the indexes.
 
         // A text token takes the next position on all three axes. An image's tokens
         // share t, spread over h and w by their row and column of its th x tw token
         // grid, and move the text after them on by the longer side.
-        const uint32_t* ids = static_cast<const uint32_t*>(promptTokenIds.hostData());
+        const uint32_t* ids = promptIds.data();
         uint32_t* pos = (uint32_t*)tokenPositions.map();
-        uint32_t* index = (uint32_t*)imageIndex.map();
-        const uint32_t imageCount = shape[0];
-        const uint32_t th = shape[2] / pixelsPerToken;
-        const uint32_t tw = shape[3] / pixelsPerToken;
+        uint32_t* imageRows = (uint32_t*)imageIndex.map();
+        uint32_t* textRows = (uint32_t*)textIndex.map();
+        const uint32_t imageCount = modelCfg.embodiment.frameCount();
+        const uint32_t th = runtimeCfg.imageHeight / pixelsPerToken;
+        const uint32_t tw = runtimeCfg.imageWidth / pixelsPerToken;
         const uint32_t tokensPerImage = th * tw;
 
-        std::vector<uint32_t> imageRows, textRows;
+        uint32_t textCount = 0;
         uint32_t p = 0;
         uint32_t image = 0;
         for (uint32_t n = 0; n < total;)
@@ -321,7 +343,7 @@ struct Net : public vai::NeuralNet
             {
                 uint32_t* at = pos + 3 * size_t(n);
                 at[0] = at[1] = at[2] = p++;
-                textRows.push_back(n);
+                textRows[textCount++] = n;
                 ++n;
                 continue;
             }
@@ -339,8 +361,7 @@ struct Net : public vai::NeuralNet
                     at[0] = p;
                     at[1] = p + r;
                     at[2] = p + c;
-                    *index++ = k;
-                    imageRows.push_back(k);
+                    *imageRows++ = k;
                 }
 
             p += std::max(th, tw);
@@ -348,32 +369,40 @@ struct Net : public vai::NeuralNet
             ++image;
         }
 
-        if (image != imageCount || textRows.empty())
+        if (image != imageCount || textCount == 0)
             throw std::runtime_error("GR00T N1.7 image placeholders do not match the image batch");
 
         visionEncoder.setGridWidth(tw * modelCfg.mergeSize);
+        textTokens.setIndex(textIndex, textCount);
+        imageTokens.setIndex(imageIndex, imageCount * tokensPerImage);
 
-        vai::TensorRefDict outputs = { { "outStateFeatures", &stateFeatures } };
-        for (size_t j = 0; j < crossK.size(); ++j)
-        {
-            outputs.emplace("outCrossK" + std::to_string(j), &crossK[j]);
-            outputs.emplace("outCrossV" + std::to_string(j), &crossV[j]);
-        }
+        promptTokens = vai::Tensor({ total }).setData(ids);
+    }
+
+    // Input: images [B, C, H, W], every camera frame of the observation, H and W
+    //        runtimeCfg's. state [1, stateDim], normalized and padded.
+    // Images must match the prompt's placeholder blocks in order.
+    void prefill(const vai::Tensor& images, const vai::Tensor& state)
+    {
+        const auto& shape = images.shape();
+        VAI_ASSERT(shape.size() == 4 && shape[0] == modelCfg.embodiment.frameCount());
+        VAI_ASSERT(shape[1] == 3 && shape[2] == runtimeCfg.imageHeight && shape[3] == runtimeCfg.imageWidth);
 
         // clang-format off
         (*this)({
             { "inImages", images },
-            { "inTokenIds", promptTokenIds },
-            { "inImageRows", vai::Tensor({ uint32_t(imageRows.size()) }).setData(imageRows.data()) },
-            { "inTextRows", vai::Tensor({ uint32_t(textRows.size()) }).setData(textRows.data()) },
+            { "inPromptTokenIds", promptTokens },
             { "inState", state },
-        }, std::move(outputs), false);
+        }, {
+            { "outStateFeatures", &stateFeatures },
+            { "outTextKv", &textKvOut },
+            { "outImageKv", &imageKvOut },
+        }, false);
         // clang-format on
     }
 
-    // Rows one denoise step reads: the condition, the action encoder's time bias and
-    // its position rows.
-    uint32_t stepRows() const { return modelCfg.condRows() + 1 + actionChunk; }
+    // Rows one denoise step reads: the condition and the action encoder's time bias.
+    uint32_t stepRows() const { return modelCfg.condRows() + 1; }
 
     // Input: action [actionChunk, actionDim], initialized with noise.
     // Output: denoised actions in the same GPU tensor.
@@ -386,13 +415,12 @@ struct Net : public vai::NeuralNet
 
         for (uint32_t step = 0; step < runtimeCfg.denoiseSteps; ++step)
         {
-            vai::TensorDict inputs = { { "inActions", *action }, { "inStateFeatures", stateFeatures } };
-            for (size_t j = 0; j < crossK.size(); ++j)
-            {
-                inputs.emplace("inCrossK" + std::to_string(j), crossK[j]);
-                inputs.emplace("inCrossV" + std::to_string(j), crossV[j]);
-            }
-
+            vai::TensorDict inputs = {
+                { "inActions", *action },
+                { "inStateFeatures", stateFeatures },
+                { "inTextKv", textKvOut },
+                { "inImageKv", imageKvOut },
+            };
             (*this)(std::move(inputs), { { "outActions", action } }, false);
         }
     }

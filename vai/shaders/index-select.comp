@@ -1,0 +1,70 @@
+/*=============================================================================
+ index-select.comp:
+     O[k, i] = I[index[k], i]   (0 when index[k] >= rows)
+
+ Rows of I along its leading axis, read in index order; i runs over a row (the
+ axes behind the leading one).
+
+ - Gather: each thread owns vecElems output elements, so every output row is
+   written, a zero row where its index is out of range.
+ - vecElems elements per thread (vec4, vec2 or scalar aliases of each dtype),
+   the widest that divides a row. O keeps I's dtype.
+ - Dispatch (host): dispatch2(rowUnits, count), x across a row, y one output row.
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#include "common/spec_constants.h"
+
+layout(local_size_x = 64) in;
+
+layout(constant_id = 0) const uint vecElems = 4;            // elements per thread
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I and O dtype
+
+layout(set = 0, binding = 0) writeonly buffer O_BUF_F32_V4 { vec4  bO_f32_v4[]; };   // O [count, row]
+layout(set = 0, binding = 0) writeonly buffer O_BUF_F32_V2 { vec2  bO_f32_v2[]; };
+layout(set = 0, binding = 0) writeonly buffer O_BUF_F32_V1 { float bO_f32_v1[]; };
+layout(set = 0, binding = 0) writeonly buffer O_BUF_F16_V4 { f16vec4   bO_f16_v4[]; };
+layout(set = 0, binding = 0) writeonly buffer O_BUF_F16_V2 { f16vec2   bO_f16_v2[]; };
+layout(set = 0, binding = 0) writeonly buffer O_BUF_F16_V1 { float16_t bO_f16_v1[]; };
+//////////////////////////////////////////////////////////////////////////////
+layout(set = 0, binding = 1) readonly buffer I_BUF_F32_V4 { vec4  bI_f32_v4[]; };   // I [rows, row]
+layout(set = 0, binding = 1) readonly buffer I_BUF_F32_V2 { vec2  bI_f32_v2[]; };
+layout(set = 0, binding = 1) readonly buffer I_BUF_F32_V1 { float bI_f32_v1[]; };
+layout(set = 0, binding = 1) readonly buffer I_BUF_F16_V4 { f16vec4   bI_f16_v4[]; };
+layout(set = 0, binding = 1) readonly buffer I_BUF_F16_V2 { f16vec2   bI_f16_v2[]; };
+layout(set = 0, binding = 1) readonly buffer I_BUF_F16_V1 { float16_t bI_f16_v1[]; };
+//////////////////////////////////////////////////////////////////////////////
+layout(set = 0, binding = 2) readonly buffer INDEX_BUF { uint index[]; };       // [count]
+
+layout(push_constant) uniform PushConstants {
+    uint rowUnits;   // a row in vecElems units
+    uint rows;       // I's rows
+    uint count;      // O's rows, one per index
+};
+
+void main()
+{
+    uint w = gl_GlobalInvocationID.x;   // unit within the row
+    uint k = gl_GlobalInvocationID.y;   // output row
+    if (w >= rowUnits || k >= count) return;
+
+    uint row = index[k];
+    bool hit = row < rows;
+    uint s = (hit ? row : 0u) * rowUnits + w;
+    uint d = k * rowUnits + w;
+
+    if (typeI == DTYPE_F32)
+    {
+        if (vecElems == 4)      bO_f32_v4[d] = hit ? bI_f32_v4[s] : vec4(0.0);
+        else if (vecElems == 2) bO_f32_v2[d] = hit ? bI_f32_v2[s] : vec2(0.0);
+        else                    bO_f32_v1[d] = hit ? bI_f32_v1[s] : 0.0;
+    }
+    else
+    {
+        if (vecElems == 4)      bO_f16_v4[d] = hit ? bI_f16_v4[s] : f16vec4(0.0);
+        else if (vecElems == 2) bO_f16_v2[d] = hit ? bI_f16_v2[s] : f16vec2(0.0);
+        else                    bO_f16_v1[d] = hit ? bI_f16_v1[s] : float16_t(0.0);
+    }
+}

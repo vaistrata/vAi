@@ -1,5 +1,5 @@
-#ifndef EXPERIMENTAL_GR00T17_GROUPS_VISION_ENCODER_H
-#define EXPERIMENTAL_GR00T17_GROUPS_VISION_ENCODER_H
+#ifndef EXPERIMENTAL_GR00T17_GROUPS_VISION_H
+#define EXPERIMENTAL_GR00T17_GROUPS_VISION_H
 
 #include "../nodes/interp-pos-embed.h"
 #include "vai/groups/feed-forward.h"
@@ -138,4 +138,4 @@ struct VisionEncoder : public vai::NodeGroup
 
 }   // namespace model::experimental::gr00t17::group
 
-#endif   // EXPERIMENTAL_GR00T17_GROUPS_VISION_ENCODER_H
+#endif   // EXPERIMENTAL_GR00T17_GROUPS_VISION_H

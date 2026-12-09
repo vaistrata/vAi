@@ -56,8 +56,8 @@ inline Slice::Slice(Config config)
 : config_(config)
 {
     VAI_ASSERT(config_.count >= 1);
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
 }
 
 inline void Slice::prepare()

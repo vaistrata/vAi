@@ -31,6 +31,7 @@
 //   what the kernel spends its time on.
 // - residual (hasResidual, input dtype) and the activation apply after the
 //   affine: the residual after the activation, or before it with residualOrder 1.
+// - inPlace == 1: O is I, read through binding 0 (binding 1 unbound).
 // - Dispatch (host): one workgroup per group of each sample ->
 //   .dispatch(samples * groups). The samples (the axes before C) lie one after
 //   another, so a workgroup's group is still one contiguous run of F elements;
@@ -53,6 +54,7 @@ layout(constant_id = 6) const uint cached   = 0;               // 1: one quad pe
 layout(constant_id = 7) const uint groups   = 1;               // groups per sample (C / chPerGroup)
 layout(constant_id = 8) const uint hasResidual = 0;            // 1: residual[...] of in0's shape
 layout(constant_id = 9) const uint residualOrder = 0;          // 0: after the activation, 1: before it
+layout(constant_id = 10) const uint inPlace = 0;               // 1: O is I (binding 1 unbound)
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;     // O (output) dtype
 layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;     // I (input) dtype
 layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0;     // scale / shift dtype
@@ -60,9 +62,9 @@ layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 0;  // 1: vec4 I/O, o
 
 layout(local_size_x_id = 0) in;
 
-layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float bO_f32[]; };
-layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
-layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_4F32 { vec4 bO_4f32[]; };
+layout(set = 0, binding = 0) restrict buffer O_BUF_F32 { float bO_f32[]; };   // read too with inPlace
+layout(set = 0, binding = 0) restrict buffer O_BUF_F16 { float16_t bO_f16[]; };
+layout(set = 0, binding = 0) restrict buffer O_BUF_4F32 { vec4 bO_4f32[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F32 { float bI_f32[]; };
 layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F16 { float16_t bI_f16[]; };
@@ -82,7 +84,12 @@ layout(push_constant) uniform PushConstants {
     float eps;
 };
 
-float readI(uint i)     { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+float readI(uint i)
+{
+    if (inPlace != 0u) return (typeI == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]);
+    return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]);
+}
+vec4 readI4(uint i4) { return (inPlace != 0u) ? bO_4f32[i4] : bI_4f32[i4]; }   // aligned: fp32
 float readScale(uint c) { return (typeW == DTYPE_F32) ? bScale_f32[c] : float(bScale_f16[c]); }
 float readShift(uint c)  { return (hasShift == 0u) ? 0.0 : ((typeW == DTYPE_F32) ? bShift_f32[c] : float(bShift_f16[c])); }
 float readResidual(uint i) { return (typeI == DTYPE_F32) ? bRes_f32[i] : float(bRes_f16[i]); }
@@ -120,7 +127,7 @@ vec2 accumAligned(uint base4, uint F4, float sh)
     vec4 q4  = vec4(0.0);
     for (uint j = gl_LocalInvocationID.x; j < F4; j += wgSize)
     {
-        vec4 d = bI_4f32[base4 + j] - sh4;
+        vec4 d = readI4(base4 + j) - sh4;
         s4 += d;
         q4 += d * d;
     }
@@ -149,7 +156,7 @@ void normalizeAligned(uint base4, uint cBase, uint F4, float mean, float invStd)
     for (uint j = gl_LocalInvocationID.x; j < F4; j += wgSize)
     {
         uint c = cBase + j / HW4;
-        vec4 x = bI_4f32[base4 + j];
+        vec4 x = readI4(base4 + j);
         bO_4f32[base4 + j] = finishOutput4((x - vec4(mean)) * invStd * readScale(c) + readShift(c), base4 + j);
     }
 }
@@ -189,7 +196,7 @@ void main()
     vec2 partial;
     if (cached != 0u)
     {
-        if (mine) quad = bI_4f32[base4 + tid];
+        if (mine) quad = readI4(base4 + tid);
         vec4 d = quad - vec4(sh);
         partial = vec2(d.x + d.y + d.z + d.w, d.x * d.x + d.y * d.y + d.z * d.z + d.w * d.w);
     }

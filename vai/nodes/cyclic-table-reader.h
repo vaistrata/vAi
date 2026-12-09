@@ -46,9 +46,9 @@ private:
 inline CyclicTableReader::CyclicTableReader(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("table", NodeSlot::persistent);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("table", NodeSlot::Persistent);
 
     VAI_ASSERT(config_.numRows >= 1);
 

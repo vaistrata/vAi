@@ -2,10 +2,10 @@
 #define EXPERIMENTAL_RTDETRV2_GROUPS_QUERY_SELECTION_H
 
 #include "../nodes/add.h"
-#include "../nodes/index-select.h"
 #include "../nodes/mul.h"
 #include "../nodes/query-score.h"
 #include "../nodes/topk.h"
+#include "vai/nodes/index-select.h"
 #include "vai/nodes/layer-norm.h"
 #include "vai/nodes/linear.h"
 #include <iterator>
@@ -80,19 +80,19 @@ struct QuerySelection : public vai::NodeGroup
     node::Add anchorAdd;
     node::QueryScore queryScore;
     node::TopK topk;
-    node::IndexSelect querySelect, anchorSelect;
+    vai::node::IndexSelect querySelect, anchorSelect;
 
     QuerySelection(QuerySelectionConfig config)
     : mask({ .constantIn1 = true })
     , proj({ .inDim = config.embedDim, .outDim = config.embedDim })
     , classHead({ .inDim = config.embedDim, .outDim = config.numClasses })
-    , norm({ .eps = config.normEps })
+    , norm({ .eps = config.normEps, .inPlace = true })
     , bbox0({ .inDim = config.embedDim, .outDim = config.embedDim, .actType = vai::ActType::Relu })
     , bbox1({ .inDim = config.embedDim, .outDim = config.embedDim, .actType = vai::ActType::Relu })
     , bbox2({ .inDim = config.embedDim, .outDim = 4 })
     , topk({ .k = config.numQueries })
-    , querySelect({})
-    , anchorSelect({ .constantInput = true })
+    , querySelect({ .indexSlot = true })
+    , anchorSelect({ .constantInput = true, .indexSlot = true })
     {
         auto [anchors, validMask] = generateAnchors(config.featureShapes, proj.oDefaultDtype());
         mask["in1"] = validMask;
@@ -101,8 +101,8 @@ struct QuerySelection : public vai::NodeGroup
         mask - proj - norm;
         norm - classHead - queryScore - "in0" / topk;
         norm - querySelect - bbox0 - bbox1 - bbox2 - "in0" / anchorAdd;
-        topk / "indices" - "indices" / querySelect;
-        topk / "indices" - "indices" / anchorSelect;
+        topk / "indices" - "index" / querySelect;
+        topk / "indices" - "index" / anchorSelect;
         anchorSelect - "in1" / anchorAdd;
 
         defineSlot("memory", mask.slot("in0"));

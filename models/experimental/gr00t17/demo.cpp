@@ -57,7 +57,8 @@ void setProfileTags(gr00t::Net& net)
     vision.patchEmbed.project.setProfileTag(lin("Vision", vision.patchEmbed.K, Dv));
     vision.posEmbed.setProfileTag("Vision.PosEmbed");
 
-    vision.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
+    if (auto& norm = vision.encoder.finalNorm)
+        norm->setProfileTag("Vision.LayerNorm");
     vision.connector.projector.fc1.setProfileTag(lin("Vision", 4 * Dv, 4 * Dv));
     vision.connector.projector.fc2.setProfileTag(lin("Vision", 4 * Dv, D));
     for (auto& c : vision.deepConnectors)
@@ -78,13 +79,9 @@ void setProfileTags(gr00t::Net& net)
     for (auto& b : net.languageEncoder.blocks)
     {
         b.norm1.setProfileTag("Language.RmsNorm");
-        b.mhAttn.projQ.setProfileTag(lin("Language", D, Dq));
-        b.mhAttn.projK.setProfileTag(lin("Language", D, Dkv));
-        b.mhAttn.projV.setProfileTag(lin("Language", D, Dkv));
-        if (b.mhAttn.normQ)
-            b.mhAttn.normQ->setProfileTag("Language.RmsNorm.QK");
-        if (b.mhAttn.normK)
-            b.mhAttn.normK->setProfileTag("Language.RmsNorm.QK");
+        b.mhAttn.projQKV.setProfileTag(lin("Language", D, Dq + 2 * Dkv));
+        if (b.mhAttn.normQK)
+            b.mhAttn.normQK->setProfileTag("Language.RmsNorm.QK");
         if (b.mhAttn.cacheMgr)
             b.mhAttn.cacheMgr->setProfileTag("Language.CacheManager");
         b.mhAttn.attn.setProfileTag("Language.Attn");
@@ -97,18 +94,17 @@ void setProfileTags(gr00t::Net& net)
     for (auto& add : net.languageEncoder.deepAdds)
         add.setProfileTag("Language.IndexAdd");
     net.embedding.setProfileTag("Language.Embedding");
-    net.languageEncoder.finalNorm.setProfileTag("Language.RmsNorm");
 
     // The action head's pass over the backbone tokens, and what the prefill leaves the steps
     const uint32_t Dvl = modelCfg.context.embedDim;
     const uint32_t Dvlff = modelCfg.context.ffnHiddenDim;
-    net.vlSelfAttention.norm.setProfileTag("VL.LayerNorm");
+    net.vlln.setProfileTag("VL.LayerNorm");
     for (auto& b : net.vlSelfAttention.blocks)
     {
         b.norm1.setProfileTag("VL.LayerNorm");
-        b.mhAttn.projQ.setProfileTag(lin("VL", Dvl, Dvl));
-        b.mhAttn.projK.setProfileTag(lin("VL", Dvl, Dvl));
-        b.mhAttn.projV.setProfileTag(lin("VL", Dvl, Dvl));
+        b.mhAttn.projQKV.setProfileTag(lin("VL", Dvl, 3 * Dvl));
+        if (b.mhAttn.cacheMgr)
+            b.mhAttn.cacheMgr->setProfileTag("VL.CacheManager");
         b.mhAttn.attn.setProfileTag("VL.Attn");
         b.mhAttn.projOut.setProfileTag(lin("VL", Dvl, Dvl));
         b.norm2.setProfileTag("VL.LayerNorm");
@@ -120,12 +116,10 @@ void setProfileTags(gr00t::Net& net)
 
     const uint32_t Da = modelCfg.action.embedDim;
     const uint32_t Daff = modelCfg.action.ffnHiddenDim;
-    for (auto& kv : net.crossKv)
+    for (auto* kv : { &net.textKv, &net.imageKv })
     {
-        kv.projK.setProfileTag(lin("VL", Dvl, Da));
-        kv.projV.setProfileTag(lin("VL", Dvl, Da));
-        kv.perK.setProfileTag("VL.Permute");
-        kv.perV.setProfileTag("VL.Permute");
+        kv->proj.setProfileTag(lin("VL", Dvl, kv->proj.config_.outDim));
+        kv->perKV.setProfileTag("VL.Permute");
     }
     net.stateEncoder.fc1.setProfileTag(lin("State", modelCfg.stateDim, modelCfg.hiddenDim));
     net.stateEncoder.fc2.setProfileTag(lin("State", modelCfg.hiddenDim, Da));
@@ -136,9 +130,9 @@ void setProfileTags(gr00t::Net& net)
         b.norm1.setProfileTag("Action.LayerNorm");
         if (b.selfAttn)
         {
-            b.selfAttn->projQ.setProfileTag(lin("Action", Da, Da));
-            b.selfAttn->projK.setProfileTag(lin("Action", Da, Da));
-            b.selfAttn->projV.setProfileTag(lin("Action", Da, Da));
+            b.selfAttn->projQKV.setProfileTag(lin("Action", Da, 3 * Da));
+            if (b.selfAttn->cacheMgr)
+                b.selfAttn->cacheMgr->setProfileTag("Action.CacheManager");
             b.selfAttn->attn.setProfileTag("Action.Attn");
             b.selfAttn->projOut.setProfileTag(lin("Action", Da, Da));
         }
@@ -154,38 +148,19 @@ void setProfileTags(gr00t::Net& net)
         b.ffn.fc2.setProfileTag(lin("Action", Daff, Da));
     }
     net.actionDiT.finalNorm.setProfileTag("Action.LayerNorm");
-    net.actionDiT.projOut.setProfileTag(lin("Action", Da, modelCfg.hiddenDim));
 
     net.stepTable.setProfileTag("Action.CyclicTableReader");
-    net.actionEncoder.w1.setProfileTag(lin("Action", modelCfg.actionDim, Da));
-    net.actionEncoder.w2.setProfileTag(lin("Action", Da, Da));
-    net.actionEncoder.w3.setProfileTag(lin("Action", Da, Da));
+    net.actionEncoder.fc1.setProfileTag(lin("Action", modelCfg.actionDim, Da));
+    net.actionEncoder.fc2.setProfileTag(lin("Action", Da, Da));
     net.catStateActions.setProfileTag("Action.Concat");
-    net.actionDecoder.setProfileTag(lin("Action", modelCfg.hiddenDim, modelCfg.hiddenDim));
-    net.velocityHead.setProfileTag("Action.VelocityHead");
+    net.actionDecoder.fc1.setProfileTag(lin("Action", Da, modelCfg.hiddenDim));
+    net.actionDecoder.fc2.setProfileTag("Action.VelocityHead");
 }
 
 
 int main()
 {
-    // Construct model
     constexpr auto modelCfg = gr00t::ModelConfig::get("oxe_droid_relative_eef_relative_joint");
-    printf("Loading GR00T-N1.7-%s model...\n", modelCfg.variant);
-    // clang-format off
-    gr00t::Net net({
-        .wDefaultDtype = Dtype::Fp16,
-    }, modelCfg);
-    // clang-format on
-
-    // Configure the per-node GPU execution-time profiler
-    setProfileTags(net);
-
-    // Load weights
-    printf("Loading weights...\n");
-    {
-        utils::TimeChecker loadTimer("Weights loaded successfully in {}ms");
-        loadWeights<"nvidia">(net);
-    }
 
     // Load tokenizer
     utils::Tokenizer tokenizer(VAI_DATA_DIR "/tokenizers/qwen3vl/tokenizer.json");
@@ -222,9 +197,30 @@ int main()
     std::vector<int> ids = tokenizer.encode(prompt);
     const uint32_t promptLength = (uint32_t)ids.size();
 
+    // Construct model. It lays out the prompt's tokens once, so the prompt and the frame size come first.
+    printf("\nLoading GR00T-N1.7-%s model...\n", modelCfg.variant);
+    // clang-format off
+    gr00t::Net net({
+        .wDefaultDtype = Dtype::Fp16,
+    }, modelCfg, {
+        .promptTokenIds = std::vector<uint32_t>(ids.begin(), ids.end()),
+        .imageWidth = frames.width,
+        .imageHeight = frames.height,
+    });
+    // clang-format on
+
+    // Configure the per-node GPU execution-time profiler
+    setProfileTags(net);
+
+    // Load weights
+    printf("Loading weights...\n");
+    {
+        utils::TimeChecker loadTimer("Weights loaded successfully in {}ms");
+        loadWeights<"nvidia">(net);
+    }
+
     // Initialize the input tensors
     Tensor inImages = Tensor({ B, C, frames.height, frames.width }).setFloats(std::move(frames.pixels));
-    Tensor promptTokenIds = Tensor({ promptLength }).setData(ids.data());
     Tensor inState = Tensor({ 1, modelCfg.stateDim }).setFloats(std::move(states));
     Tensor nextAction =
         Tensor({ modelCfg.actionChunk, modelCfg.actionDim })
@@ -232,7 +228,7 @@ int main()
 
     // Warm-up.
     {
-        net.prefill(inImages, promptTokenIds, inState);
+        net.prefill(inImages, inState);
         net.decode(&nextAction);
     }
 
@@ -248,7 +244,7 @@ int main()
             B * tokensPerImage,
             promptLength - B * tokensPerImage);
 
-        net.prefill(inImages, promptTokenIds, inState);
+        net.prefill(inImages, inState);
 
         net.sync();   // this sync is not necessary, but it is here to measure the prefill time.
     }

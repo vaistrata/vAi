@@ -63,7 +63,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     }
 
     // Final RMSNorm
-    loadRMSNorm(net.decoder.finalNorm, "model.norm.weight");
+    if (auto& norm = net.decoder.finalNorm)
+        loadRMSNorm(*norm, "model.norm.weight");
 
     // LM Head. Llama 3.2 ties it to the token embedding, so the checkpoint
     // carries no lm_head tensor of its own.

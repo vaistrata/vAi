@@ -53,7 +53,8 @@ void setProfileTags(lfm2vl::Net& net)
         b.ffn.fc2.setProfileTag(lin("Vision", Dvff, Dv));
     }
     ve.patchEmbed.setProfileTag(lin("Vision", 3 * modelCfg.patchSize * modelCfg.patchSize, Dv));
-    ve.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
+    if (auto& norm = ve.encoder.finalNorm)
+        norm->setProfileTag("Vision.LayerNorm");
     ve.connector.unshuffle.setProfileTag("Vision.PixelUnshuffle");
     ve.connector.linear1.setProfileTag(lin("Vision", f2 * Dv, modelCfg.projHiddenDim));
     ve.connector.linear2.setProfileTag(lin("Vision", modelCfg.projHiddenDim, modelCfg.language.embedDim));

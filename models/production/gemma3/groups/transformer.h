@@ -72,7 +72,7 @@ struct TransformerBlock : public vai::NodeGroup
           .ropeCfg = config.global ? vai::RopeConfig{ .base = 1000000.0f, .factor = config.globalRopeFactor }
                                    : vai::RopeConfig{ .base = 10000.0f },
       })
-    , norm2({ .eps = config.base.normEps, .acceptResidual = true })
+    , norm2({ .eps = config.base.normEps, .inPlace = true })
     , norm3({ .eps = config.base.normEps })
     , ffn({
           .inDim = config.base.embedDim,
@@ -80,7 +80,7 @@ struct TransformerBlock : public vai::NodeGroup
           .outDim = config.base.embedDim,
           .actType = config.base.ffnActType,
       })
-    , norm4({ .eps = config.base.normEps, .acceptResidual = true })
+    , norm4({ .eps = config.base.normEps, .inPlace = true })
     {
         if (config.sliceLastRow)
             lastRow.emplace(vai::node::Slice::Config{ .axis = -2, .start = -1 });
@@ -123,7 +123,7 @@ struct Transformer : public vai::NodeGroup
     };
 
     Transformer(Config config)
-    : finalNorm({ .eps = config.base.normEps })
+    : finalNorm({ .eps = config.base.normEps, .inPlace = true })
     {
         const vai::TransformerConfig& base = config.base;
         const uint32_t ringSize = std::min(config.slidingWindow + config.maxForwardTokens - 1, config.kvCacheSize);

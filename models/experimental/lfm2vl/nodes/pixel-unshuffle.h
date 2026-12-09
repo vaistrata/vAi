@@ -55,8 +55,8 @@ private:
 inline PixelUnshuffle::PixelUnshuffle(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::output);
-    addSlot("in0", vai::NodeSlot::input);
+    addSlot("out0", vai::NodeSlot::Output);
+    addSlot("in0", vai::NodeSlot::Input);
 
     VAI_ASSERT(config_.factor >= 1);
     VAI_ASSERT(config_.gridH % config_.factor == 0 && config_.gridW % config_.factor == 0);

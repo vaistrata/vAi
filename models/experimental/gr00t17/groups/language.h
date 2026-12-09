@@ -1,5 +1,5 @@
-#ifndef EXPERIMENTAL_GR00T17_GROUPS_TRANSFORMER_H
-#define EXPERIMENTAL_GR00T17_GROUPS_TRANSFORMER_H
+#ifndef EXPERIMENTAL_GR00T17_GROUPS_LANGUAGE_H
+#define EXPERIMENTAL_GR00T17_GROUPS_LANGUAGE_H
 
 #include "vai/groups/transformer.h"
 #include "vai/nodes/index-copy.h"
@@ -9,26 +9,29 @@
 
 namespace model::experimental::gr00t17::group {
 
-using TransformerBlock = vai::group::TransformerBlock<vai::TransformerType::Default, vai::QkvLayout::Separate>;
+// The loader stacks q_proj, k_proj and v_proj into one weight, hence the Fused layout.
+using TransformerBlock = vai::group::TransformerBlock<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
-// Transformer - the backbone's Qwen3 decoder: the blocks, DeepStack and the closing norm
+// LanguageEncoder - the backbone's Qwen3 decoder cut at its last kept block: the blocks and DeepStack
 // Input: in0 [T, embedDim]
 //        deep0.. [B * tokensPerImage, embedDim], one DeepStack tap each
-// Output: out0 [T, embedDim], every row
+// Output: out0 [T, embedDim], every row, the last block's output
 //
 // Block j's output takes tap j at the image tokens' rows before block j + 1 reads
 // it. The policy reads every token's state once, so no block keeps a KV cache.
+// The model's final RMSNorm stays out: the action head reads the last kept
+// block's output, which is what hidden_states[-1] holds under the Transformers
+// release GR00T N1.7 was trained with.
 //
 // RoPE rotates by the positions the model writes per token: an image's tokens
 // share a row, so positions run behind the token index.
 /////////////////////////////////////////////////////////////////////////////////////////
-struct Transformer : public vai::NodeGroup
+struct LanguageEncoder : public vai::NodeGroup
 {
     std::vector<TransformerBlock> blocks;
     std::vector<vai::node::IndexCopy> deepAdds;
-    vai::node::RmsNorm finalNorm;
 
     struct Config
     {
@@ -36,8 +39,7 @@ struct Transformer : public vai::NodeGroup
         uint32_t deepstackCount;
     };
 
-    Transformer(Config config)
-    : finalNorm({ .eps = config.base.normEps })
+    LanguageEncoder(Config config)
     {
         const vai::TransformerConfig& base = config.base;
         VAI_ASSERT(config.deepstackCount < base.nBlocks);
@@ -58,13 +60,12 @@ struct Transformer : public vai::NodeGroup
             else
                 blocks[i - 1] - blocks[i];
         }
-        blocks.back() - finalNorm;
         // clang-format on
 
         defineSlot("in0", blocks[0].slot("in0"));
-        defineSlot("out0", finalNorm.slot("out0"));
+        defineSlot("out0", blocks.back().slot("out0"));
         for (size_t j = 0; j < deepAdds.size(); ++j)
-            defineSlot("deep" + std::to_string(j), deepAdds[j].slot("in1"));
+            defineSlot("deep" + std::to_string(j), deepAdds[j].slot("src"));
     }
 
     void setCausalMask(eva::Buffer buffer)
@@ -90,4 +91,4 @@ struct Transformer : public vai::NodeGroup
 
 }   // namespace model::experimental::gr00t17::group
 
-#endif   // EXPERIMENTAL_GR00T17_GROUPS_TRANSFORMER_H
+#endif   // EXPERIMENTAL_GR00T17_GROUPS_LANGUAGE_H

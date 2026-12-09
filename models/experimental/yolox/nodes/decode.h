@@ -46,11 +46,11 @@ inline Decode::Decode(Config config)
     VAI_ASSERT(config_.imageSize >= 32u && (config_.imageSize % 32u) == 0u);
     VAI_ASSERT(config_.numClasses > 0u);
 
-    addSlot("out0", vai::NodeSlot::output);
+    addSlot("out0", vai::NodeSlot::Output);
     for (const char* scale : { "p3", "p4", "p5" })
     {
-        addSlot(std::string("regobj_") + scale, vai::NodeSlot::input);
-        addSlot(std::string("cls_") + scale, vai::NodeSlot::input);
+        addSlot(std::string("regobj_") + scale, vai::NodeSlot::Input);
+        addSlot(std::string("cls_") + scale, vai::NodeSlot::Input);
     }
 }
 

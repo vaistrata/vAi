@@ -81,7 +81,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         loadLin(block.ffn.fc1, prefix + "fc1");
         loadLin(block.ffn.fc2, prefix + "fc2");
     }
-    loadLN(enc.transformer.finalNorm, "model.encoder.layer_norm");
+    if (auto& norm = enc.transformer.finalNorm)
+        loadLN(*norm, "model.encoder.layer_norm");
 
     // Decoder, and the cross K / V projections the encoder runs for it
     auto& dec = net.decoder;

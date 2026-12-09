@@ -70,7 +70,6 @@ layout(constant_id = 16) const uint hasBias       = 0;   // 1: bias at binding 3
 layout(constant_id = 17) const uint biasElems     = 0;   // 0: the bias covers O; else it repeats every biasElems
 layout(constant_id = 18) const uint hasResidual   = 0;   // 1: residual at binding 4 (O dtype)
 layout(constant_id = 19) const uint residualElems = 0;   // 0: the residual covers O; else it repeats every residualElems
-layout(constant_id = 20) const uint residualOrder = 0;   // 0: added after the activation, 1: before it
 layout(constant_id = 21) const uint scaleBits     = 0x3f800000u;   // scalar scale as float bits (1.0)
 
 layout(constant_id = 22) const uint schedule      = 0;   // SCHEDULE_* bits below (Fragments weights, aligned == 1)
@@ -187,7 +186,7 @@ float epi(uint i, float v)
         r = (typeO == DTYPE_F32) ? bR_f32[ri] : float(bR_f16[ri]);
     }
     const float s = uintBitsToFloat(scaleBits);
-    return (residualOrder == 1u) ? s * applyActivation(v + r) : s * applyActivation(v) + r;
+    return s * applyActivation(v) + r;
 }
 
 const uint inputVectorLds = schedule & (SCHEDULE_VECTOR_INPUT | SCHEDULE_INPUT_STREAM);
@@ -742,11 +741,10 @@ void cooperativeGemm()
                         if (typeO == DTYPE_F32) coopMatLoad(rv, bR_f32, rOff, rStride, gl_CooperativeMatrixLayoutColumnMajor);
                         else { accT16 rh; coopMatLoad(rh, bR_f16, rOff, rStride, gl_CooperativeMatrixLayoutColumnMajor); rv = accT32(rh); }
                     }
-                    if (residualOrder == 1u) v = v + rv;
                     const float sc = uintBitsToFloat(scaleBits);
                     [[unroll]] for (uint e = 0; e < v.length(); e++)
                         v[e] = sc * applyActivation(v[e]);
-                    if (residualOrder == 0u) v = v + rv;
+                    v = v + rv;
                     if (typeO == DTYPE_F32)
                         coopMatStore(v, bO_f32, zOff + m * matrixN() + n, matrixN(), gl_CooperativeMatrixLayoutColumnMajor);
                     else

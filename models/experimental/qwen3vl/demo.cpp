@@ -55,7 +55,8 @@ void setProfileTags(qwen3vl::Net& net)
     vision.patchEmbed.project.setProfileTag(lin("Vision", vision.patchEmbed.K, Dv));
     vision.posEmbed.setProfileTag("Vision.PosEmbed");
 
-    vision.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
+    if (auto& norm = vision.encoder.finalNorm)
+        norm->setProfileTag("Vision.LayerNorm");
     vision.connector.projector.fc1.setProfileTag(lin("Vision", 4 * Dv, 4 * Dv));
     vision.connector.projector.fc2.setProfileTag(lin("Vision", 4 * Dv, D));
     for (auto& c : vision.deepConnectors)

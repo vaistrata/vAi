@@ -51,7 +51,8 @@ void setProfileTags(llama3::Net& net)
         b.ffn.gatedMul.setProfileTag("GatedMul");
         b.ffn.out.setProfileTag(lin(Dff, D));
     }
-    net.decoder.finalNorm.setProfileTag("RmsNorm");
+    if (auto& norm = net.decoder.finalNorm)
+        norm->setProfileTag("RmsNorm");
     net.lmHead.setProfileTag(lin(D, V));
     net.topkSampling.setProfileTag("Sampling");
 }

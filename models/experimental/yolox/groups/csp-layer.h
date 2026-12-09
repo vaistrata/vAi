@@ -34,14 +34,13 @@ struct Bottleneck : public vai::NodeGroup
             .outChannels = channels,
             .kernelSize = 3u,
             .stride = 1u,
-            .acceptResidual = shortcut,
             .actType = vai::ActType::Silu })
     {
         // clang-format off
         input - conv1 - conv2;
         // clang-format on
 
-        if (conv2.config_.acceptResidual)
+        if (shortcut)
             // clang-format off
             input - "residual" / conv2;
         // clang-format on

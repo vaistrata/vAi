@@ -123,8 +123,6 @@ struct Net : public vai::NeuralNet
     , actionTimeIn({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.action.embedDim,
-          .acceptResidual = true,
-          .residualOrder = vai::ResidualOrder::BeforeActivation,
           .actType = vai::ActType::Silu,
       })
     , actionTimeOut({
@@ -143,20 +141,19 @@ struct Net : public vai::NeuralNet
     , velocityHead({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.actionDim,
-          .acceptResidual = true,
           .scalarScale = -1.0f / runtimeCfg.denoiseSteps,
       })
     {
         // clang-format off
         input("inImages") - patchEmbed - visionEncoder - projector - mergeCameras - "in0"/catCamsPrompt;
-        input("inPromptTokens")                                     - promptEmbed - "in1"/catCamsPrompt;
+        input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
         catCamsPrompt - languageEncoder;
 
         input("inState") - stateProj - output("outStateToken");
 
         input("inStateToken")                                                       - "in0"/catStateActs;
         input("inActions") - actionProj              - actionTimeIn - actionTimeOut - "in1"/catStateActs;
-        input("inActions") - stepTimeBias - "residual"/actionTimeIn;
+        input("inActions") - stepTimeBias - "bias"/actionTimeIn;
         input("inActions")               - "residual"/velocityHead;
         catStateActs - actionDecoder - sliceActions - velocityHead - output("outActions");
         // clang-format on
@@ -199,9 +196,10 @@ struct Net : public vai::NeuralNet
         languageEncoder.resetCache();
         stepTimeBias.rewind();
 
-        (*this)({ { "inImages", images }, { "inPromptTokens", promptTokenIds }, { "inState", state } },
-                { { "outStateToken", &stateToken_ } },
-                false);
+        (*this)(
+            { { "inImages", images }, { "inPromptTokenIds", promptTokenIds }, { "inState", state } },
+            { { "outStateToken", &stateToken_ } },
+            false);
     }
 
     // Input: action [actionChunk, actionDim], initialized with noise.

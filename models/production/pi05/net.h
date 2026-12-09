@@ -128,13 +128,12 @@ struct Net : public vai::NeuralNet
     , velocityHead({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.actionDim,
-          .acceptResidual = true,
           .scalarScale = -1.0f / runtimeCfg.denoiseSteps,
       })
     {
         // clang-format off
         input("inImages") - patchEmbed - visionEncoder - projector - mergeCameras - "in0"/catCamsPrompt;
-        input("inPromptTokens")                                     - promptEmbed - "in1"/catCamsPrompt;
+        input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
         catCamsPrompt - languageEncoder;
 
         input("inActions") -                         "residual"/velocityHead;
@@ -173,7 +172,7 @@ struct Net : public vai::NeuralNet
         languageEncoder.resetCache();
         condTable.rewind();
 
-        (*this)({ { "inImages", images }, { "inPromptTokens", promptTokenIds } }, {}, false);
+        (*this)({ { "inImages", images }, { "inPromptTokenIds", promptTokenIds } }, {}, false);
     }
 
     // Input: action [actionChunk, actionDim], initialized with noise.

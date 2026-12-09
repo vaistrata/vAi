@@ -15,17 +15,20 @@ static void bindCacheManager(nb::module_& m)
                uint32_t head_dim,
                uint32_t num_kv_heads,
                uint32_t kv_cache_size,
+               bool head_first,
                vai::Dtype kv_cache_dtype,
                bool kv_cache_ring,
                std::optional<vai::RopeConfig>
-                   rope) {
+                   rope,
+               uint32_t k_head_offset,
+               uint32_t v_head_offset) {
                 requireCurrentNet("CacheManagerNode");
                 if (head_dim < 2 || head_dim % 2 != 0)
                     throw nb::value_error("CacheManagerNode: head_dim must be even and >= 2");
                 if (num_kv_heads == 0)
                     throw nb::value_error("CacheManagerNode: num_kv_heads must be >= 1");
-                if (kv_cache_size == 0 && !rope)
-                    throw nb::value_error("CacheManagerNode: kv_cache_size 0 (no cache) needs rope");
+                if (kv_cache_size == 0 && !rope && !head_first)
+                    throw nb::value_error("CacheManagerNode: kv_cache_size 0 (no cache) needs rope or head_first");
                 if (kv_cache_size == 0 && kv_cache_ring)
                     throw nb::value_error("CacheManagerNode: kv_cache_ring needs a cache");
                 if (kv_cache_size > 0 && kv_cache_dtype == vai::Dtype::None)
@@ -35,26 +38,34 @@ static void bindCacheManager(nb::module_& m)
                 new (self) vai::node::CacheManager({
                     .headDim = head_dim,
                     .numKVHeads = num_kv_heads,
+                    .headFirst = head_first,
                     .kvCacheSize = kv_cache_size,
                     .kvCacheDtype = kv_cache_dtype,
                     .kvCacheRing = kv_cache_ring,
                     .ropeCfg = rope,
+                    .kHeadOffset = k_head_offset,
+                    .vHeadOffset = v_head_offset,
                 });
             },
             nb::arg("head_dim"),
             nb::arg("num_kv_heads"),
             nb::arg("kv_cache_size"),
+            nb::arg("head_first") = true,
             nb::arg("kv_cache_dtype") = vai::Dtype::Fp16,
             nb::arg("kv_cache_ring") = false,
             nb::arg("rope") = nb::none(),
-            "A KV cache of kv_cache_size rows. Each forward writes K / V [Hkv, Tkv, head_dim] "
-            "(K turned by rope at its position, unless rope is None) from the start "
-            "position, which is the last end_pos unless set_start_pos(), then sets "
-            "end_pos to start + Tkv. outK / outV are the whole cache, an AttentionNode's "
-            "K / V (AttentionNode.set_key_count(this)). K / V may stay out of a forward. "
-            "kv_cache_ring keeps the last positions, the rows rounded up to a multiple of "
-            "256. kv_cache_size 0: no cache, K turned by rope into outK, V passed to outV, "
-            "any leading axes more sequences.")
+            nb::arg("k_head_offset") = 0u,
+            nb::arg("v_head_offset") = 0u,
+            "A KV cache of kv_cache_size rows. Each forward writes token-major K / V "
+            "[Tkv, H, head_dim] (K turned by rope at its position, unless rope is None; K's "
+            "and V's heads k_head_offset / v_head_offset into each row, H the row's heads) "
+            "from the start position, which is the last end_pos unless set_start_pos(), then "
+            "sets end_pos to start + Tkv. outK / outV are the whole cache, an AttentionNode's "
+            "K / V (AttentionNode.set_key_count(this)), [Hkv, rows, head_dim] each with "
+            "head_first, else [rows, Hkv, head_dim]: the AttentionNode's head_first must "
+            "match. K / V may stay out of a forward. kv_cache_ring keeps the last positions, "
+            "the rows rounded up to a multiple of 256. kv_cache_size 0: no cache, K turned by "
+            "rope and V laid out alike into outK / outV, any leading axes more sequences.")
         .def(
             "set_grid_width",
             [](vai::node::CacheManager& self, uint32_t width) {

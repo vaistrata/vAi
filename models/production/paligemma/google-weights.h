@@ -84,7 +84,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadLin(block.ffn.fc2, prefix + "mlp.fc2");
         }
 
-        loadLayerNorm(net.encoder.finalNorm, root + "post_layernorm");
+        if (auto& norm = net.encoder.finalNorm)
+            loadLayerNorm(*norm, root + "post_layernorm");
     }
 
     // Multimodal projector
@@ -122,7 +123,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     }
 
     // Final RMSNorm
-    loadRMSNorm(net.decoder.finalNorm, "language_model.model.norm.weight");
+    if (auto& norm = net.decoder.finalNorm)
+        loadRMSNorm(*norm, "language_model.model.norm.weight");
 
     // LM Head. Gemma ties it to the token embedding, so the checkpoint carries
     // no lm_head tensor of its own. The embedding's sqrt(D) scale lives in the

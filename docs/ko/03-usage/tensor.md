@@ -179,7 +179,7 @@ BF16은 Tensor의 독립적인 Dtype으로 사용하지 않습니다. 목표 Dty
 linear["weight"] = Tensor(parser["fc.weight"], weightDtype);
 ```
 
-Tensor를 Node의 Slot에 대입하는 것만으로 데이터가 Device 버퍼에 전송되지는 않습니다. `NeuralNet`은 최초 실행 준비 과정에서 `persistent` Slot의 가중치를 Device 버퍼로 업로드합니다.
+Tensor를 Node의 Slot에 대입하는 것만으로 데이터가 Device 버퍼에 전송되지는 않습니다. `NeuralNet`은 최초 실행 준비 과정에서 `Persistent` Slot의 가중치를 Device 버퍼로 업로드합니다.
 
 가중치의 업로드 과정에 대한 자세한 내용은 [NeuralNet](neural-net.md)을 참조하십시오.
 
@@ -303,9 +303,9 @@ Staging Buffer는 `HOST_VISIBLE | HOST_COHERENT` 메모리 속성을 사용합�
 
 ### 5.2 가중치 Tensor 업로드
 
-가중치와 같은 `persistent` Tensor는 `NeuralNet::uploadModelParams()`에서 Device 버퍼로 전송합니다.
+가중치와 같은 `Persistent` Tensor는 `NeuralNet::uploadModelParams()`에서 Device 버퍼로 전송합니다.
 
-이 함수는 `persistent` Slot의 Tensor를 검사하고, Device 버퍼가 연결되지 않은 Tensor에 대해 다음 작업을 수행합니다.
+이 함수는 `Persistent` Slot의 Tensor를 검사하고, Device 버퍼가 연결되지 않은 Tensor에 대해 다음 작업을 수행합니다.
 
 1. `BufferPool::requestBuffer()`를 통해 Device 버퍼를 확보합니다.
 2. Host 데이터가 존재하면 `TensorUploader`를 사용하여 전송 명령을 기록합니다.
@@ -512,11 +512,11 @@ Safetensors 파일 로드
   → Device 버퍼 유지
 ```
 
-`NeuralNet::uploadModelParams()`는 `persistent` Slot에 저장된 Tensor를 확인하고, Device 버퍼가 연결되지 않은 경우 버퍼를 확보합니다.
+`NeuralNet::uploadModelParams()`는 `Persistent` Slot에 저장된 Tensor를 확인하고, Device 버퍼가 연결되지 않은 경우 버퍼를 확보합니다.
 
 Host 데이터가 존재하면 `TensorUploader`를 사용하여 Device 버퍼로 전송합니다. 이후 `clearHostData(true)`를 호출하여 Host 데이터를 제거하고 메모리 용량의 반환을 요청합니다.
 
-`persistent` Slot의 Tensor는 일반적인 중간 연산 결과와 달리 Command Buffer 기록 과정에서 초기화되지 않습니다. 따라서 `TensorData`에 대한 참조가 유지되는 동안 Device 버퍼를 계속 사용할 수 있습니다.
+`Persistent` Slot의 Tensor는 일반적인 중간 연산 결과와 달리 Command Buffer 기록 과정에서 초기화되지 않습니다. 따라서 `TensorData`에 대한 참조가 유지되는 동안 Device 버퍼를 계속 사용할 수 있습니다.
 
 이미 Device 버퍼가 연결된 가중치는 `uploadModelParams()`에서 다시 업로드하지 않습니다.
 
@@ -562,7 +562,7 @@ Node::prepare()에서 출력 Shape 결정
 
 이후 출력 Tensor를 연결된 입력 Slot에 전달합니다. 이 과정에서 새로운 데이터를 복사하지 않고 동일한 `TensorData`를 공유합니다.
 
-Node의 GPU 명령을 기록한 후에는 `persistent` Slot을 제외한 Tensor 핸들을 초기화합니다. 다른 참조가 남아 있지 않으면 해당 `TensorData`가 소멸하고 Device 버퍼가 `BufferPool`로 반환됩니다.
+Node의 GPU 명령을 기록한 후에는 `Persistent` Slot을 제외한 Tensor 핸들을 초기화합니다. 다른 참조가 남아 있지 않으면 해당 `TensorData`가 소멸하고 Device 버퍼가 `BufferPool`로 반환됩니다.
 
 **BufferPool로 반환된 Device 버퍼는 즉시 해제되지 않고 이후 연산에서 재사용할 수 있도록 보관됩니다.**
 

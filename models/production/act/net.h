@@ -103,7 +103,7 @@ struct Net : public vai::NeuralNet
     std::vector<float> stateStd;
     std::vector<float> actionMean;   // [actionDim]
     std::vector<float> actionStd;
-    vai::Tensor decoderQuery;   // [H, actionChunk, Dh]
+    vai::Tensor decoderQuery;   // [actionChunk, H, Dh]
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg)
     : NeuralNet(netCfg)
@@ -120,7 +120,7 @@ struct Net : public vai::NeuralNet
           .ffnHiddenDim = modelCfg.ffnHiddenDim,
           .normEps = modelCfg.normEps,
       })
-    , decoderNorm({ .eps = modelCfg.normEps })
+    , decoderNorm({ .eps = modelCfg.normEps, .inPlace = true })
     , actionHead({ .inDim = modelCfg.embedDim, .outDim = modelCfg.actionDim })
     {
         encoder.reserve(modelCfg.numEncoderBlocks);
