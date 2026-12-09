@@ -99,7 +99,7 @@ A quantized tensor is created from float data and then used as it is.
 - **Setting values**: `setFloats()` quantizes FP32 values that are already in memory.
 - **Non-finite values**: A NaN or an infinity cannot be quantized. Reading or setting one throws `std::runtime_error`.
 
-**A quantized tensor takes the operations that keep its blocks whole.** `split()` and the member `concat()` work along the first axis as they do for a float tensor, and `reshape()` takes a shape `[N, K]` with `K` a multiple of 32. They move or share the quants and scales as they are, without quantizing again. `view()`, `permute()` and `setData<T>()` do not accept a quantized tensor, and a quantized tensor is not converted back to a float dtype (`Fp32`, `Fp16`).
+**A quantized tensor takes the operations that keep its blocks whole.** `split()` and the member `concat()` work along the first axis as they do for a float tensor, and `reshape()` takes a shape `[N, K]` with `K` a multiple of 32. They move or share the quants and scales as they are, without quantizing again. `view()` takes whole blocks of rows: a shape `[N, K]` with `K` a multiple of 32, starting a multiple of 64 elements into the tensor. The tensor that `view()` returns reads the quants and scales of its rows in place, and a node that reads it takes both from it. `permute()` and `setData<T>()` do not accept a quantized tensor, and a quantized tensor is not converted back to a float dtype (`Fp32`, `Fp16`).
 
 The quantized dtypes are for weights. [`Linear`](../06-nodes.md#linear) and [`TokenEmbedding`](../06-nodes.md#tokenembedding) read a quantized tensor in their `weight` slot. A model's `wDefaultDtype` and `oDefaultDtype` must remain float dtypes.
 
@@ -147,7 +147,7 @@ Rearrange or concatenate weights on the CPU before the first call. New values se
 | `split()` | Split along the first axis | New copy for each piece. Requires CPU data |
 | `concat()` | Concatenate along the first axis | New copy. Requires CPU data |
 
-A [quantized tensor](#23-quantized-dtypes) takes `reshape()`, `split()` and `concat()`. `view()` and `permute()` apply to tensors with a float dtype only.
+A [quantized tensor](#23-quantized-dtypes) takes `reshape()`, `split()`, `concat()` and a `view()` over whole blocks of rows. `permute()` applies to tensors with a float dtype only.
 
 The element count of a `view()` can differ from the source.
 

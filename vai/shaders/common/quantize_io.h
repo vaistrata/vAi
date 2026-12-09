@@ -16,10 +16,13 @@
 // Whether dtype `t` is a quantized one: a float dtype and DTYPE_NONE are not.
 #define IS_QUANTIZED(t) ((t) == DTYPE_Q8 || (t) == DTYPE_Q4)
 
-// The scale of element `e` of a quantized [R, K] of dtype Q (DTYPE_Q8 / DTYPE_Q4), as an fp16
-// index: past the quants, a byte each as Qint8 and half as Qint4. K is whole blocks, so blocks
+// The scale of element `e` of a quantized [R, K], as an index into `scales`, the float16_t
+// alias of its binding: the R * K / QUANTIZE_BLOCK scales end the bound range, which a view's
+// quants do not reach. The range is bound in whole 4-byte words, as a driver may round it up
+// to them, so an odd number of scales ends one fp16 short of it. K is whole blocks, so blocks
 // follow element order.
-#define SCALE_INDEX(Q, R, K, e) (((Q) == DTYPE_Q4 ? (R) * (K) / 4u : (R) * (K) / 2u) + (e) / QUANTIZE_BLOCK)
+#define SCALE_INDEX(scales, R, K, e) \
+    (uint((scales).length()) - (((R) * (K) / QUANTIZE_BLOCK + 1u) & ~1u) + (e) / QUANTIZE_BLOCK)
 
 // Read quant `e` from an int[] buffer of int8 quants as float.
 #define READ_I8(buf, e) float(bitfieldExtract((buf)[(e) >> 2], int(8u * ((e) & 3u)), 8))

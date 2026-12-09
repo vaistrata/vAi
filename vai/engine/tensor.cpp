@@ -541,7 +541,7 @@ Tensor& Tensor::setFloats(std::vector<float>&& inData)
 
 Tensor& Tensor::setFloats(const float* inData)
 {
-    VAI_ASSERT(validShape() && baseOffset_ == 0);
+    VAI_ASSERT(validShape() && baseOffset_ == 0 && scaleOffset_ == 0);
     VAI_ASSERT(!isQuantized(data_->dtype_) || (shape_.size() == 2 && shape_[1] % quantizeBlock == 0));
     const size_t count = numElements();
 
@@ -572,6 +572,7 @@ Tensor& Tensor::downloadToHost()
 {
     VAI_ASSERT(data_ && data_->buffer_);
     VAI_ASSERT(data_->lastSubmission_.second && "downloadToHost(): tensor is not a forward output");
+    VAI_ASSERT(scaleOffset_ == 0);
 
     if (data_->hostSyncedAt_ != data_->lastSubmission_)
     {

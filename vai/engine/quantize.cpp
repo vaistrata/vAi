@@ -150,20 +150,13 @@ bool quantizeBlocks(uint32_t bits, const float* src, size_t count, void* buffer,
 
 
 void copyQuantized(
-    uint32_t bits, const void* src, size_t srcTotal, size_t srcFirst, void* dst, size_t dstTotal, size_t dstFirst,
-    size_t count)
+    uint32_t bits, const void* srcQuants, const void* srcScales, void* dstQuants, void* dstScales, size_t count)
 {
     VAI_ASSERT(bits == 8 || bits == 4);
-    VAI_ASSERT(count % quantizeBlock == 0 && srcFirst % quantizeBlock == 0 && dstFirst % quantizeBlock == 0);
-    VAI_ASSERT(srcFirst + count <= srcTotal && dstFirst + count <= dstTotal);
+    VAI_ASSERT(count % quantizeBlock == 0);
 
-    auto from = static_cast<const int8_t*>(src);
-    auto to = static_cast<int8_t*>(dst);
-    std::copy_n(from + quantBytes(bits, srcFirst), quantBytes(bits, count), to + quantBytes(bits, dstFirst));
-
-    auto fromScales = reinterpret_cast<const uint16_t*>(from + quantBytes(bits, srcTotal));
-    auto toScales = reinterpret_cast<uint16_t*>(to + quantBytes(bits, dstTotal));
-    std::copy_n(fromScales + srcFirst / quantizeBlock, count / quantizeBlock, toScales + dstFirst / quantizeBlock);
+    std::copy_n(static_cast<const int8_t*>(srcQuants), quantBytes(bits, count), static_cast<int8_t*>(dstQuants));
+    std::copy_n(static_cast<const uint16_t*>(srcScales), count / quantizeBlock, static_cast<uint16_t*>(dstScales));
 }
 
 

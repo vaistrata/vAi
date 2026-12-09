@@ -8,7 +8,7 @@
  W [N, K] and X = inQuant [M, K] are int8 quants, four per int32 word (inQuant
  comes from quantize.comp). A thread's chunk is K_PER_ITER = 8 quants, two
  dotPacked4x8EXT products in int32, then scaled by the chunk's two fp16 scales
- dW and dX, which follow the quants in W's and inQuant's buffers
+ dW and dX, which W's and inQuant's buffers end with
  (quantize_io.h). A workgroup owns wgN N positions and its threads split K; the
  partials reduce as in linear-slab, and thread 0 stores with the bias, the
  activation, s and the residual, read as there (bias B typeB, residual R typeO,
@@ -52,9 +52,9 @@ const uint K_PER_ITER = 8;    // quants per thread per iteration: two activation
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32  { float bO_f32[]; };
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F16  { float16_t bO_f16[]; };
 layout(set = 0, binding = 1) readonly buffer IN_QUANT_BUF { int bInQuant[]; };         // inQuant [M, K] as words
-layout(set = 0, binding = 1) readonly buffer IN_SCALE_BUF { float16_t bInScale[]; };   // the same buffer: its scales follow the quants
+layout(set = 0, binding = 1) readonly buffer IN_SCALE_BUF { float16_t bInScale[]; };   // the same buffer: its scales
 layout(set = 0, binding = 2) readonly buffer W_BUF        { int bW[]; };               // weight [N, K] as words
-layout(set = 0, binding = 2) readonly buffer W_SCALE_BUF  { float16_t bWScale[]; };    // the same buffer: its scales follow the quants
+layout(set = 0, binding = 2) readonly buffer W_SCALE_BUF  { float16_t bWScale[]; };    // the same buffer: its scales
 layout(set = 0, binding = 3) readonly buffer BIAS_BUF_32 { float bBias_f32[]; };
 layout(set = 0, binding = 3) readonly buffer BIAS_BUF_16 { float16_t bBias_f16[]; };
 layout(set = 0, binding = 4) readonly buffer R_BUF_F32 { float bR_f32[]; };
@@ -104,7 +104,7 @@ void dotKChunk(inout float sums[M][wgN], uint n0, uint nCount, uint tid, uint it
     {
         const uint  xw = (j * K + k0) >> 2;
         const int   x0 = bInQuant[xw], x1 = bInQuant[xw + 1];
-        const float dx = float(bInScale[SCALE_INDEX(DTYPE_Q8, M, K, j * K + k0)]);
+        const float dx = float(bInScale[SCALE_INDEX(bInScale, M, K, j * K + k0)]);
 
         uint wRow = n0 * K;
         [[unroll]] for (uint n = 0; n < nCount; n++)
@@ -112,7 +112,7 @@ void dotKChunk(inout float sums[M][wgN], uint n0, uint nCount, uint tid, uint it
             if (glu > 1u)   // a gate and its up are a block apart
                 wRow = rowOf(n0 + n) * K;
             const int   q  = dotChunk(wRow + k0, x0, x1);
-            const float dw = float(bWScale[SCALE_INDEX(quantize, N, K, wRow + k0)]);
+            const float dw = float(bWScale[SCALE_INDEX(bWScale, N, K, wRow + k0)]);
             sums[j][n] += float(q) * dw * dx;
             wRow += K;
         }

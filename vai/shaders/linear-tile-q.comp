@@ -6,8 +6,8 @@
 
      M = flattened batch, N = outDim, K = inDim
      W [N, K] and X = inQuant [M, K] are int8 quants, four per int32 word
-     (inQuant comes from quantize.comp; the scales dX and dW follow the quants
-     in inQuant's and W's buffers, quantize_io.h). A Qint4 W is staged as the
+     (inQuant comes from quantize.comp; the scales dX and dW end inQuant's
+     and W's buffers, quantize_io.h). A Qint4 W is staged as the
      same byte words, the 8 taken off its quants. A k-block is one block of 32
      (wgK == 32): a workgroup stages the block's W rows and inQuant rows as
      words and each row's scale, and every thread accumulates a tM x tN
@@ -52,9 +52,9 @@ const uint SHMEM_STRIDE = WORDS + 1;    // +1 keeps a row's reads off one bank
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
 layout(set = 0, binding = 1) readonly buffer IN_QUANT_BUF { int bInQuant[]; };         // inQuant [M, K] as words
-layout(set = 0, binding = 1) readonly buffer IN_SCALE_BUF { float16_t bInScale[]; };   // the same buffer: its scales follow the quants
+layout(set = 0, binding = 1) readonly buffer IN_SCALE_BUF { float16_t bInScale[]; };   // the same buffer: its scales
 layout(set = 0, binding = 2) readonly buffer W_BUF        { int bW[]; };               // weight [N, K] as words
-layout(set = 0, binding = 2) readonly buffer W_SCALE_BUF  { float16_t bWScale[]; };    // the same buffer: its scales follow the quants
+layout(set = 0, binding = 2) readonly buffer W_SCALE_BUF  { float16_t bWScale[]; };    // the same buffer: its scales
 
 layout(push_constant) uniform PushConstants {
     uint M;
@@ -89,7 +89,7 @@ void W_to_tileA(const uint pos_a, const uint row, const uint col, const uint idx
         tileA[col * SHMEM_STRIDE + row * 2 + 1] = live ? bW[2 * idx + 1] : 0;
     }
     if (row == 0)
-        tileAs[col] = live ? float(bWScale[SCALE_INDEX(quantize, N, K, idx_n * K + block)]) : 0.0;
+        tileAs[col] = live ? float(bWScale[SCALE_INDEX(bWScale, N, K, idx_n * K + block)]) : 0.0;
 }
 
 void inQuant_to_tileB(const uint pos_b, const uint row, const uint col, const uint idx_m, const uint block)
@@ -99,7 +99,7 @@ void inQuant_to_tileB(const uint pos_b, const uint row, const uint col, const ui
     tileB[col * SHMEM_STRIDE + row * 2    ] = live ? bInQuant[2 * idx    ] : 0;
     tileB[col * SHMEM_STRIDE + row * 2 + 1] = live ? bInQuant[2 * idx + 1] : 0;
     if (row == 0)
-        tileBs[col] = live ? float(bInScale[SCALE_INDEX(DTYPE_Q8, M, K, idx_m * K + block)]) : 0.0;
+        tileBs[col] = live ? float(bInScale[SCALE_INDEX(bInScale, M, K, idx_m * K + block)]) : 0.0;
 }
 
 void main()

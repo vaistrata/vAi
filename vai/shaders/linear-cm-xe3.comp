@@ -164,7 +164,7 @@ void loadQuantB(out MAT_B b, uint j, uint n, uint kb)
     if ((kb >> 7) != quantScalesAt[j])
     {
         quantScalesAt[j] = kb >> 7;
-        quantScales[j] = (n < N) ? bW_v2[SCALE_INDEX(quantize, N, K, e & ~127u) >> 2] : ivec2(0);
+        quantScales[j] = (n < N) ? bW_v2[SCALE_INDEX(bW, N, K, e & ~127u) >> 2] : ivec2(0);
     }
     const uint si = (kb >> 5) & 3u;
     const float scale = float(unpackFloat2x16(uint(quantScales[j][si >> 1]) >> (16u * (si & 1u))).x);

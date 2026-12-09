@@ -30,7 +30,7 @@ layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;   // I (input) dtype
 layout(set = 0, binding = 0) readonly buffer I_BUF_4F32 { vec4 bI_4f32[]; };
 layout(set = 0, binding = 0) readonly buffer I_BUF_4F16 { f16vec4 bI_4f16[]; };
 layout(set = 0, binding = 1) writeonly buffer IN_QUANT_BUF { int bInQuant[]; };
-layout(set = 0, binding = 1) writeonly buffer IN_SCALE_BUF { float16_t bInScale[]; };   // the same buffer: its scales follow the quants
+layout(set = 0, binding = 1) writeonly buffer IN_SCALE_BUF { float16_t bInScale[]; };   // the same buffer: its scales
 
 layout(push_constant) uniform PushConstants {
     uint numBlocks;   // M * K / 32
@@ -77,5 +77,5 @@ void main()
     const vec4 q = roundEven(x * id);
     bInQuant[block * 8u + lane] = pack4(q);
     if (lane == 0u)
-        bInScale[SCALE_INDEX(DTYPE_Q8, numBlocks, QUANTIZE_BLOCK, block * QUANTIZE_BLOCK)] = float16_t(d);   // inQuant as numBlocks rows of one block
+        bInScale[SCALE_INDEX(bInScale, numBlocks, QUANTIZE_BLOCK, block * QUANTIZE_BLOCK)] = float16_t(d);   // inQuant as numBlocks rows of one block
 }

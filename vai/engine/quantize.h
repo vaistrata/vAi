@@ -20,11 +20,9 @@ size_t quantizedBytes(uint32_t bits, size_t count) noexcept;
 // quantized `count` fp32 values. Returns false if a value is not finite.
 bool quantizeBlocks(uint32_t bits, const float* src, size_t count, void* buffer, size_t total, size_t first);
 
-// Copies elements [srcFirst, srcFirst + count) of a buffer laid out for `srcTotal`,
-// their quants and their scales, to element `dstFirst` of one laid out for `dstTotal`.
+// Copies `count` elements' quants and scales from where they lie to where they go.
 void copyQuantized(
-    uint32_t bits, const void* src, size_t srcTotal, size_t srcFirst, void* dst, size_t dstTotal, size_t dstFirst,
-    size_t count);
+    uint32_t bits, const void* srcQuants, const void* srcScales, void* dstQuants, void* dstScales, size_t count);
 
 }   // namespace vai
 

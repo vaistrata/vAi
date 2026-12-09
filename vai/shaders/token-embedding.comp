@@ -52,7 +52,7 @@ layout(push_constant) uniform PushConstants {
 float readW(uint i)
 {
     if (IS_QUANTIZED(quantize))
-        return READ_QUANT(quantize, bW_i32, i) * float(bW_f16[SCALE_INDEX(quantize, V, D, i)]);
+        return READ_QUANT(quantize, bW_i32, i) * float(bW_f16[SCALE_INDEX(bW_f16, V, D, i)]);
     return (typeW == DTYPE_F32) ? bW_f32[i] : float(bW_f16[i]);
 }
 float readPosW(uint i) { return (typeW == DTYPE_F32) ? bPosW_f32[i] : float(bPosW_f16[i]); }

@@ -60,9 +60,9 @@ void main()
     if (typeW == DTYPE_F32)      bD_f32[e] = bW_f32[src * K + k];
     else if (typeW == DTYPE_F16) bD_f16[e] = bW_f16[src * K + k];
     else if (k < rowWords)       bD_i32[n * rowWords + k] = bW_i32[src * rowWords + k];
-    else   // a scale: they follow the quants, from fp16 index 2 * N * rowWords
+    else   // a scale: each buffer ends with its own
     {
-        const uint s = 2u * N * rowWords + k - rowWords;
-        bD_f16[n * rowScales + s] = bW_f16[src * rowScales + s];
+        const uint block = k - rowWords;
+        bD_f16[SCALE_INDEX(bD_f16, N, K, n * K) + block] = bW_f16[SCALE_INDEX(bW_f16, N, K, src * K) + block];
     }
 }
