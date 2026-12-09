@@ -132,7 +132,7 @@ struct ActionDiTBlock : public vai::NodeGroup
     vai::node::Identity cond;
     std::array<vai::node::Slice, 2> condRows;   // [scale], [shift]
     vai::node::LayerNorm norm1;
-    std::optional<vai::group::MultiHeadAttention<>> selfAttn;
+    std::optional<vai::group::MultiHeadAttention<vai::QkvLayout::Fused>> selfAttn;   // to_q, to_k, to_v stacked
     std::optional<CrossAttention> crossAttn;
     vai::node::LayerNorm norm3;
     vai::group::FeedForward ffn;

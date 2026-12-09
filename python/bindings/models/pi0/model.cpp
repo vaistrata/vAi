@@ -185,7 +185,7 @@ void bindPi0(nb::module_& m)
                auto& model = nb::cast<pi0::Net&>(self);
                const char* who = "Pi0Model.prefill";
                vai::Tensor img = stageInput(self, "inImages", images, who);
-               vai::Tensor ids = stageInput(self, "inPromptTokens", prompt_token_ids, who);
+               vai::Tensor ids = stageInput(self, "inPromptTokenIds", prompt_token_ids, who);
                vai::Tensor st = stageInput(self, "inState", state, who);
                checkPrefill(model, img, ids, st);
                nb::gil_scoped_release rel;   // waits the previous forward
@@ -267,7 +267,7 @@ void bindPi0(nb::module_& m)
             "The K/V width: the cache and what feeds it.");
 
     // The graph is built in C++, out of sight of the Python input()/output().
-    declareBoundaries(cls, {"inImages", "inPromptTokens", "inState", "inStateToken", "inActions"},
+    declareBoundaries(cls, {"inImages", "inPromptTokenIds", "inState", "inStateToken", "inActions"},
                       {"outStateToken", "outActions"});
 
     m.def("pi0_sample_noise",

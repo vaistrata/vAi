@@ -66,7 +66,7 @@ In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [N
 
 ```cpp
 input("inImages") - patchEmbed - visionEncoder - projector - mergeCameras - "in0"/catCamsPrompt;
-input("inPromptTokens")                                     - promptEmbed - "in1"/catCamsPrompt;
+input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
 catCamsPrompt - languageEncoder;
 
 input("inState") - stateProj - output("outStateToken");

@@ -146,7 +146,7 @@ struct Net : public vai::NeuralNet
     {
         // clang-format off
         input("inImages") - patchEmbed - visionEncoder - projector - mergeCameras - "in0"/catCamsPrompt;
-        input("inPromptTokens")                                     - promptEmbed - "in1"/catCamsPrompt;
+        input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
         catCamsPrompt - languageEncoder;
 
         input("inState") - stateProj - output("outStateToken");
@@ -196,7 +196,7 @@ struct Net : public vai::NeuralNet
         languageEncoder.resetCache();
         stepTimeBias.rewind();
 
-        (*this)({ { "inImages", images }, { "inPromptTokens", promptTokenIds }, { "inState", state } },
+        (*this)({ { "inImages", images }, { "inPromptTokenIds", promptTokenIds }, { "inState", state } },
                 { { "outStateToken", &stateToken_ } },
                 false);
     }

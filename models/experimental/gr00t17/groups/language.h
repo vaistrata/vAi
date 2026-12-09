@@ -1,5 +1,5 @@
-#ifndef EXPERIMENTAL_GR00T17_GROUPS_TRANSFORMER_H
-#define EXPERIMENTAL_GR00T17_GROUPS_TRANSFORMER_H
+#ifndef EXPERIMENTAL_GR00T17_GROUPS_LANGUAGE_H
+#define EXPERIMENTAL_GR00T17_GROUPS_LANGUAGE_H
 
 #include "vai/groups/transformer.h"
 #include "vai/nodes/index-copy.h"
@@ -9,11 +9,12 @@
 
 namespace model::experimental::gr00t17::group {
 
-using TransformerBlock = vai::group::TransformerBlock<vai::TransformerType::Default, vai::QkvLayout::Separate>;
+// The loader stacks q_proj, k_proj and v_proj into one weight, hence the Fused layout.
+using TransformerBlock = vai::group::TransformerBlock<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
-// Transformer - the backbone's Qwen3 decoder cut at its last kept block: the blocks and DeepStack
+// LanguageEncoder - the backbone's Qwen3 decoder cut at its last kept block: the blocks and DeepStack
 // Input: in0 [T, embedDim]
 //        deep0.. [B * tokensPerImage, embedDim], one DeepStack tap each
 // Output: out0 [T, embedDim], every row, the last block's output
@@ -27,7 +28,7 @@ using TransformerBlock = vai::group::TransformerBlock<vai::TransformerType::Defa
 // RoPE rotates by the positions the model writes per token: an image's tokens
 // share a row, so positions run behind the token index.
 /////////////////////////////////////////////////////////////////////////////////////////
-struct Transformer : public vai::NodeGroup
+struct LanguageEncoder : public vai::NodeGroup
 {
     std::vector<TransformerBlock> blocks;
     std::vector<vai::node::IndexCopy> deepAdds;
@@ -38,7 +39,7 @@ struct Transformer : public vai::NodeGroup
         uint32_t deepstackCount;
     };
 
-    Transformer(Config config)
+    LanguageEncoder(Config config)
     {
         const vai::TransformerConfig& base = config.base;
         VAI_ASSERT(config.deepstackCount < base.nBlocks);
@@ -90,4 +91,4 @@ struct Transformer : public vai::NodeGroup
 
 }   // namespace model::experimental::gr00t17::group
 
-#endif   // EXPERIMENTAL_GR00T17_GROUPS_TRANSFORMER_H
+#endif   // EXPERIMENTAL_GR00T17_GROUPS_LANGUAGE_H

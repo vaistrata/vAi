@@ -66,7 +66,7 @@ vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은
 
 ```cpp
 input("inImages") - patchEmbed - visionEncoder - projector - mergeCameras - "in0"/catCamsPrompt;
-input("inPromptTokens")                                     - promptEmbed - "in1"/catCamsPrompt;
+input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
 catCamsPrompt - languageEncoder;
 
 input("inState") - stateProj - output("outStateToken");

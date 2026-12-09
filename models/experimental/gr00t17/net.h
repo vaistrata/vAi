@@ -9,8 +9,8 @@
 
 #include "config.h"
 #include "groups/action.h"
-#include "groups/transformer.h"
-#include "groups/vision-encoder.h"
+#include "groups/language.h"
+#include "groups/vision.h"
 #include "vai/groups/feed-forward.h"
 #include "vai/groups/transformer.h"
 #include "vai/nodes/concat.h"
@@ -32,7 +32,8 @@
 namespace model::experimental::gr00t17 {
 
 
-using VlSelfAttention = vai::group::Transformer<vai::TransformerType::Classic>;
+// The loader stacks to_q, to_k and to_v into one weight, hence the Fused layout.
+using VlSelfAttention = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -133,6 +134,9 @@ private:
 
 struct RuntimeConfig
 {
+    std::vector<uint32_t> promptTokenIds;   // the prompt, its image placeholders expanded
+    uint32_t imageWidth = 0;                // every camera frame's, a multiple of 32
+    uint32_t imageHeight = 0;               // ... and its height
     uint32_t maxTokens = 1024;   // backbone tokens, images and text, the prompt buffers hold
     uint32_t actionChunk = 0;    // 0: the model's (trained) chunk, which is advised; > 0: override
     uint32_t denoiseSteps = 4;
@@ -146,10 +150,9 @@ struct Net : public vai::NeuralNet
     uint32_t actionChunk;   // runtimeCfg's, or the model's when it is 0
 
     group::VisionEncoder visionEncoder;
-    vai::node::IndexCopy imageCopy;
-
     vai::node::TokenEmbedding embedding;
-    group::Transformer languageEncoder;
+    vai::node::IndexCopy imageCopy;
+    group::LanguageEncoder languageEncoder;
 
     vai::node::LayerNorm vlln;         // the action head's norm on the backbone's tokens
     VlSelfAttention vlSelfAttention;   // no position encoding, no mask: a set of tokens
@@ -174,11 +177,13 @@ struct Net : public vai::NeuralNet
     eva::Buffer textIndex;        // the text tokens' rows
     eva::Buffer tokenPositions;   // [T, 3], each token's MRoPE (t, h, w)
 
+    vai::Tensor promptTokens;   // [T] runtimeCfg's prompt, which every prefill reads
+
     // What the prefill leaves for the denoise steps.
     vai::Tensor stateFeatures;           // [1, action.embedDim]
     vai::Tensor textKvOut, imageKvOut;   // textKv's and imageKv's outputs
 
-    Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
+    Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg)
     : NeuralNet(netCfg)
     , modelCfg(modelCfg)
     , runtimeCfg(runtimeCfg)
@@ -254,8 +259,8 @@ struct Net : public vai::NeuralNet
         }
 
         // clang-format off
-        input("inImages") - visionEncoder - "src"/imageCopy;
-        input("inTokenIds") - embedding -   "in0"/imageCopy - languageEncoder;
+        input("inImages") -       visionEncoder - "src"/imageCopy;
+        input("inPromptTokenIds") - embedding - "in0"/imageCopy - languageEncoder;
         for (size_t j = 0; j < modelCfg.deepstack.size(); ++j)
         {
             const std::string tap = "deep" + std::to_string(j);
@@ -283,8 +288,8 @@ struct Net : public vai::NeuralNet
 
         input("inStateFeatures") -                      "in0"/catStateActions;
         input("inActions") -            actionEncoder - "in1"/catStateActions;
-        input("inActions") - "residual"/actionDecoder;
         catStateActions - actionDiT -   actionDecoder - output("outActions");
+        input("inActions") - "residual"/actionDecoder;
         // clang-format on
 
         causalMask = vai::createCausalMask(device(), 1);
@@ -299,37 +304,34 @@ struct Net : public vai::NeuralNet
         languageEncoder.setPositions(tokenPositions);
 
         actionDecoder.fc2.setODtype(vai::Dtype::Fp32, dtypeKey());
+
+        init();
     }
 
-    // Input: images [B, C, H, W], every camera frame of the observation, H and W
-    //        multiples of 32. promptTokenIds [T], on the host. state [1, stateDim],
-    //        normalized and padded.
-    // Images must match placeholder blocks in prompt order.
-    void prefill(const vai::Tensor& images, const vai::Tensor& promptTokenIds, const vai::Tensor& state)
+    // Lays out what runtimeCfg's prompt and image size fix, for every prefill to read:
+    // each token's MRoPE position, the image and text tokens' rows, and the ViT's grid
+    // width. The constructor calls it; call it again after changing either.
+    void init()
     {
-        VAI_ASSERT(promptTokenIds.hasHostData());
+        const std::vector<uint32_t>& promptIds = runtimeCfg.promptTokenIds;
+        const uint32_t total = uint32_t(promptIds.size());
+        VAI_ASSERT(total > 0 && total <= runtimeCfg.maxTokens);
 
-        const auto& shape = images.shape();
         const uint32_t pixelsPerToken = modelCfg.patchSize * modelCfg.mergeSize;
-        VAI_ASSERT(shape.size() == 4 && shape[0] == modelCfg.embodiment.frameCount());
-        VAI_ASSERT(shape[1] == 3);
-        VAI_ASSERT(shape[2] % pixelsPerToken == 0 && shape[3] % pixelsPerToken == 0);
-
-        const uint32_t total = promptTokenIds.shape()[0];
-        VAI_ASSERT(total <= runtimeCfg.maxTokens);
+        VAI_ASSERT(runtimeCfg.imageWidth % pixelsPerToken == 0 && runtimeCfg.imageHeight % pixelsPerToken == 0);
 
         sync();   // The GPU may still be reading the positions and the indexes.
 
         // A text token takes the next position on all three axes. An image's tokens
         // share t, spread over h and w by their row and column of its th x tw token
         // grid, and move the text after them on by the longer side.
-        const uint32_t* ids = static_cast<const uint32_t*>(promptTokenIds.hostData());
+        const uint32_t* ids = promptIds.data();
         uint32_t* pos = (uint32_t*)tokenPositions.map();
         uint32_t* imageRows = (uint32_t*)imageIndex.map();
         uint32_t* textRows = (uint32_t*)textIndex.map();
-        const uint32_t imageCount = shape[0];
-        const uint32_t th = shape[2] / pixelsPerToken;
-        const uint32_t tw = shape[3] / pixelsPerToken;
+        const uint32_t imageCount = modelCfg.embodiment.frameCount();
+        const uint32_t th = runtimeCfg.imageHeight / pixelsPerToken;
+        const uint32_t tw = runtimeCfg.imageWidth / pixelsPerToken;
         const uint32_t tokensPerImage = th * tw;
 
         uint32_t textCount = 0;
@@ -374,10 +376,22 @@ struct Net : public vai::NeuralNet
         textTokens.setIndex(textIndex, textCount);
         imageTokens.setIndex(imageIndex, imageCount * tokensPerImage);
 
+        promptTokens = vai::Tensor({ total }).setData(ids);
+    }
+
+    // Input: images [B, C, H, W], every camera frame of the observation, H and W
+    //        runtimeCfg's. state [1, stateDim], normalized and padded.
+    // Images must match the prompt's placeholder blocks in order.
+    void prefill(const vai::Tensor& images, const vai::Tensor& state)
+    {
+        const auto& shape = images.shape();
+        VAI_ASSERT(shape.size() == 4 && shape[0] == modelCfg.embodiment.frameCount());
+        VAI_ASSERT(shape[1] == 3 && shape[2] == runtimeCfg.imageHeight && shape[3] == runtimeCfg.imageWidth);
+
         // clang-format off
         (*this)({
             { "inImages", images },
-            { "inTokenIds", promptTokenIds },
+            { "inPromptTokenIds", promptTokens },
             { "inState", state },
         }, {
             { "outStateFeatures", &stateFeatures },

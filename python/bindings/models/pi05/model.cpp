@@ -189,7 +189,7 @@ void bindPi05(nb::module_& m)
                auto& model = nb::cast<pi05::Net&>(self);
                const char* who = "Pi05Model.prefill";
                vai::Tensor img = stageInput(self, "inImages", images, who);
-               vai::Tensor ids = stageInput(self, "inPromptTokens", prompt_token_ids, who);
+               vai::Tensor ids = stageInput(self, "inPromptTokenIds", prompt_token_ids, who);
                checkPrefill(model, img, ids);
                nb::gil_scoped_release rel;   // waits the previous forward
                model.prefill(img, ids);
@@ -266,7 +266,7 @@ void bindPi05(nb::module_& m)
             "The K/V width: the cache and what feeds it.");
 
     // The graph is built in C++, out of sight of the Python input()/output().
-    declareBoundaries(cls, {"inImages", "inPromptTokens", "inActions"}, {"outActions"});
+    declareBoundaries(cls, {"inImages", "inPromptTokenIds", "inActions"}, {"outActions"});
 
     m.def("pi05_make_prompt",
           [](const std::string& task, std::vector<float> state)

@@ -59,7 +59,7 @@ struct PrefillNet : public vai::NeuralNet
     {
         // clang-format off
         input("inImages") - patchEmbed - visionEncoder - projector - mergeCameras - "in0"/catCamsPrompt;
-        input("inPromptTokens")                                     - promptEmbed - "in1"/catCamsPrompt;
+        input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
         catCamsPrompt - languageEncoder;
         // clang-format on
 
@@ -82,7 +82,7 @@ struct PrefillNet : public vai::NeuralNet
         prefixLength_ = cameras * modelCfg.numPatches() + promptTokenIds.shape()[0];
         languageEncoder.resetCache();
 
-        (*this)({ { "inImages", images }, { "inPromptTokens", promptTokenIds } }, {}, false);
+        (*this)({ { "inImages", images }, { "inPromptTokenIds", promptTokenIds } }, {}, false);
     }
 };
 
