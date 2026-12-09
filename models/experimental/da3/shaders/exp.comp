@@ -1,0 +1,41 @@
+/*=============================================================================
+ exp.comp:
+     O[i] = exp(I[i]) + offset     (element-wise)
+
+ - Turns the head's logits into depth (offset 0) and confidence (offset 1).
+ - O (typeO) and I (typeI) are fp32 or fp16, accessed through same-binding
+   buffer aliases. The exponential itself is always fp32.
+
+ Dispatch (host): one thread per element, workgroups past the x limit folded
+ into (x, y): i = y * (numX * 256) + x * 256 + local.
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "common/spec_constants.h"
+
+layout(local_size_x = 256) in;
+
+layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;   // O (output) dtype
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;   // I (input) dtype
+
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float bO_f32[]; };
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
+layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F32 { float bI_f32[]; };
+layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F16 { float16_t bI_f16[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint N;         // elements
+    float offset;   // added to exp(I)
+};
+
+float readI(uint i)          { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+
+void main()
+{
+    const uint i = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
+    if (i >= N) return;
+
+    writeO(i, exp(readI(i)) + offset);
+}
