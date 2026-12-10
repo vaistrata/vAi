@@ -581,10 +581,11 @@ void main()
                 {
                     float rm = subgroupMax(rowMax[k]) + QK_MAX_OFFSET;   // exact per tile
                     float mPrev = m[k];
-                    // PERSISTENT_O: keep the reference until the tile outgrows it (first
-                    // tile: mPrev = -1e30, so it moves and corr = 0).
+                    // PERSISTENT_O: keep the reference until the tile outgrows it. A row's first
+                    // keys (mPrev still -1e30) find l and O at 0 and keep corr = 1, so corr < 1
+                    // means the reference moved, and 0 that it jumped past 126 (log2).
                     m[k] = PERSISTENT_O ? ((rm > mPrev + RESCALE_LOG2) ? rm : mPrev) : max(rm, mPrev);
-                    corr[k] = exp2(mPrev - m[k]);
+                    corr[k] = (PERSISTENT_O && mPrev == -1e30) ? 1.0 : exp2(mPrev - m[k]);
                     l[k] *= corr[k];
                 }
                 if (PERSISTENT_O && lane == 0u)
@@ -650,14 +651,14 @@ void main()
             }
             else if (PERSISTENT_O)
             {
-                // Rescale my O chunks if any row's reference moved (0 < corr < 1): workgroup-uniform, a
-                // chunk round-trips through s_s (S^T reads are done).
+                // Rescale my O chunks if any row's reference moved (corr < 1; an underflowed 0 drops the
+                // old O): workgroup-uniform, a chunk round-trips through s_s (S^T reads are done).
                 bool rescale = false;
                 [[unroll]] for (uint q = 0u; q < wgRows / 4u; ++q)
                 {
                     const vec4 c4 = s_s[CORR_BASE + q];
                     [[unroll]] for (uint k = 0u; k < 4u; ++k)
-                        rescale = rescale || (c4[k] > 0.0 && c4[k] < 1.0);
+                        rescale = rescale || c4[k] < 1.0;
                 }
                 if (rescale)
                     [[unroll]] for (uint i = 0u; i < OC_PER_SG; ++i)
