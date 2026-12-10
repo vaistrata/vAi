@@ -169,9 +169,10 @@ plugins:
                 - 커스텀 노드와 커널 작성: ko/05-build/nodes.md
             - 기여하기:
                 - ko/contributing/README.md
+                - 기여 절차와 자동 검사: ko/contributing/workflow.md
                 - 모델 기여 규칙: ko/contributing/models.md
-                - 노드 기여 규칙: ko/contributing/nodes.md
                 - 그룹 기여 규칙: ko/contributing/groups.md
+                - 노드 기여 규칙: ko/contributing/nodes.md
             - 엔진 내부:
                 - ko/07-engine/README.md
                 - 그래프와 실행 경로: ko/07-engine/graph.md
