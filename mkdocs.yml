@@ -165,8 +165,8 @@ plugins:
             - 직접 만들기:
                 - ko/05-build/README.md
                 - 커스텀 모델 작성: ko/05-build/models.md
-                - 커스텀 노드와 커널 작성: ko/05-build/nodes.md
                 - 커스텀 그룹 작성: ko/05-build/groups.md
+                - 커스텀 노드와 커널 작성: ko/05-build/nodes.md
             - 기여하기:
                 - ko/contributing/README.md
                 - 모델 기여 규칙: ko/contributing/models.md
