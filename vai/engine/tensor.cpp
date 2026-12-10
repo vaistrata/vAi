@@ -353,7 +353,8 @@ Tensor::Tensor(const SafetensorRef& ref, Dtype targetDtype)
 : data_(std::make_shared<TensorData>(targetDtype==Dtype::None ? dtypeFromString(ref.getDataType()) : targetDtype))
 {
     shape_ = ref.getShape();
-    VAI_ASSERT(!isQuantized(dtype()) || (shape_.size() == 2 && shape_[1] % quantizeBlock == 0));
+    if (isQuantized(dtype()) && (shape_.size() != 2 || shape_[1] % quantizeBlock != 0))
+        data_ = std::make_shared<TensorData>(Dtype::Fp16);   // what a quantized dtype cannot hold
 
     const std::string storedType = ref.getDataType();
     const size_t count    = numElements();
@@ -401,7 +402,9 @@ Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype)
         sizes.push_back(ref.byteSize());
     }
 
-    VAI_ASSERT(!isQuantized(targetDtype) || (shape.size() == 2 && shape[1] % quantizeBlock == 0));
+    if (isQuantized(targetDtype) && (shape.size() != 2 || shape[1] % quantizeBlock != 0))
+        targetDtype = Dtype::Fp16;   // what a quantized dtype cannot hold
+
     Tensor out(shape, targetDtype);
     HostBuffer& host = out.data_->hostData_;
     host.resize(out.numBytes());
@@ -436,7 +439,9 @@ Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targe
     const size_t srcBytes  = size_t(end - begin) * rowBytes;
 
     shape[0] = end - begin;
-    VAI_ASSERT(!isQuantized(targetDtype) || (shape.size() == 2 && shape[1] % quantizeBlock == 0));
+    if (isQuantized(targetDtype) && (shape.size() != 2 || shape[1] % quantizeBlock != 0))
+        targetDtype = Dtype::Fp16;   // what a quantized dtype cannot hold
+
     Tensor out(shape, targetDtype);
     HostBuffer& host = out.data_->hostData_;
     host.resize(out.numBytes());
@@ -517,7 +522,9 @@ Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype)
     if (out == pa && targetDtype == Dtype::Fp32)
         return ta.reshape(shape);
 
-    VAI_ASSERT(!isQuantized(targetDtype) || (shape.size() == 2 && shape[1] % quantizeBlock == 0));
+    if (isQuantized(targetDtype) && (shape.size() != 2 || shape[1] % quantizeBlock != 0))
+        targetDtype = Dtype::Fp16;   // what a quantized dtype cannot hold
+
     Tensor result(shape, targetDtype);
     result.data_->hostData_.resize(result.numBytes());
     convertDtype(out, Dtype::Fp32, result.data_->hostData_.data(), targetDtype, count);

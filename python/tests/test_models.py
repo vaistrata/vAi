@@ -108,20 +108,20 @@ def test_model_setup_errors():
         GPT2(max_runtime_context=8).generate("x")
 
 
-def test_language_linear_quant_type_option():
-    """Llama 3 and Gemma 3 take language_linear_quant_type, a quantized dtype that load_weights()
+def test_lang_linear_quant_type_option():
+    """Llama 3 and Gemma 3 take lang_linear_quant_type, a quantized dtype that load_weights()
     reads, and refuse a float one there; a model's other dtype arguments refuse a quantized dtype."""
     q8, q4 = pyvai.Dtype.Q8, pyvai.Dtype.Q4
-    assert Llama3Model(max_runtime_context=8).language_linear_quant_type is None
+    assert Llama3Model(max_runtime_context=8).lang_linear_quant_type is None
     for cls, q in ((Llama3Model, q4), (Gemma3Model, q8)):
-        model = cls(max_runtime_context=8, language_linear_quant_type=q)
-        assert model.language_linear_quant_type is q
+        model = cls(max_runtime_context=8, lang_linear_quant_type=q)
+        assert model.lang_linear_quant_type is q
     for cls, q in ((Llama3, q8), (Gemma3, q4)):
-        net = cls(max_runtime_context=8, language_linear_quant_type=q).model
-        assert net.language_linear_quant_type is q
+        net = cls(max_runtime_context=8, lang_linear_quant_type=q).model
+        assert net.lang_linear_quant_type is q
 
-    with pytest.raises(ValueError, match="language_linear_quant_type"):
-        Llama3Model(max_runtime_context=8, language_linear_quant_type=pyvai.Dtype.F16)
+    with pytest.raises(ValueError, match="lang_linear_quant_type"):
+        Llama3Model(max_runtime_context=8, lang_linear_quant_type=pyvai.Dtype.F16)
     with pytest.raises(ValueError, match="kv_cache_dtype"):
         Llama3Model(max_runtime_context=8, kv_cache_dtype=pyvai.Dtype.Q8)
     with pytest.raises(ValueError, match="w_default_dtype"):

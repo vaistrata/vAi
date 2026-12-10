@@ -84,7 +84,7 @@ const vai::Dtype wDt = net.config().wDefaultDtype;
 net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], wDt);
 ```
 
-목표 dtype을 `Dtype::Qint8` 또는 `Dtype::Qint4`로 지정하면 읽으면서 양자화합니다. 항목은 `[N, K]`이고 `K`가 32의 배수여야 합니다. 양자화 텐서의 구조와 제약은 [2.3 양자화 dtype](#23-양자화-dtype)에 있습니다.
+목표 dtype을 `Dtype::Qint8` 또는 `Dtype::Qint4`로 지정하면 읽으면서 양자화합니다. `K`가 32의 배수인 `[N, K]`가 아닌 항목은 FP16으로 읽습니다. 양자화 텐서의 구조와 제약은 [2.3 양자화 dtype](#23-양자화-dtype)에 있습니다.
 
 ```cpp
 vai::Tensor quantized(ckpt["model.layers.0.mlp.down_proj.weight"], vai::Dtype::Qint8);
@@ -103,7 +103,7 @@ vai::Tensor quantized(ckpt["model.layers.0.mlp.down_proj.weight"], vai::Dtype::Q
 
 양자화 텐서는 실수 데이터에서 만들고, 만든 뒤에는 그대로 씁니다.
 
-- **체크포인트에서 읽기**: `Tensor(SafetensorRef, Dtype)`와, 체크포인트 항목(`SafetensorRef`)을 받는 `concat()`, `slice()`는 파일의 실수 텐서를 읽으면서 양자화합니다. 구간별로 읽으므로 실수 데이터 전체를 메모리에 두지 않습니다.
+- **체크포인트에서 읽기**: `Tensor(SafetensorRef, Dtype)`와, 체크포인트 항목(`SafetensorRef`)을 받는 `concat()`, `slice()`는 파일의 실수 텐서를 읽으면서 양자화합니다. 구간별로 읽으므로 실수 데이터 전체를 메모리에 두지 않습니다. 양자화 dtype으로 담을 수 없는 항목, 곧 `K`가 32의 배수인 `[N, K]`가 아닌 항목은 FP16으로 읽습니다.
 - **값 넣기**: `setFloats()`는 메모리에 있는 FP32 값을 양자화합니다.
 - **유한하지 않은 값**: NaN과 무한대는 양자화할 수 없습니다. 이런 값을 읽거나 넣으면 `std::runtime_error`를 던집니다.
 

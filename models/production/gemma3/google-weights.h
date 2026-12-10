@@ -37,7 +37,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
     // The language model's Linear weights load quantized when the runtime config names a
     // quantized dtype. The table, which the head shares, stays Qint8 at any quantized width.
-    const vai::Dtype quantDt = net.runtimeCfg.languageLinearQuantType;
+    const vai::Dtype quantDt = net.runtimeCfg.langLinearQuantType;
     const vai::Dtype langDt = vai::isQuantized(quantDt) ? quantDt : wDt;
     const vai::Dtype tableDt = vai::isQuantized(quantDt) ? vai::Dtype::Qint8 : wDt;
 

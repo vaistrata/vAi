@@ -1,6 +1,6 @@
 """Quantized weights from Python: the Q8 / Q4 tensor, loading one from a weight file,
-the dtype arguments that refuse it, and a table lookup. Linear over a quantized
-weight is in nodes/test_linear.py."""
+the dtype arguments that refuse it, a table lookup, and a model whose weights a
+quantized dtype cannot hold. Linear over a quantized weight is in nodes/test_linear.py."""
 
 import json
 import struct
@@ -11,6 +11,7 @@ from node_check import quantized
 
 import pyvai
 from pyvai import nodes
+from pyvai.models import Llama3Config, Llama3Model
 
 
 def _write_safetensors(path, tensors):
@@ -126,3 +127,47 @@ def test_quantized_table_lookup(rng, dtype):
         net.embed["weight"] = weight
         got = net(ids=pyvai.Tensor.from_u32(ids)).to_numpy()
         np.testing.assert_allclose(got, table[ids], rtol=1e-6, atol=0)
+
+
+def test_unquantizable_weights_load_as_f16(tmp_path, rng):
+    """A Llama 3 whose widths are off the blocks of 32: a quantized dtype holds none of
+    its weights, so with lang_linear_quant_type set each loads as F16 and the model
+    is the F16 model."""
+    cfg = Llama3Config.preset("3.2-1B")
+    cfg.vocab_size = 96
+    trf = cfg.trf
+    trf.embed_dim, trf.ffn_hidden_dim, trf.n_blocks = 48, 80, 2
+    trf.head_dim, trf.num_q_heads, trf.num_kv_heads = 16, 3, 1
+    cfg.trf = trf
+    d, f, q, kv = 48, 80, 3 * 16, 1 * 16
+
+    def w(*shape):
+        return (rng.standard_normal(shape) / np.sqrt(shape[-1])).astype(np.float32)
+
+    tensors = {"model.embed_tokens.weight": w(96, d), "model.norm.weight": np.ones(d, np.float32)}
+    for i in range(2):
+        p = f"model.layers.{i}."
+        tensors[p + "input_layernorm.weight"] = np.ones(d, np.float32)
+        tensors[p + "post_attention_layernorm.weight"] = np.ones(d, np.float32)
+        tensors[p + "self_attn.q_proj.weight"] = w(q, d)
+        tensors[p + "self_attn.k_proj.weight"] = w(kv, d)
+        tensors[p + "self_attn.v_proj.weight"] = w(kv, d)
+        tensors[p + "self_attn.o_proj.weight"] = w(d, q)
+        tensors[p + "mlp.gate_proj.weight"] = w(f, d)
+        tensors[p + "mlp.up_proj.weight"] = w(f, d)
+        tensors[p + "mlp.down_proj.weight"] = w(d, f)
+    _write_safetensors(str(tmp_path / "model.safetensors"), tensors)
+
+    def tokens(quant_type):
+        model = Llama3Model(cfg, max_runtime_context=32, lang_linear_quant_type=quant_type)
+        model.load_weights(str(tmp_path))
+        token = model.prefill(pyvai.Tensor.from_u32([1, 5, 9, 2, 7]))
+        ids = [int(token.to_u32()[0])]
+        for _ in range(6):
+            token = model.decode(token)
+            ids.append(int(token.to_u32()[0]))
+        return ids
+
+    f16 = tokens(None)
+    assert tokens(pyvai.Dtype.Q8) == f16
+    assert tokens(pyvai.Dtype.Q4) == f16

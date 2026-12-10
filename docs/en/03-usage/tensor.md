@@ -76,7 +76,7 @@ const vai::Dtype wDt = net.config().wDefaultDtype;
 net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], wDt);
 ```
 
-A target dtype of `Dtype::Qint8` or `Dtype::Qint4` quantizes the data while it is read. The entry must be `[N, K]` with `K` a multiple of 32. [2.3 Quantized dtypes](#23-quantized-dtypes) describes the layout and the limits of a quantized tensor.
+A target dtype of `Dtype::Qint8` or `Dtype::Qint4` quantizes the data while it is read. An entry that is not `[N, K]` with `K` a multiple of 32 is read as FP16. [2.3 Quantized dtypes](#23-quantized-dtypes) describes the layout and the limits of a quantized tensor.
 
 ```cpp
 vai::Tensor quantized(ckpt["model.layers.0.mlp.down_proj.weight"], vai::Dtype::Qint8);
@@ -95,7 +95,7 @@ A quantized dtype has no fixed element size. `bytesPerElement()` returns 0 for i
 
 A quantized tensor is created from float data and then used as it is.
 
-- **Reading from a checkpoint**: `Tensor(SafetensorRef, Dtype)` and the `concat()` and `slice()` functions that take checkpoint entries (`SafetensorRef`) quantize a float tensor of the file as they read it. The tensor is read part by part, so the float data is never held in memory as a whole.
+- **Reading from a checkpoint**: `Tensor(SafetensorRef, Dtype)` and the `concat()` and `slice()` functions that take checkpoint entries (`SafetensorRef`) quantize a float tensor of the file as they read it. The tensor is read part by part, so the float data is never held in memory as a whole. An entry that a quantized dtype cannot hold, one that is not `[N, K]` with `K` a multiple of 32, is read as FP16 instead.
 - **Setting values**: `setFloats()` quantizes FP32 values that are already in memory.
 - **Non-finite values**: A NaN or an infinity cannot be quantized. Reading or setting one throws `std::runtime_error`.
 
