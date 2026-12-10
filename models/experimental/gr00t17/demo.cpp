@@ -1,8 +1,8 @@
 /*=============================================================================
   Written by   oneway@vaistrata.com
-  Task         GR00T N1.7 — turns three camera views at two moments, a task and the
-               robot's state into one action chunk, profiles the prefill and the
-               denoise.
+  Task         GR00T N1.7 on two nets — turns three camera views at two moments, a
+               task and the robot's state into one action chunk, then times
+               prefill - decode rounds: nothing re-records between them.
   Assets       data/tokenizers/qwen3vl/tokenizer.json
                  from  huggingface.co/Qwen/Qwen3-VL-2B-Instruct (Cosmos-Reason2-2B keeps it)
                data/images/cam_high.jpg, cam_left_wrist.jpg, cam_right_wrist.jpg
@@ -179,7 +179,7 @@ int main()
     static_assert(
         emb.frameCount() == sizeof(gFramePaths) / sizeof(gFramePaths[0]),
         "gFramePaths must hold every frame of the embodiment");
-    
+
     // clang-format off
     gr00t::Net net({
         .wDefaultDtype = Dtype::Fp16,
@@ -237,42 +237,22 @@ int main()
 
     net.resetProfileRecords();
 
-    // Prefill — every frame and the prompt in one forward pass, leaving the DiT its context.
+    // Rounds — prefill then denoise, as a control loop runs them. Each net keeps
+    // its recording, so a round costs its GPU time alone.
+    for (uint32_t round = 0; round < 3; ++round)
     {
-        utils::TimeChecker totalTimer(
-            "\n"
-            "────────────────────────────────────────\n"
-            "▶ Prefill {} image + {} text tokens in {}ms \n"
-            "────────────────────────────────────────",
-            B * tokensPerImage,
-            promptLength - B * tokensPerImage);
+        nextAction.setFloats(gr00t::sampleNoise(size_t(modelCfg.actionChunk) * modelCfg.actionDim, 0));
 
-        net.prefill(inImages, promptTokenIds, inState);
+        utils::TimeChecker roundTimer("▶ Round {}: prefill + denoise in {}ms", round);
 
-        net.sync();   // this sync is not necessary, but it is here to measure the prefill time.
+        net.predict(inImages, promptTokenIds, inState, &nextAction);
+
+        net.sync();
     }
 
-    net.printProfile();
-
-    // Denoise — Euler from noise at t = 0 up to the action chunk at t = 1.
-    nextAction.setFloats(gr00t::sampleNoise(size_t(modelCfg.actionChunk) * modelCfg.actionDim, 0));
-    {
-        const uint32_t steps = net.runtimeCfg.denoiseSteps;
-
-        utils::TimeChecker totalTimer(
-            "\n"
-            "────────────────────────────────────────\n"
-            "▶ Denoise {} steps over a {}-step chunk in {}ms \n"
-            "────────────────────────────────────────",
-            steps,
-            modelCfg.actionChunk);
-
-        net.decode(&nextAction);
-
-        net.sync();   // this sync is not necessary, but it is here to measure the denoise time.
-    }
-
-    net.printProfile();
+    // Per-node GPU time over the rounds: one prefill per iter, one denoise step per iter.
+    net.prefillNet.printProfile();
+    net.decodeNet.printProfile();
 
     // Print the chunk — the first few steps and dims, still normalized.
     printf("\n=== Action chunk (%u steps x %u dims) ===\n", modelCfg.actionChunk, modelCfg.actionDim);
@@ -292,3 +272,9 @@ int main()
 
     return 0;
 }
+
+
+/*
+  Reference chunk: models/production/gr00t17/demo.cpp. The two nets run the same
+  graph, so this demo prints the same chunk.
+*/

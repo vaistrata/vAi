@@ -4,8 +4,8 @@
   processor_config.json (modality_configs) and statistics.json (key widths).
 =============================================================================*/
 
-#ifndef EXPERIMENTAL_GR00T17_CONFIG_H
-#define EXPERIMENTAL_GR00T17_CONFIG_H
+#ifndef PRODUCTION_GR00T17_CONFIG_H
+#define PRODUCTION_GR00T17_CONFIG_H
 
 #include <algorithm>
 #include <cstdint>
@@ -14,7 +14,7 @@
 #include <string>
 #include <string_view>
 
-namespace model::experimental::gr00t17 {
+namespace model::production::gr00t17 {
 
 
 enum class ActionRep {
@@ -469,6 +469,6 @@ constexpr const Embodiment& findEmbodiment(std::string_view name)
 }
 
 
-}   // namespace model::experimental::gr00t17
+}   // namespace model::production::gr00t17
 
-#endif   // EXPERIMENTAL_GR00T17_CONFIG_H
+#endif   // PRODUCTION_GR00T17_CONFIG_H

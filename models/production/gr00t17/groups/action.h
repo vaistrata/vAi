@@ -1,5 +1,5 @@
-#ifndef EXPERIMENTAL_GR00T17_GROUPS_ACTION_H
-#define EXPERIMENTAL_GR00T17_GROUPS_ACTION_H
+#ifndef PRODUCTION_GR00T17_GROUPS_ACTION_H
+#define PRODUCTION_GR00T17_GROUPS_ACTION_H
 
 #include "vai/groups/feed-forward.h"
 #include "vai/groups/multi-head-attention.h"
@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-namespace model::experimental::gr00t17::group {
+namespace model::production::gr00t17::group {
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -256,6 +256,6 @@ struct ActionDiT : public vai::NodeGroup
 };
 
 
-}   // namespace model::experimental::gr00t17::group
+}   // namespace model::production::gr00t17::group
 
-#endif   // EXPERIMENTAL_GR00T17_GROUPS_ACTION_H
+#endif   // PRODUCTION_GR00T17_GROUPS_ACTION_H
