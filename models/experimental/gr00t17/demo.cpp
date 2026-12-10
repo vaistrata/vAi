@@ -1,11 +1,11 @@
 /*=============================================================================
   Written by   oneway@vaistrata.com
-  Task         GR00T N1.7 — turns two camera views at two moments, a task and the
-               robot's state into one action chunk, profiles the prefill and the
-               denoise.
+  Task         GR00T N1.7 on two nets — turns three camera views at two moments, a
+               task and the robot's state into one action chunk, then times
+               prefill - decode rounds: nothing re-records between them.
   Assets       data/tokenizers/qwen3vl/tokenizer.json
                  from  huggingface.co/Qwen/Qwen3-VL-2B-Instruct (Cosmos-Reason2-2B keeps it)
-               data/images/cam_high.jpg, cam_left_wrist.jpg
+               data/images/cam_high.jpg, cam_left_wrist.jpg, cam_right_wrist.jpg
                  from  huggingface.co/datasets/suz22/RoboTwin_clean
 =============================================================================*/
 
@@ -158,55 +158,34 @@ void setProfileTags(gr00t::Net& net)
 }
 
 
+// Earlier frames first, then the current ones; within a moment, cameras in Embodiment::cameras order.
+// clang-format off
+const char* gFramePaths[] = {
+    VAI_DATA_DIR "/images/cam_high.jpg",
+    VAI_DATA_DIR "/images/cam_left_wrist.jpg",
+    VAI_DATA_DIR "/images/cam_right_wrist.jpg",
+    VAI_DATA_DIR "/images/cam_high.jpg",
+    VAI_DATA_DIR "/images/cam_left_wrist.jpg",
+    VAI_DATA_DIR "/images/cam_right_wrist.jpg",
+};
+// clang-format on
+
+
 int main()
 {
-    constexpr auto modelCfg = gr00t::ModelConfig::get("oxe_droid_relative_eef_relative_joint");
+    // Construct model
+    constexpr auto modelCfg = gr00t::ModelConfig::get("xdof_relative_eef_relative_joint");
+    printf("Loading GR00T-N1.7-%s model...\n", modelCfg.variant);
 
-    // Load tokenizer
-    utils::Tokenizer tokenizer(VAI_DATA_DIR "/tokenizers/qwen3vl/tokenizer.json");
+    constexpr gr00t::Embodiment emb = modelCfg.embodiment;
+    static_assert(
+        emb.frameCount() == sizeof(gFramePaths) / sizeof(gFramePaths[0]),
+        "gFramePaths must hold every frame of the embodiment");
 
-    // Frames in time order, the views of one moment together. The embodiment reads its
-    // two views 15 steps back and now; this demo has one moment, so both moments show it.
-    static_assert(modelCfg.embodiment.frameCount() == 4, "This demo expects 4 frames in the embodiment");
-    const gr00t::Embodiment& emb = modelCfg.embodiment;
-    const std::vector<std::string> imagePaths = {
-        VAI_DATA_DIR "/images/cam_high.jpg",
-        VAI_DATA_DIR "/images/cam_left_wrist.jpg",
-        VAI_DATA_DIR "/images/cam_high.jpg",
-        VAI_DATA_DIR "/images/cam_left_wrist.jpg",
-    };
-    const uint32_t B = (uint32_t)imagePaths.size();
-    const uint32_t C = 3;
-
-    // Preprocess the frames and stack them into [B, C, H, W]
-    for (uint32_t k = 0; k < B; ++k)
-        printf("Loading image %u: %s\n", k, imagePaths[k].c_str());
-    gr00t::Frames frames = gr00t::loadFrames(imagePaths, emb);
-    const uint32_t tokensPerImage = (frames.width / 32) * (frames.height / 32);
-
-    // The state is the robot's normalized state, padded to stateDim.
-    std::vector<float> states(modelCfg.stateDim, 0.0f);
-    for (uint32_t i = 0; i < 6; ++i)
-        states[i] = 0.1f * (i + 1);
-
-    // Prepare prompt and encode it to token ids
-    std::string task = "Take the shoe with patterned bottom from the table and place it on the mat";
-    printf("\nEmbodiment: %s\nTask: \"%s\"\n", emb.name, task.c_str());
-    std::string prompt = gr00t::expandImagePlaceholders(
-        gr00t::chatPrompt(gr00t::formalizeLanguage(task), emb.frameCount()), tokensPerImage);
-    std::vector<int> ids = tokenizer.encode(prompt);
-    const uint32_t promptLength = (uint32_t)ids.size();
-
-    // Construct model. It lays out the prompt's tokens once, so the prompt and the frame size come first.
-    printf("\nLoading GR00T-N1.7-%s model...\n", modelCfg.variant);
     // clang-format off
     gr00t::Net net({
         .wDefaultDtype = Dtype::Fp16,
-    }, modelCfg, {
-        .promptTokenIds = std::vector<uint32_t>(ids.begin(), ids.end()),
-        .imageWidth = frames.width,
-        .imageHeight = frames.height,
-    });
+    }, modelCfg);
     // clang-format on
 
     // Configure the per-node GPU execution-time profiler
@@ -219,8 +198,34 @@ int main()
         loadWeights<"nvidia">(net);
     }
 
+    // Load tokenizer
+    utils::Tokenizer tokenizer(VAI_DATA_DIR "/tokenizers/qwen3vl/tokenizer.json");
+
+    const uint32_t B = emb.frameCount();
+    const uint32_t C = 3;
+
+    // Preprocess the frames and stack them into [B, C, H, W]
+    for (uint32_t k = 0; k < B; ++k)
+        printf("Loading image %u: %s\n", k, gFramePaths[k]);
+    gr00t::Frames frames = gr00t::loadFrames({ std::begin(gFramePaths), std::end(gFramePaths) }, emb);
+    const uint32_t tokensPerImage = modelCfg.tokensPerImage();
+
+    // The state is the robot's normalized state, padded to stateDim.
+    std::vector<float> states(modelCfg.stateDim, 0.0f);
+    for (uint32_t i = 0; i < 6; ++i)
+        states[i] = 0.1f * (i + 1);
+
+    // Prepare prompt and encode it to token ids
+    std::string prompt = "Take the shoe with patterned bottom from the table and place it on the mat";
+    printf("\nEmbodiment: %s\nTask: \"%s\"\n", emb.name, prompt.c_str());
+    prompt = gr00t::expandImagePlaceholders(
+        gr00t::chatPrompt(gr00t::formalizeLanguage(prompt), emb.frameCount()), tokensPerImage);
+    std::vector<int> ids = tokenizer.encode(prompt);
+    const uint32_t promptLength = (uint32_t)ids.size();
+
     // Initialize the input tensors
     Tensor inImages = Tensor({ B, C, frames.height, frames.width }).setFloats(std::move(frames.pixels));
+    Tensor promptTokenIds = Tensor({ promptLength }).setData(ids.data());
     Tensor inState = Tensor({ 1, modelCfg.stateDim }).setFloats(std::move(states));
     Tensor nextAction =
         Tensor({ modelCfg.actionChunk, modelCfg.actionDim })
@@ -228,48 +233,28 @@ int main()
 
     // Warm-up.
     {
-        net.prefill(inImages, inState);
+        net.prefill(inImages, promptTokenIds, inState);
         net.decode(&nextAction);
     }
 
     net.resetProfileRecords();
 
-    // Prefill — every frame and the prompt in one forward pass, leaving the DiT its context.
+    // Rounds — prefill then denoise, as a control loop runs them. Each net keeps
+    // its recording, so a round costs its GPU time alone.
+    for (uint32_t round = 0; round < 3; ++round)
     {
-        utils::TimeChecker totalTimer(
-            "\n"
-            "────────────────────────────────────────\n"
-            "▶ Prefill {} image + {} text tokens in {}ms \n"
-            "────────────────────────────────────────",
-            B * tokensPerImage,
-            promptLength - B * tokensPerImage);
+        nextAction.setFloats(gr00t::sampleNoise(size_t(modelCfg.actionChunk) * modelCfg.actionDim, 0));
 
-        net.prefill(inImages, inState);
+        utils::TimeChecker roundTimer("▶ Round {}: prefill + denoise in {}ms", round);
 
-        net.sync();   // this sync is not necessary, but it is here to measure the prefill time.
+        net.predict(inImages, promptTokenIds, inState, &nextAction);
+
+        net.sync();
     }
 
-    net.printProfile();
-
-    // Denoise — Euler from noise at t = 0 up to the action chunk at t = 1.
-    nextAction.setFloats(gr00t::sampleNoise(size_t(modelCfg.actionChunk) * modelCfg.actionDim, 0));
-    {
-        const uint32_t steps = net.runtimeCfg.denoiseSteps;
-
-        utils::TimeChecker totalTimer(
-            "\n"
-            "────────────────────────────────────────\n"
-            "▶ Denoise {} steps over a {}-step chunk in {}ms \n"
-            "────────────────────────────────────────",
-            steps,
-            modelCfg.actionChunk);
-
-        net.decode(&nextAction);
-
-        net.sync();   // this sync is not necessary, but it is here to measure the denoise time.
-    }
-
-    net.printProfile();
+    // Per-node GPU time over the rounds: one prefill per iter, one denoise step per iter.
+    net.prefillNet.printProfile();
+    net.decodeNet.printProfile();
 
     // Print the chunk — the first few steps and dims, still normalized.
     printf("\n=== Action chunk (%u steps x %u dims) ===\n", modelCfg.actionChunk, modelCfg.actionDim);
@@ -289,3 +274,9 @@ int main()
 
     return 0;
 }
+
+
+/*
+  Reference chunk: models/production/gr00t17/demo.cpp. The two nets run the same
+  graph, so this demo prints the same chunk.
+*/

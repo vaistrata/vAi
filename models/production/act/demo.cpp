@@ -97,6 +97,7 @@ int main()
         .actionChunk = 50,
     });
     printf("Loading ACT %s model...\n", modelCfg.variant);
+
     // clang-format off
     act::Net net({
         .wDefaultDtype = Dtype::Fp16,

@@ -1,5 +1,5 @@
-#ifndef EXPERIMENTAL_GR00T17_GROUPS_VISION_H
-#define EXPERIMENTAL_GR00T17_GROUPS_VISION_H
+#ifndef PRODUCTION_GR00T17_GROUPS_VISION_H
+#define PRODUCTION_GR00T17_GROUPS_VISION_H
 
 #include "../nodes/interp-pos-embed.h"
 #include "vai/groups/feed-forward.h"
@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace model::experimental::gr00t17::group {
+namespace model::production::gr00t17::group {
 
 // The checkpoint stacks Q, K and V into one weight, hence the Fused layout.
 using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
@@ -136,6 +136,6 @@ struct VisionEncoder : public vai::NodeGroup
     }
 };
 
-}   // namespace model::experimental::gr00t17::group
+}   // namespace model::production::gr00t17::group
 
-#endif   // EXPERIMENTAL_GR00T17_GROUPS_VISION_H
+#endif   // PRODUCTION_GR00T17_GROUPS_VISION_H

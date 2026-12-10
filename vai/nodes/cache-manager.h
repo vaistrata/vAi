@@ -91,16 +91,14 @@ private:
 
     // One uint the kernel writes and attention, RoPE and a position table read; the host reads and resets it
     // after sync().
-    static eva::Buffer createCounter(eva::Device device, bool deviceLocal = false)
+    static eva::Buffer createCounter(eva::Device device)
     {
-        eva::MEMORY_PROPERTY props = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT;
-        if (deviceLocal)
-            props = props | eva::MEMORY_PROPERTY::DEVICE_LOCAL;   // kernel-only count: atomics stay on the GPU
-
         eva::Buffer buffer = device.createBuffer({
             .size = sizeof(uint32_t),
             .usage = eva::BUFFER_USAGE::UNIFORM_BUFFER | eva::BUFFER_USAGE::STORAGE_BUFFER,
-            .reqMemProps = props,
+            .reqMemProps =
+                eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+                eva::MEMORY_PROPERTY::HOST_COHERENT,
         });
         *(uint32_t*)buffer.map() = 0;
         return buffer;
@@ -144,7 +142,7 @@ inline CacheManager::CacheManager(Config config)
 
     endPos_ = createCounter(device());
     startPos_ = endPos_;
-    done_ = createCounter(device(), true);
+    done_ = createCounter(device());
 }
 
 inline void CacheManager::setGridWidth(uint32_t width)

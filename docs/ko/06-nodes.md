@@ -476,7 +476,8 @@ read successive table rows, wrapping at the end
 
 Run k after rewind() copies row k % numRows, so a loop whose per-step
 values depend on the step alone (e.g. pi0.5's adaRMS modulation) reads them
-with no host write. rewind() starts over.
+with no host write. rewind() starts over; runs in whole cycles of numRows
+need none.
 
 **커널**
 

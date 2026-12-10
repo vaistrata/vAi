@@ -4,8 +4,8 @@
   processor_config.json (modality_configs) and statistics.json (key widths).
 =============================================================================*/
 
-#ifndef EXPERIMENTAL_GR00T17_CONFIG_H
-#define EXPERIMENTAL_GR00T17_CONFIG_H
+#ifndef PRODUCTION_GR00T17_CONFIG_H
+#define PRODUCTION_GR00T17_CONFIG_H
 
 #include <algorithm>
 #include <cstdint>
@@ -14,7 +14,7 @@
 #include <string>
 #include <string_view>
 
-namespace model::experimental::gr00t17 {
+namespace model::production::gr00t17 {
 
 
 enum class ActionRep {
@@ -57,6 +57,13 @@ struct ImageSize
 // The weight slices each per-embodiment layer of the checkpoint keeps; ids index them.
 inline constexpr uint32_t numEmbodiments = 32;
 
+// The eval transform a camera frame takes after the dataset's frame size, and Qwen3-VL's
+// token size the vision input rounds to.
+inline constexpr uint32_t frameShortestEdge = 256;     // the shorter side, before and after the crop
+inline constexpr double frameCropFraction = 0.95;      // the centre kept of each side
+inline constexpr uint32_t visionPixelsPerToken = 32;   // patch 16, merged 2 x 2
+
+
 struct Embodiment
 {
     const char* name;
@@ -70,6 +77,31 @@ struct Embodiment
 
     // Frames in time order, the cameras of one moment together.
     constexpr uint32_t frameCount() const { return uint32_t(frameDeltas.size() * cameras.size()); }
+
+    // The size a camera frame reaches the vision tower at, whatever the camera gave:
+    // frameSize, its shorter side to 256, the centre 95% of each side, the shorter side
+    // to 256 again, then each side to the nearest multiple of 32. Each step rounds as
+    // loadFrames' ImageProcessor does, the last as std::nearbyint (ties to even).
+    constexpr ImageSize visionInputSize() const
+    {
+        const auto shorterTo = [](ImageSize s, uint32_t size) {
+            const bool wide = s.width >= s.height;
+            const uint32_t shorter = wide ? s.height : s.width;
+            const uint32_t longer = wide ? s.width : s.height;
+            const uint32_t scaled = uint32_t(double(uint64_t(size) * longer) / shorter);
+            return wide ? ImageSize{ scaled, size } : ImageSize{ size, scaled };
+        };
+        const auto nearestMultiple = [](uint32_t v, uint32_t f) {
+            const uint32_t q = v / f;
+            const uint32_t r = v % f;
+            return f * (2 * r > f || (2 * r == f && q % 2 == 1) ? q + 1 : q);
+        };
+
+        ImageSize s = shorterTo(frameSize, frameShortestEdge);
+        s = { uint32_t(s.width * frameCropFraction), uint32_t(s.height * frameCropFraction) };
+        s = shorterTo(s, frameShortestEdge);
+        return { nearestMultiple(s.width, visionPixelsPerToken), nearestMultiple(s.height, visionPixelsPerToken) };
+    }
 
     constexpr uint32_t stateWidth() const
     {
@@ -383,7 +415,10 @@ inline constexpr Embodiment xdofSubtask = {
 namespace embodiment_tables::oxe_droid {
 
 inline constexpr int32_t frames[] = { -15, 0 };
-inline constexpr const char* cameras[] = { "exterior_image_1_left", "wrist_image_left" };
+inline constexpr const char* cameras[] = {
+    "exterior_image_1_left",
+    "wrist_image_left",
+};
 inline constexpr StateKey state[] = {
     { "eef_9d", 9 },
     { "gripper_position", 1 },
@@ -434,6 +469,6 @@ constexpr const Embodiment& findEmbodiment(std::string_view name)
 }
 
 
-}   // namespace model::experimental::gr00t17
+}   // namespace model::production::gr00t17
 
-#endif   // EXPERIMENTAL_GR00T17_CONFIG_H
+#endif   // PRODUCTION_GR00T17_CONFIG_H

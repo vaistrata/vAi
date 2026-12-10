@@ -1,5 +1,5 @@
-#ifndef EXPERIMENTAL_GR00T17_GROUPS_LANGUAGE_H
-#define EXPERIMENTAL_GR00T17_GROUPS_LANGUAGE_H
+#ifndef PRODUCTION_GR00T17_GROUPS_LANGUAGE_H
+#define PRODUCTION_GR00T17_GROUPS_LANGUAGE_H
 
 #include "vai/groups/transformer.h"
 #include "vai/nodes/index-copy.h"
@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace model::experimental::gr00t17::group {
+namespace model::production::gr00t17::group {
 
 // The loader stacks q_proj, k_proj and v_proj into one weight, hence the Fused layout.
 using TransformerBlock = vai::group::TransformerBlock<vai::TransformerType::Default, vai::QkvLayout::Fused>;
@@ -89,6 +89,6 @@ struct LanguageEncoder : public vai::NodeGroup
     }
 };
 
-}   // namespace model::experimental::gr00t17::group
+}   // namespace model::production::gr00t17::group
 
-#endif   // EXPERIMENTAL_GR00T17_GROUPS_LANGUAGE_H
+#endif   // PRODUCTION_GR00T17_GROUPS_LANGUAGE_H

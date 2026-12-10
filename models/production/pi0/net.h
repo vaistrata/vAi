@@ -28,22 +28,19 @@ using LanguageEncoder = vai::group::Transformer<vai::TransformerType::Default>;
 using ActionDecoder = vai::group::Transformer<vai::TransformerType::Default>;
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - pi0 (3B VLA) - PaliGemma 3B and a Gemma 300M action expert
-/////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
     const char* variant;             // checkpoint folder under data/ckpts/pi0/lerobot/
     uint32_t maxCameras = 3;         // image slots the policy was trained with
     uint32_t imageSize = 224;        // the square image's side, fixed by the position table
-    uint32_t patchSize = 14;         // pixels per patch side
+    uint32_t patchSize = 14;
     uint32_t vocabSize = 257152;     // tokenizer vocabulary: 256000 text, 1024 <loc*> and 128 <seg*>
     uint32_t maxPromptTokens = 48;   // prompt tokens: the task
     uint32_t actionDim = 32;         // one action's width, padded; the state pads to it too
-    uint32_t actionChunk = 50;       // actions one chunk carries
+    uint32_t actionChunk = 50;
 
-    vai::TransformerConfig vision = common::so400m();        // the vision tower
-    vai::TransformerConfig language = common::gemma("2B");   // the language decoder
+    vai::TransformerConfig vision = common::so400m();
+    vai::TransformerConfig language = common::gemma("2B");
     vai::TransformerConfig action = common::gemma("300M");   // the action expert
 
     constexpr uint32_t numPatches() const { return (imageSize / patchSize) * (imageSize / patchSize); }
@@ -55,7 +52,7 @@ struct ModelConfig
 struct RuntimeConfig
 {
     uint32_t numCameras = 1;    // image slots to fill, at most the model's maxCameras
-    uint32_t actionChunk = 0;   // 0: the model's (trained) chunk, which is advised; > 0: override
+    uint32_t actionChunk = 0;   // 0: the model's trained chunk
     uint32_t denoiseSteps = 10;
     vai::Dtype kvCacheDtype = vai::Dtype::Fp16;
 };
@@ -110,7 +107,7 @@ struct Net : public vai::NeuralNet
           .kvCacheSize = maxRuntimeContext,
           .kvCacheDtype = runtimeCfg.kvCacheDtype,
           .gatingLastOut = true,
-      })   // Only the prefix KV cache is used.
+      })   // Only its KV cache is read; its output is gated off.
     , stateProj({
           .inDim = modelCfg.actionDim,
           .outDim = modelCfg.action.embedDim,
@@ -194,7 +191,6 @@ struct Net : public vai::NeuralNet
 
         prefixLength_ = cameras * modelCfg.numPatches() + promptTokenIds.shape()[0];
         languageEncoder.resetCache();
-        stepTimeBias.rewind();
 
         (*this)(
             { { "inImages", images }, { "inPromptTokenIds", promptTokenIds }, { "inState", state } },

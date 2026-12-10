@@ -96,6 +96,7 @@ int main()
     // Load model
     auto modelCfg = paligemma::ModelConfig::_3B_224();
     printf("Loading PaliGemma-%s model...\n", modelCfg.variant);
+
     // clang-format off
     paligemma::Net net({
         .wDefaultDtype = Dtype::Fp16,

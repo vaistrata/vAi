@@ -99,7 +99,9 @@ inline void Mul::prepare()
             strideBuffer_ = device().createBuffer(
                 { .size = bytes,
                   .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-                  .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT });
+                  .reqMemProps =
+                      eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+                      eva::MEMORY_PROPERTY::HOST_COHERENT });
         }
         std::memcpy(strideBuffer_.map(), strideData.data(), bytes);
         cachedStrides_ = std::move(strideData);

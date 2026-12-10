@@ -1,10 +1,10 @@
-#ifndef EXPERIMENTAL_GR00T17_NODES_INTERP_POS_EMBED_H
-#define EXPERIMENTAL_GR00T17_NODES_INTERP_POS_EMBED_H
+#ifndef PRODUCTION_GR00T17_NODES_INTERP_POS_EMBED_H
+#define PRODUCTION_GR00T17_NODES_INTERP_POS_EMBED_H
 
 #include "vai/nodes/common.h"
 #include <cmath>
 
-namespace model::experimental::gr00t17::node {
+namespace model::production::gr00t17::node {
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // InterpPosEmbed - add a learned position table resampled to the patch grid, in place
@@ -97,7 +97,7 @@ inline void InterpPosEmbed::prepare()
     {
         pipeParams_ = p;
         // clang-format off
-        pipe_ = pipelinePool().request(EXPERIMENTAL_GR00T17_SHADER_OUTPUT_DIR, "interp-pos-embed", {
+        pipe_ = pipelinePool().request(PRODUCTION_GR00T17_SHADER_OUTPUT_DIR, "interp-pos-embed", {
             eva::constant_id<0>(config_.tileSize),         // tileSize
             eva::constant_id<SPEC_ID_TYPE_O>(p.oDtype),    // typeO
             eva::constant_id<SPEC_ID_TYPE_W>(p.wDtype)     // typeW
@@ -127,6 +127,6 @@ inline void InterpPosEmbed::run(eva::CommandBuffer cmdBuff)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 
-}   // namespace model::experimental::gr00t17::node
+}   // namespace model::production::gr00t17::node
 
-#endif   // EXPERIMENTAL_GR00T17_NODES_INTERP_POS_EMBED_H
+#endif   // PRODUCTION_GR00T17_NODES_INTERP_POS_EMBED_H

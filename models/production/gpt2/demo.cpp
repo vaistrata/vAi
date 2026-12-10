@@ -54,6 +54,7 @@ int main()
     // Load model
     auto modelCfg = gpt2::ModelConfig::_124M();
     printf("Loading GPT-2-%s model...\n", modelCfg.variant);
+
     // clang-format off
     gpt2::Net net({
         .wDefaultDtype = Dtype::Fp16,

@@ -203,6 +203,7 @@ int main(int argc, char** argv)
 
     // Load model
     printf("Loading Whisper-%s model...\n", modelCfg.variant);
+
     whisper::Net model(
         {
             .device = device,
