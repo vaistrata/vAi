@@ -237,7 +237,7 @@ device_.queue() << cmdBuffer_ / timeline_(++submitCount_);
 
 `submitCount_`는 제출할 때마다 증가합니다. `/`는 커맨드 버퍼와 signal 정보를 묶고, `<<`는 큐에 제출하는 EVA 표현입니다. 이 제출의 명령이 완료되면 타임라인 값이 지정한 값에 도달합니다.
 
-`NeuralNet::sync()`는 마지막 제출 값에 도달할 때까지 CPU를 기다리게 합니다. 완료 대기와 명령 재사용은 [신경망: 동기화](03-usage/neural-net.md#8-동기화)와 [기록 재사용](03-usage/neural-net.md#7-기록-재사용)에서 다룹니다.
+`NeuralNet::sync()`는 마지막 제출 값에 도달할 때까지 CPU를 기다리게 합니다. 완료 대기와 명령 재사용은 [신경망: 동기화](03-usage/neural-net.md#33-완료-대기)와 [기록 재사용](03-usage/neural-net.md#5-반복-호출과-명령-재기록)에서 다룹니다.
 
 ## 4. 셰이더 파라미터
 
@@ -327,4 +327,4 @@ GPU가 사용 중인 버퍼나 디스크립터 셋을 변경하거나, 실행 �
 
 디스크립터의 연결 정보를 바꿀 때는 그 셋을 사용하는 커맨드 버퍼도 다시 기록합니다. 셋만 갱신한 뒤 기존 명령을 그대로 재제출하면 명령이 무효화되어 있을 수 있습니다. [디스크립터 갱신 규칙](https://docs.vulkan.org/refpages/latest/refpages/source/vkUpdateDescriptorSets.html)
 
-vAi가 다시 기록하는 조건은 [신경망: 다시 기록하는 조건](03-usage/neural-net.md#71-다시-기록하는-조건)에 있습니다.
+vAi가 다시 기록하는 조건은 [신경망: 다시 기록하는 조건](03-usage/neural-net.md#51-다시-기록하는-조건)에 있습니다.

@@ -160,6 +160,8 @@ loadWeights<"meta">(net);
 
 ## 실행
 
+Llama 3.2 1B로 입력을 준비하고 `prefill()`과 `decode()`를 이어 호출하는 과정은 [모델 실행 과정](../03-usage/execution-pipeline.md)에서 설명합니다.
+
 ### 폴더 구조
 
 ```

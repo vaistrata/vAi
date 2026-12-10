@@ -1,180 +1,164 @@
 # 노드(Node)
 
-![Linear 노드 셋의 출력이 Attention의 Q, K, V 슬롯으로 이어진 그래프](../../assets/node-slots.svg)
+노드(node)는 연산 하나를 나타내며, 이름 있는 슬롯(slot)으로 텐서를 받고 내보냅니다. [vAi의 구조](README.md#1-어떻게-동작하는가)에서 모델의 명령을 준비하고 기록하는 단위가 `Node`입니다.
 
-`Node`는 연산 하나를 나타내는 단위입니다. 이름 있는 슬롯으로 `Tensor`를 받아 연산하고 슬롯으로 내보냅니다.
-한 노드가 여러 GPU 커널을 기록할 수도 있고, `Identity`, `Flatten`처럼 버퍼를 공유하고
-계산 명령을 기록하지 않는 노드도 있습니다.
+[Llama 모델](../../../models/production/llama3/net.h)의 끝부분은 `decoder - lmHead - topkSampling`입니다. `lmHead`는 Transformer의 결과를 어휘별 점수로 바꾸는 `Linear` 노드이고, `topkSampling`은 그 점수에서 다음 토큰을 고르는 노드입니다.
 
-그림처럼 `Attention`은 `Q`, `K`, `V` 세 입력 슬롯을 갖고, 연결할 때 슬롯 이름으로 대상을 고릅니다.
-
-제공 노드는 `Config`로 설정을 넘겨 만들고 `-`로 잇습니다. 다음은 [MNIST 예제](../../../examples/mnist/main.cpp)에서 발췌한 코드입니다.
+다음은 모델 안에서 쓰는 `Linear` 설정과 연결의 발췌입니다. `modelCfg`는 Llama의 모델 설정입니다.
 
 ```cpp
-vai::node::Flatten flatten;
-vai::node::Linear linear({ .inDim = 7 * 7 * 64, .outDim = 10 });
+vai::node::Linear lmHead({
+    .inDim = modelCfg.trf.embedDim,
+    .outDim = modelCfg.vocabSize,
+});
 
-flatten - linear;   // flatten의 out0을 linear의 in0에 잇는다
+lmHead - topkSampling;
 ```
 
-노드마다 슬롯 구성이 다르고, 설정에 따라 달라지기도 합니다. `Linear`의 `residual` 입력은 `acceptResidual`일 때만 생깁니다.
-`bias` 슬롯은 항상 있고, 가중치가 채워졌을 때만 적용됩니다. `Linear`의 `partial`처럼 연산 내부에서만 쓰고 그래프 연결에는 쓰지 않는 슬롯도 있습니다.
-노드별 슬롯은 [제공 노드들](../06-nodes.md)의 슬롯 표에 있습니다.
+한 노드가 여러 GPU 커널을 기록할 수도 있습니다. `Identity`, `Flatten`처럼 데이터 저장소를 공유하고 계산 명령을 기록하지 않는 노드도 있습니다.
 
-## 1. 슬롯
+<a id="1-슬롯"></a>
 
-슬롯은 `Tensor`가 드나드는 포트입니다. 네 종류가 있고 종류마다 값을 넣는 주체가
-다릅니다.
+## 1. 슬롯과 텐서
 
-| 종류 | 값(텐서)의 출처 | 값의 수명 |
+슬롯은 노드가 텐서를 보관하고 다른 노드와 주고받는 자리입니다. 슬롯의 종류에 따라 값을 준비하는 주체와 용도가 다릅니다.
+
+| 종류 | 값을 준비하는 주체 | 용도 |
 |---|---|---|
-| `input` | 앞 노드의 출력 또는 외부 입력 | 실행마다 갱신 |
-| `output` | 노드 자신 (`prepare()`에서 만들고 `run()`이 채움) | 실행마다 갱신 |
-| `persistent` | 사용자(가중치) 또는 노드(캐시, 상수 테이블) | 네트워크 실행 동안 유지 |
-| `temporary` | 노드 자신 | `run()` 동안만 유효 |
+| `input` | 앞 노드 또는 모델 입력 | 연산에 넣을 값 |
+| `output` | 노드 | 연산 결과 |
+| `persistent` | 사용자 또는 노드 | 가중치와 실행 사이에 유지할 상태 |
+| `temporary` | 노드 | 연산 내부의 작업 공간 |
 
 ### 1.1 `input`
 
-연결 연산자 `-`로 이어진 앞 노드의 출력을 받습니다. 그래프의 시작점이라면
-`NeuralNet`이 외부 입력으로 연결시킵니다.
+앞 노드의 출력을 연결해 받습니다. 그래프의 시작점에서는 모델 입력으로 넘긴 텐서를 받습니다. Llama의 `lmHead`는 `decoder`의 출력을 `in0`으로 받습니다.
 
 ### 1.2 `output`
 
-노드가 `prepare()`에서 dtype을 정하고 결과 형상을 계산해 텐서를 만들어 둡니다. `run()`은 그 버퍼를 채울 GPU 명령을 기록하고, 실행이 끝나면 결과가 저장됩니다.
+노드가 `prepare()`에서 결과의 형상(shape)과 dtype을 정하고 텐서를 준비합니다. `run()`은 그 버퍼를 채울 GPU 명령을 기록합니다. `lmHead`의 `out0`은 어휘별 점수이며, 다음 노드인 `topkSampling`의 `in0`으로 이어집니다.
 
 ### 1.3 `persistent`
 
-실행 사이에 값이 유지되는 슬롯입니다. 두 갈래가 있습니다.
+가중치처럼 고정된 값이나 KV 캐시처럼 실행 중 바뀌는 상태를 보관합니다.
 
-**1. 가중치는 사용자가 준비합니다**: `Linear`의 `weight`와 `bias` 같은 학습된
-파라미터 값이 올라가는 슬롯입니다. 준비하지 않으면 `Node::prepare()`의 형상 검증에 걸립니다.
+- 사용자는 `Linear`의 `weight`처럼 연산에 필요한 가중치를 준비합니다. 필요한 가중치가 없으면 노드가 형상을 검증할 때 실패합니다. `bias`처럼 비워 둘 수 있는 슬롯도 있습니다.
+- 노드는 자체 상태를 준비합니다. `CacheManager`의 `K_cache`, `V_cache`와 `Rope`의 `freqs`가 그 예입니다. KV 캐시는 이전 토큰의 키와 값을 보관하는 상태이며, `CacheManager`는 `kvCacheSize`가 0보다 크면 생성 시 캐시 텐서를 만듭니다.
 
-```cpp
-vai::Checkpoint ckpt(VAI_DATA_DIR "/ckpts/mnist/jroot");
-const vai::Dtype wDt = net.config().wDefaultDtype;   // 넷의 가중치 dtype
-linear["weight"] = vai::Tensor(ckpt["fc.weight"], wDt);
-linear["bias"]   = vai::Tensor(ckpt["fc.bias"], wDt);
-```
-
-**2. 나머지는 노드가 스스로 준비합니다**: `CacheManager`의 `K_cache`, `V_cache`,
-`Rope`의 `freqs`가 이에 해당합니다. `CacheManager`는 `kvCacheSize`가 0보다 크면 만들어질 때 캐시 `Tensor`를 함께 만듭니다.
-
-가중치처럼 고정된 값이든 KV 캐시처럼 매 스텝 쌓이는 상태든 버퍼가 실행 사이에
-살아 있다는 점이 `persistent`의 공통점입니다. `input`, `output` 버퍼는 실행마다
-갱신되고 버퍼 풀에서 재사용됩니다.
+`persistent` 슬롯의 값은 명령 기록 뒤에도 남습니다. 다른 종류의 슬롯 값은 기록 뒤 비워지므로, 추론 결과는 [모델 출력](neural-net.md#1-모델-입력과-출력)으로 받습니다.
 
 ### 1.4 `temporary`
 
-연산 내부에서만 쓰는 작업 버퍼입니다. `Linear`의 `partial`처럼 특정 실행 경로에서만
-필요할 수 있어, 그 경로를 사용하지 않으면 버퍼를 할당하지 않습니다.
+`Linear`의 `partial`처럼 연산 내부에서 사용하는 작업 공간입니다. 필요한 실행 경로에서만 할당할 수 있으며 그래프 연결에는 쓰지 않습니다.
 
-## 2. 슬롯 다루기
+<a id="21-슬롯-이름"></a>
 
-### 2.1 슬롯 이름
+### 1.5 슬롯 이름과 설정
 
-슬롯은 노드가 만들어질 때 정해집니다. 사용자가 밖에서 새 이름을 붙일 수 없고, 없는 이름으로 접근하면 예외가 발생합니다.
-
-```cpp
-linear.slot("weight");   // OK
-linear.slot("scale");    // Linear에 없는 슬롯(예외)
-```
-
-어떤 슬롯이 있는지는 [제공 노드들](../06-nodes.md)의 노드별 슬롯 표에
-있습니다.
-
-### 2.2 값 읽기와 슬롯 접근
-
-`Node::operator[]`와 `Node::slot()`은 이름이 비슷하지만 돌려주는 것이 다릅니다.
+슬롯 이름은 노드가 생성될 때 정해집니다. 없는 이름으로 접근하면 예외가 발생합니다.
 
 ```cpp
-linear["weight"];       // Tensor&    값을 읽고 저장한다
-linear.slot("out0");    // NodeSlot&  연결에 사용한다
+lmHead.slot("weight");   // Linear에 있는 슬롯
+lmHead.slot("scale");    // Linear에 없는 슬롯: 예외
 ```
 
-연산자 `-`는 내부적으로 `slot()`을 부릅니다. 값을 다룰 때는 `[]`, 그래프를 엮을
-때는 `slot()`이라고 보면 됩니다.
+노드 설정에 따라 슬롯이 달라지기도 합니다. `Linear`의 `residual` 입력은 `acceptResidual`이 켜져 있을 때 생깁니다. `bias` 슬롯은 항상 있지만 가중치가 채워졌을 때만 적용됩니다. Llama의 `lmHead`는 편향을 사용하지 않습니다.
 
-## 3. 연결
+기본 제공 노드의 슬롯 구성은 [제공 노드들](../06-nodes.md)의 슬롯 표에 있습니다.
 
-연산자 `-`는 왼쪽 노드의 `output` 슬롯을 오른쪽 노드의 `input` 슬롯에
-잇습니다. 어느 슬롯인지는 `/`로 이름을 붙여 정합니다.
+<a id="3-연결"></a>
+
+## 2. 노드의 슬롯 연결
+
+연결 연산자 `-`는 왼쪽의 `output` 슬롯을 오른쪽의 `input` 슬롯에 잇습니다.
 
 ```cpp
-conv/"out0" - "in0"/flatten/"out0" - "in0"/linear;
+lmHead/"out0" - "in0"/topkSampling;
 ```
 
-### 3.1 슬롯 지정
+<a id="31-슬롯-지정"></a>
 
-슬롯 지정 연산자 `/`는 노드 왼쪽에 붙으면 `input` 슬롯, 오른쪽에 붙으면 `output` 슬롯입니다.
-데이터가 왼쪽에서 오른쪽으로 흐르는 것과 같은 방향입니다.
+### 2.1 슬롯 지정
 
-```
-          "in1" / add1 / "out0"
-          └┬──┘          └─┬──┘
-          input 슬롯    output 슬롯
-```
+슬롯 지정 연산자 `/`를 노드 왼쪽에 붙이면 입력, 오른쪽에 붙이면 출력 슬롯을 고릅니다. 생략하면 각각 `in0`, `out0`을 씁니다.
 
-슬롯 지정 연산자 `/`를 생략하면 노드 앞자리에는 `in0`, 뒷자리에는 `out0` 슬롯이
-쓰입니다.
-
-| 표기 | `input` 슬롯 | `output` 슬롯 |
+| 표기 | 입력 슬롯 | 출력 슬롯 |
 |---|---|---|
 | `node` | `in0` | `out0` |
-| `"X"/node` | **`X`** | `out0` |
-| `node/"Y"` | `in0` | **`Y`** |
-| `"X"/node/"Y"` | **`X`** | **`Y`** |
+| `"X"/node` | `X` | `out0` |
+| `node/"Y"` | `in0` | `Y` |
+| `"X"/node/"Y"` | `X` | `Y` |
 
-그래서 위의 줄은 이렇게 줄여 쓸 수 있습니다.
+그래서 위 연결은 `lmHead - topkSampling`으로 줄일 수 있습니다. 입력 쪽에는 `input` 슬롯, 출력 쪽에는 `output` 슬롯만 지정합니다. `persistent`와 `temporary` 슬롯은 연결 대상이 아닙니다.
 
-```cpp
-conv - flatten - linear;
-```
+<a id="32-슬롯이-여러-개인-경우"></a>
 
-노드 앞의 `/`에는 `input` 타입 슬롯만, 노드 뒤의 `/`에는 `output` 타입 슬롯만
-올 수 있습니다. `persistent`나 `temporary` 슬롯은 그래프 연결에 쓰이지 않습니다.
+### 2.2 다중 입력과 출력 분기
 
-### 3.2 슬롯이 여러 개인 경우
+`Attention`은 `Q`, `K`, `V` 입력을 받으므로 각각의 슬롯을 지정합니다. 다음 그림은 슬롯 연결을 보여 주기 위해 중간 변환과 캐시를 생략한 것입니다.
 
-입력이 여러 개인 노드에서 슬롯 지정이 필요합니다. 예를 들어 `Add`는 `in0`과 `in1`을 받는데, `-`만으로는
-둘 다 `in0`으로 가버리니 한쪽을 지정해야 합니다.
+![Linear 노드 셋의 출력이 Attention의 Q, K, V 슬롯으로 이어진 그래프](../../assets/node-slots.svg)
+
+실제 Llama의 어텐션에서는 변환과 캐시를 거친 값이 각 슬롯으로 들어갑니다. 다음은 [MultiHeadAttention](../../../vai/groups/multi-head-attention.h)의 연결 끝부분입니다.
 
 ```cpp
-input - norm1 - mhAttn - "in0"/add1;   // 어텐션 결과는 add1의 in0으로
-input                  - "in1"/add1;   // 원래 입력은 add1의 in1로
+perQ - "Q"/attn;
+cacheMgr/"outK" - "K"/attn;
+cacheMgr/"outV" - "V"/attn;
 ```
 
-이것이 잔차 연결입니다. `input`의 출력이 두 곳으로 갈라져 나가는데, 한 출력을
-여러 입력에 잇는 것은 허용됩니다.
+한 출력은 여러 입력에 연결할 수 있습니다. 예를 들어 같은 값을 연산 경로와 잔차 연결(residual connection)에 보낼 수 있습니다. 다음은 별도 `Add` 노드로 합치는 예제입니다.
 
-일반적으로 하나의 입력 슬롯에는 하나의 출력 슬롯만 연결합니다. 예외적으로 Gate의 `then`과 `else` 두 경로의 출력 슬롯은 동일한 입력 슬롯에 연결할 수 있습니다.
-이 경우 선택된 경로만 커맨드에 기록되므로, 실행 시에도 해당 경로의 결과만 사용합니다.
+```cpp
+input - norm1 - mhAttn - "in0"/add1;
+input                  - "in1"/add1;
+```
+
+`Add`의 서로 다른 입력에 연결하므로 `in0`, `in1`을 구분합니다. Llama 구현은 별도 `Add` 대신 투영 노드의 `residual` 슬롯을 사용합니다([노드그룹: 입력 분기](node-group.md#32-입력-분기)).
+
+### 2.3 Gate 경로 합류
+
+일반적으로 한 입력 슬롯에는 하나의 출력 슬롯을 연결합니다. Gate에서 갈라진 두 경로는 같은 입력 슬롯으로 합류할 수 있습니다.
 
 ```cpp
 gate/"then" - relu        - "in0"/merge;
 gate/"else" - passthrough - "in0"/merge;
 ```
 
-슬롯 이름이 아예 다른 노드도 있습니다. `Attention`는 `Q`, `K`, `V`를
-받으므로 전부 지정해야 합니다.
+선택된 경로만 명령에 기록됩니다. Gate의 상태 변경과 재기록은 [신경망: Gate](neural-net.md#42-gate)에서 다룹니다.
+
+<a id="2-슬롯-다루기"></a>
+
+<a id="22-값-읽기와-슬롯-접근"></a>
+
+## 3. 슬롯 값 읽고 쓰기
+
+`[]`는 슬롯에 든 텐서를, `slot()`은 연결에 쓰는 슬롯을 돌려줍니다.
 
 ```cpp
-input - projQ - splitQ - perQ - "Q"/attn - mergeOut - projOut;
-input - projK - splitK - perK - "K"/attn;
-input - projV - splitV - perV - "V"/attn;
+net.lmHead["weight"];       // Tensor&
+net.lmHead.slot("out0");    // NodeSlot&
 ```
 
-## 4. 노드의 라이프사이클
+다음은 [Llama 가중치 로더](../../../models/production/llama3/meta-weights.h)의 대입입니다. `net`은 Llama 모델이며, 로더가 임베딩 가중치를 읽은 뒤 수행합니다.
 
-노드의 라이프사이클은 두 단계입니다. 직접 호출하지 않고 `NeuralNet`이 호출합니다.
+```cpp
+net.lmHead["weight"] = net.embedding["weight"];
+```
 
-|                      | 언제            | 하는 일                  |
-| -------------------- | ------------- | --------------------- |
-| `Node::prepare()`    | 입력 형상이 정해졌을 때 | 형상·dtype을 검증하고 출력·작업 텐서와 파이프라인을 준비한다 |
-| `Node::run(cmdBuff)` | 그래프를 기록할 때    | GPU 커맨드를 커맨드 버퍼에 기록한다 |
+이 대입은 그래프 연결을 만들지 않습니다. 두 슬롯의 텐서가 같은 가중치 저장소를 가리키게 합니다. 체크포인트를 읽고 데이터를 공유하는 방법은 [텐서](tensor.md#1-형상과-공유-저장소)에 있습니다.
 
-`Node::run()`은 연산을 실행하는 것이 아니라 명령을 적어두는 것입니다. 실제 계산은
-나중에 GPU가 그 명령서를 실행할 때 일어납니다. vAi가 매 추론마다 그래프를 다시
-순회하지 않는 이유가 여기 있습니다. 한 번 만들고 기록 조건이 같으면 커맨드 버퍼를 재사용합니다.
+<a id="4-노드의-라이프사이클"></a>
 
-입력 형상이 바뀌면 `Node::prepare()`를 다시 호출합니다. 형상에 따라 커널이 갈리는 노드는
-이때 파이프라인을 다시 고릅니다. `prepare()`와 `run()`을 직접 작성하는 방법은 [커스텀 노드와 커널 작성](../05-build/nodes.md)에서 다룹니다.
+## 4. 실행 시 준비와 기록
+
+모델은 명령을 기록할 때 실행할 각 노드의 `prepare()`와 `run()`을 호출합니다.
+
+| 함수 | 하는 일 |
+|---|---|
+| `Node::prepare()` | 형상과 dtype을 검증하고 출력 텐서, 작업 공간과 파이프라인을 준비합니다. |
+| `Node::run(cmdBuff)` | GPU 명령을 커맨드 버퍼(command buffer)에 기록합니다. |
+
+GPU 계산은 이 기록을 큐에 제출한 뒤 일어납니다. 기록 조건이 같은 반복 호출에서는 두 함수를 다시 부르지 않고 기존 기록을 제출합니다.
+
+입력 형상 등이 바뀌어 다시 기록할 때는 노드도 다시 준비합니다. 형상에 따라 커널이 달라지는 노드는 이때 파이프라인을 다시 고릅니다. 함수 작성법은 [커스텀 노드와 커널 작성](../05-build/nodes.md), 기록과 실행 경로의 구현은 [엔진 내부](../07-engine/graph.md)에 있습니다.

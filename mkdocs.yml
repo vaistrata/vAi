@@ -150,6 +150,7 @@ plugins:
                 - 노드그룹(NodeGroup): ko/03-usage/node-group.md
                 - 신경망(NeuralNet): ko/03-usage/neural-net.md
                 - 텐서(Tensor): ko/03-usage/tensor.md
+                - 모델 실행 과정: ko/03-usage/execution-pipeline.md
             - 제공 모델:
                 - ko/04-models/README.md
                 - YOLOX: ko/04-models/yolox.md
