@@ -96,8 +96,9 @@ private:
         eva::Buffer buffer = device.createBuffer({
             .size = sizeof(uint32_t),
             .usage = eva::BUFFER_USAGE::UNIFORM_BUFFER | eva::BUFFER_USAGE::STORAGE_BUFFER,
-            .reqMemProps = eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
-                           eva::MEMORY_PROPERTY::HOST_COHERENT,
+            .reqMemProps =
+                eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+                eva::MEMORY_PROPERTY::HOST_COHERENT,
         });
         *(uint32_t*)buffer.map() = 0;
         return buffer;

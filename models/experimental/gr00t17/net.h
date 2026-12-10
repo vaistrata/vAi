@@ -173,11 +173,11 @@ struct PrefillNet : public vai::NeuralNet
         const vai::Tensor& images, const vai::Tensor& promptTokenIds, const vai::Tensor& state,
         const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg)
     {
-        const ImageSize input = modelCfg.embodiment.visionInputSize();
         const uint32_t frames = modelCfg.embodiment.frameCount();
         const auto& shape = images.shape();
-        VAI_ASSERT(shape.size() == 4 && shape[0] == frames);
-        VAI_ASSERT(shape[1] == 3 && shape[2] == input.height && shape[3] == input.width);
+        VAI_ASSERT(shape.size() == 4 && shape[0] == frames && shape[1] == 3);
+        VAI_ASSERT(shape[2] == modelCfg.embodiment.visionInputSize().height);
+        VAI_ASSERT(shape[3] == modelCfg.embodiment.visionInputSize().width);
         VAI_ASSERT(promptTokenIds.hasHostData());
 
         const uint32_t total = promptTokenIds.shape()[0];
@@ -221,8 +221,9 @@ private:
         return device().createBuffer({
             .size = words * sizeof(uint32_t),
             .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-            .reqMemProps = eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
-                           eva::MEMORY_PROPERTY::HOST_COHERENT,
+            .reqMemProps =
+                eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+                eva::MEMORY_PROPERTY::HOST_COHERENT,
         });
     }
 };
@@ -371,7 +372,8 @@ struct Net
 
     // Input: images, promptTokenIds and state as prefill() takes them, action as decode() takes it.
     // Output: the action chunk in the same GPU tensor.
-    void predict(const vai::Tensor& images, const vai::Tensor& promptTokenIds, const vai::Tensor& state, vai::Tensor* action)
+    void predict(
+        const vai::Tensor& images, const vai::Tensor& promptTokenIds, const vai::Tensor& state, vai::Tensor* action)
     {
         prefill(images, promptTokenIds, state);
         decode(action);

@@ -295,10 +295,7 @@ public:
     }
 
     // The host data is already on the device: a graph input skips its upload until a setter makes it new.
-    bool hostUploaded() const
-    {
-        return data_ && data_->hostUploaded_;
-    }
+    bool hostUploaded() const { return data_ && data_->hostUploaded_; }
 
     const void* hostData() const
     {

@@ -159,6 +159,7 @@ void setProfileTags(gr00t::Net& net)
 
 
 // Earlier frames first, then the current ones; within a moment, cameras in Embodiment::cameras order.
+// clang-format off
 const char* gFramePaths[] = {
     VAI_DATA_DIR "/images/cam_high.jpg",
     VAI_DATA_DIR "/images/cam_left_wrist.jpg",
@@ -167,6 +168,7 @@ const char* gFramePaths[] = {
     VAI_DATA_DIR "/images/cam_left_wrist.jpg",
     VAI_DATA_DIR "/images/cam_right_wrist.jpg",
 };
+// clang-format on
 
 
 int main()
@@ -179,7 +181,7 @@ int main()
     static_assert(
         emb.frameCount() == sizeof(gFramePaths) / sizeof(gFramePaths[0]),
         "gFramePaths must hold every frame of the embodiment");
-    
+
     // clang-format off
     gr00t::Net net({
         .wDefaultDtype = Dtype::Fp16,

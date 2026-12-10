@@ -37,16 +37,16 @@ using VlSelfAttention = vai::group::Transformer<vai::TransformerType::Classic, v
 
 struct ModelConfig
 {
-    const char* variant;                                 // checkpoint folder under data/ckpts/gr00t17/nvidia/
-    Embodiment embodiment;                               // the robot: its weight slices, pre- and post-processing
+    const char* variant;     // checkpoint folder under data/ckpts/gr00t17/nvidia/
+    Embodiment embodiment;   // the robot: its weight slices, pre- and post-processing
     uint32_t patchSize = 16;
-    uint32_t mergeSize = 2;                              // patches per image token side
+    uint32_t mergeSize = 2;   // patches per image token side
     uint32_t vocabSize = 151936;
     std::array<uint32_t, 3> deepstack = { 5, 11, 17 };   // the vision blocks feeding language blocks 0, 1 and 2
     uint32_t stateDim = 132;                             // the state's width, padded
     uint32_t actionDim = 132;                            // one action's width, padded
     uint32_t actionChunk = 40;
-    uint32_t hiddenDim = 1024;                           // the state encoder's and the action decoder's hidden width
+    uint32_t hiddenDim = 1024;   // the state encoder's and the action decoder's hidden width
 
     vai::TransformerConfig vision = vm(24, 1024, 4096);
     vai::TransformerConfig language = lm(16, 2048, 6144);   // Cosmos-Reason2-2B's first 16 blocks
@@ -366,11 +366,11 @@ struct Net : public vai::NeuralNet
     // data set on it) is checked against the layout; one already uploaded costs nothing.
     void prefill(const vai::Tensor& images, const vai::Tensor& promptTokenIds, const vai::Tensor& state)
     {
-        const ImageSize input = modelCfg.embodiment.visionInputSize();
         const uint32_t frames = modelCfg.embodiment.frameCount();
         const auto& shape = images.shape();
-        VAI_ASSERT(shape.size() == 4 && shape[0] == frames);
-        VAI_ASSERT(shape[1] == 3 && shape[2] == input.height && shape[3] == input.width);
+        VAI_ASSERT(shape.size() == 4 && shape[0] == frames && shape[1] == 3);
+        VAI_ASSERT(shape[2] == modelCfg.embodiment.visionInputSize().height);
+        VAI_ASSERT(shape[3] == modelCfg.embodiment.visionInputSize().width);
         VAI_ASSERT(promptTokenIds.hasHostData());
 
         const uint32_t total = promptTokenIds.shape()[0];
@@ -435,8 +435,9 @@ private:
         return device().createBuffer({
             .size = words * sizeof(uint32_t),
             .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-            .reqMemProps = eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
-                           eva::MEMORY_PROPERTY::HOST_COHERENT,
+            .reqMemProps =
+                eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+                eva::MEMORY_PROPERTY::HOST_COHERENT,
         });
     }
 };

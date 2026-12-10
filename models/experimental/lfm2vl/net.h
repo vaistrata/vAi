@@ -192,8 +192,9 @@ struct Net : public vai::NeuralNet
         kvCacheCounter = device().createBuffer({
             .size = sizeof(uint32_t),
             .usage = eva::BUFFER_USAGE::UNIFORM_BUFFER,
-            .reqMemProps = eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
-                           eva::MEMORY_PROPERTY::HOST_COHERENT,
+            .reqMemProps =
+                eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+                eva::MEMORY_PROPERTY::HOST_COHERENT,
         });
         *(uint32_t*)kvCacheCounter.map() = 0;
         decoder.setKvCacheCounter(kvCacheCounter);

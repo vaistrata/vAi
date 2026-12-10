@@ -49,8 +49,9 @@ inline eva::Buffer createCausalMask(eva::Device device, uint32_t bits, const Cau
     eva::Buffer buffer = device.createBuffer(
         { .size = sizeof(CausalMask),
           .usage = eva::BUFFER_USAGE::UNIFORM_BUFFER,
-          .reqMemProps = eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
-                         eva::MEMORY_PROPERTY::HOST_COHERENT });
+          .reqMemProps =
+              eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+              eva::MEMORY_PROPERTY::HOST_COHERENT });
     writeCausalMask(buffer, bits, blockEnd, span);
     return buffer;
 }

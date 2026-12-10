@@ -59,9 +59,9 @@ inline constexpr uint32_t numEmbodiments = 32;
 
 // The eval transform a camera frame takes after the dataset's frame size, and Qwen3-VL's
 // token size the vision input rounds to.
-inline constexpr uint32_t frameShortestEdge = 256;    // the shorter side, before and after the crop
-inline constexpr double frameCropFraction = 0.95;     // the centre kept of each side
-inline constexpr uint32_t visionPixelsPerToken = 32;  // patch 16, merged 2 x 2
+inline constexpr uint32_t frameShortestEdge = 256;     // the shorter side, before and after the crop
+inline constexpr double frameCropFraction = 0.95;      // the centre kept of each side
+inline constexpr uint32_t visionPixelsPerToken = 32;   // patch 16, merged 2 x 2
 
 
 struct Embodiment
@@ -415,8 +415,8 @@ inline constexpr Embodiment xdofSubtask = {
 namespace embodiment_tables::oxe_droid {
 
 inline constexpr int32_t frames[] = { -15, 0 };
-inline constexpr const char* cameras[] = { 
-    "exterior_image_1_left", 
+inline constexpr const char* cameras[] = {
+    "exterior_image_1_left",
     "wrist_image_left",
 };
 inline constexpr StateKey state[] = {
