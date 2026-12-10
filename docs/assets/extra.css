@@ -475,6 +475,12 @@
    문서 사이트 고유 — DESIGN.md 가 다루지 않는 결정
    =============================================================== */
 
+/* 한국어 본문과 표는 단어 사이에서 줄을 바꾼다. */
+html[lang="ko"] .md-typeset {
+  word-break: keep-all;
+  overflow-wrap: normal;
+}
+
 /* 우측 페이지 내 목차를 쓰지 않는다 — 좌측 nav 하나로 충분하다. */
 .md-sidebar.md-sidebar--secondary {
   display: none !important;
