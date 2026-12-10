@@ -338,7 +338,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             {
                 std::vector<vai::SafetensorRef> scales(block.mhAttn.Hq, ckpt[prefix + "self_attn.q_norm.weight"]);
                 scales.insert(scales.end(), block.mhAttn.Hkv, ckpt[prefix + "self_attn.k_norm.weight"]);
-                (*block.mhAttn.normQK)["scale"] = vai::concat(scales, normDt);
+                (*block.mhAttn.normQK)["scale"] =
+                    vai::concat(scales, normDt).reshape({ block.mhAttn.Hq + block.mhAttn.Hkv, block.mhAttn.Dh });
             }
 
             // FFN projections (SwiGLU). gate and value are one projection here, so
