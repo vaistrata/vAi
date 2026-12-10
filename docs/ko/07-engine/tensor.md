@@ -1,6 +1,8 @@
 # 텐서 저장소와 버퍼
 
-이 문서는 `Tensor`가 데이터를 보관하고, GPU로 올리고, 결과를 내려받고, 버퍼를 반환하는 구현을 설명합니다. 사용자가 보는 동작은 [텐서](../03-usage/tensor.md)에서 다룹니다.
+이 문서는 `Tensor`의 데이터 저장과 전송, GPU 버퍼의 수명과 재사용을 담당하는 내부 구현을 설명합니다.
+
+CPU에서 넣은 입력값은 GPU 연산 전에 업로드하고, GPU 출력은 CPU에서 읽을 때 내려받습니다. 이 과정에서 여러 `Tensor`가 같은 저장소를 공유할 수 있고, 마지막 참조가 사라진 저장소의 GPU 버퍼는 풀로 돌아갑니다. 텐서를 만들고 값을 넣거나 결과를 읽는 방법은 [텐서](../03-usage/tensor.md)에서 다룹니다.
 
 ## 1. Tensor와 TensorData
 
@@ -32,6 +34,8 @@ Shape를 지정해 만들면 `std::make_shared<TensorData>(dtype)`로 저장소�
 
 ## 2. PooledBuffer
 
+`TensorData` 안에서 GPU 버퍼를 보관하고 풀로 반환하는 책임은 `PooledBuffer`가 맡습니다.
+
 `PooledBuffer`는 GPU 버퍼 핸들 `eva::Buffer`와 그 버퍼를 관리하는 `BufferPool`의 `std::shared_ptr`를 가집니다. 한 버퍼를 풀에 두 번 반환하지 않도록 복사를 금지하고 이동만 허용합니다. 그래서 `TensorData`도 복사할 수 없습니다. 이동하면 원본의 버퍼 핸들은 빈 상태가 됩니다.
 
 ```mermaid
@@ -52,6 +56,8 @@ flowchart TD
 
 ## 3. 값 설정과 상태 플래그
 
+CPU에서 텐서에 새 값을 쓰면 기존 GPU 버퍼의 내용과 달라질 수 있습니다. 엔진이 다음 호출에서 업로드 여부를 판단할 수 있도록, 값을 쓰는 함수는 데이터와 함께 전송 상태도 갱신합니다.
+
 `setFloats()`와 `setData<T>()`는 `hostData_.resize()`로 크기를 맞춘 뒤 값을 씁니다. 기존 용량이 충분하면 다시 할당하지 않습니다. 쓴 뒤에는 다음 상태를 초기화합니다.
 
 - `hostUploaded_ = false`: 새 Host 데이터가 아직 Device에 올라가지 않았음을 표시
@@ -68,6 +74,8 @@ flowchart TD
 | `hostSyncedAt_` | Host로 마지막에 내려받은 GPU 출력 | `downloadToHost()` 완료 시 갱신 |
 
 ## 4. 업로드
+
+CPU에 쓴 데이터를 GPU 연산에 사용하려면 GPU 버퍼로 전송해야 합니다. 입력은 호출마다 바뀔 수 있고 가중치는 GPU에 올린 뒤 유지하므로, 두 경우의 업로드는 서로 다른 함수가 담당합니다.
 
 ### 4.1 입력
 
@@ -104,6 +112,8 @@ flowchart LR
 
 ## 5. 다운로드
 
+GPU가 만든 결과를 CPU에서 읽으려면 반대 방향으로 복사해야 합니다. 이때는 같은 결과를 이미 내려받았는지 확인해 불필요한 전송을 건너뜁니다.
+
 `Tensor::downloadToHost()`는 `lastSubmission_`이 있는 `Tensor`, 즉 모델 실행의 출력에만 씁니다.
 
 1. `hostSyncedAt_ == lastSubmission_`이면 이미 내려받은 결과이므로 바로 반환합니다.
@@ -117,6 +127,8 @@ flowchart LR
 `getData<T>()`는 `downloadToHost()`를 부른 뒤 `hostData_`를 `const T*`로 돌려줍니다.
 
 ## 6. 용도별 흐름
+
+값 설정과 전송이 일어나는 시점은 텐서의 용도에 따라 달라집니다. 가중치, 입력, 중간 결과와 최종 출력이 만들어지고 사용되는 과정을 따라가면 데이터가 언제 이동하고 GPU 버퍼가 얼마나 유지되는지 알 수 있습니다.
 
 ### 6.1 가중치
 
@@ -169,6 +181,8 @@ OutputNode::run()이 결과를 cachedOutput_에 보관
 
 ## 7. 반환과 재사용
 
+용도마다 버퍼를 유지하는 기간은 달라도, 저장소의 마지막 참조가 사라질 때 풀로 반환하는 과정은 같습니다. 풀은 반환된 버퍼를 보관했다가 조건이 맞는 다음 요청에 다시 제공합니다.
+
 ### 7.1 소멸
 
 `Tensor`가 소멸하면 `TensorData`의 참조가 하나 줄어듭니다. 마지막 참조가 사라지면 `TensorData` 소멸자가 `PooledBuffer::release()`를 부릅니다.
@@ -195,6 +209,8 @@ sequenceDiagram
 
 ### 7.2 BufferPool 재사용 조건
 
+풀에 버퍼가 남아 있어도 새 요청의 크기, 용도와 메모리 속성이 맞아야 재사용할 수 있습니다.
+
 `BufferPool::requestBuffer(usageFlags, reqMemProps, minSize, maxSize)`는 여유 목록에서 다음을 모두 만족하는 버퍼를 찾습니다.
 
 1. 같은 `usageFlags` 그룹에 속합니다.
@@ -204,6 +220,8 @@ sequenceDiagram
 찾으면 목록에서 빼서 새 `PooledBuffer`로 돌려주고, 없으면 `device_.createBuffer()`로 만듭니다.
 
 ## 8. 비용
+
+같은 저장소를 가리키는 텐서 핸들을 복사할 때와 실제 데이터를 복사할 때의 비용은 다릅니다. CPU에서의 복사, GPU 전송과 완료 대기를 구분하면 다음과 같습니다.
 
 | 동작 | Host 복사 | GPU 전송 | 주요 비용 |
 |---|---|---|---|

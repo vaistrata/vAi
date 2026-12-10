@@ -176,6 +176,7 @@ plugins:
                 - 노드 기여 규칙: ko/contributing/nodes.md
             - 엔진 내부:
                 - ko/07-engine/README.md
+                - 실행 흐름: ko/07-engine/execution-pipeline.md
                 - 그래프와 실행 경로: ko/07-engine/graph.md
                 - 텐서 저장소와 버퍼: ko/07-engine/tensor.md
             - Vulkan 기본 개념: ko/09-vulkan-objects.md
