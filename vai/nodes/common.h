@@ -77,6 +77,38 @@ inline uint32_t outerSize(const std::vector<uint32_t>& shape, size_t innerAxes =
     return n;
 }
 
+// The SM version of an NVIDIA GPU: its CUDA compute capability as major * 10 + minor (RTX 3090: 86,
+// RTX 4090: 89, RTX 5090: 120). Vulkan does not report it, so it comes from the chip family the PCI device
+// ID lies in. 0: another vendor, or an ID outside these families.
+inline uint32_t nvSmVersion(eva::Device device)
+{
+    struct ChipFamily
+    {
+        uint32_t firstId, lastId, smVersion;
+    };
+    static constexpr ChipFamily families[] = {
+        { 0x1e00u, 0x1fffu, 75u },    // TU102, TU104, TU106, TU117
+        { 0x2080u, 0x20ffu, 80u },    // GA100
+        { 0x2180u, 0x21ffu, 75u },    // TU116
+        { 0x2200u, 0x223fu, 86u },    // GA102
+        { 0x2300u, 0x23ffu, 90u },    // GH100
+        { 0x2400u, 0x25ffu, 86u },    // GA103, GA104, GA106, GA107
+        { 0x2680u, 0x28ffu, 89u },    // AD102, AD103, AD104, AD106, AD107
+        { 0x2900u, 0x297fu, 100u },   // GB100
+        { 0x2b80u, 0x2dffu, 120u },   // GB202, GB203, GB206, GB207
+        { 0x2e00u, 0x2e7fu, 121u },   // GB10, N1X
+        { 0x2f00u, 0x2f7fu, 120u },   // GB205
+        { 0x3180u, 0x31ffu, 103u },   // B300
+    };
+    if (device.vendorID() != eva::VENDOR_ID::NVIDIA)
+        return 0u;
+    const uint32_t id = device.deviceID();
+    for (const ChipFamily& family : families)
+        if (family.firstId <= id && id <= family.lastId)
+            return family.smVersion;
+    return 0u;
+}
+
 }   // namespace vai
 
 #endif   // VAI_NODES_COMMON_H

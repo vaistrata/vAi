@@ -198,13 +198,21 @@ public:
         std::optional<StrixTile> strix;   // linear-cm-amd, cooperative schedule (Strix Point / Halo)
         uint32_t laneM = 0;               // lane: M, which that pipeline bakes in
         uint32_t prefetch = 0;            // linear-cm: Strix prefetch; linear-cm-nv: 1 two stages, 2 + interleaved rows
+                                          // (3: one stage, the next k-block held in registers)
         uint32_t rowMajor = 0;            // 0: N-first tile order; M-first: linear-cm M tile count, linear-cm-nv 1
         bool kTailMasked = false;   // coopmat: linear-cm-nv (K tail masked per k-block)
         bool singleKBlock = false;   // linear-cm-nv: one full block per split
+        bool accF32 = false;         // linear-cm-nv: fp32 accumulators under an fp16 accumulation dtype
         uint32_t groupM = 0;         // linear-cm-nv, N-first order: bands of this many M tiles
         vai::Dtype iDtype = vai::Dtype::None;
         vai::Dtype wDtype = vai::Dtype::None;
         bool store = false;   // linear-tile / linear-cm: the epilogue in the store (storeInKernel_)
+        // What such a store compiles into its pipeline besides the tile: the bias dtype (None: no bias)
+        // and the bias / residual repeat counts. Those follow M, so a new M can need a new pipeline for
+        // the same tile.
+        vai::Dtype biasDtype = vai::Dtype::None;
+        uint32_t biasRepeat = 0;
+        uint32_t residualRepeat = 0;
 
         PipeParamsTile() = default;
 
@@ -323,6 +331,7 @@ public:
         // (up + b_up). The kernel's store computes it with one split, else the
         // reduce pass does. Takes no residual or scalarScale.
         bool glu = false;
+
     } config_;
 
     Linear(Config config);
@@ -478,10 +487,11 @@ private:
 
 // Shared memory of a coopmat tile: tileA/tileB + the fp32 store stage. NOTE (vs llama.cpp): ggml
 // divides the stage term by warps — the shader declares cmStage[warps * tN * tM], so vai multiplies.
-// linear-cm-nv's two-stage loop (kTailMasked && prefetch) holds its k-block twice.
+// linear-cm-nv's two-stage loops (kTailMasked, prefetch 1 and 2) hold their k-block twice; prefetch 3
+// keeps one stage and holds the next k-block in registers.
 inline uint32_t coopmatTileShmem(const Linear::PipeParamsTile& t)
 {
-    const uint32_t stages = (t.kTailMasked && t.prefetch) ? 2u : 1u;
+    const uint32_t stages = (t.kTailMasked && (t.prefetch == 1u || t.prefetch == 2u)) ? 2u : 1u;
     return stages * (t.wgN + t.wgM) * (t.wgK / 2 + 4) * 4 + (t.wgSize / t.sgSize) * t.tN * t.tM * 4;
 }
 
@@ -490,10 +500,15 @@ inline uint32_t coopmatTileShmem(const Linear::PipeParamsTile& t)
 // table.
 inline bool coopmatTileUsable(const Linear::PipeParamsTile& t, eva::Device device)
 {
-    // Subgroups exactly cover the wg tile (warps are placed by gl_SubgroupID).
+    // Subgroups exactly cover the wg tile (warps are placed by gl_SubgroupID). linear-cm-nv's held
+    // schedule (prefetch 3) also takes a whole number of subgroups per subgroup tile: they share the
+    // tile, each on its own tK slices of a k-block.
     if (t.wgM % t.sgM != 0 || t.wgN % t.sgN != 0 || t.wgSize % t.sgSize != 0)
         return false;
-    if ((t.wgM / t.sgM) * (t.wgN / t.sgN) != t.wgSize / t.sgSize)
+    const uint32_t sgTiles = (t.wgM / t.sgM) * (t.wgN / t.sgN);
+    const uint32_t warps = t.wgSize / t.sgSize;
+    if (sgTiles != warps &&
+        (t.prefetch != 3u || warps % sgTiles != 0 || t.tK == 0 || (t.wgK / t.tK) % (warps / sgTiles) != 0))
         return false;
 
     // The coopmat grid exactly covers the subgroup tile.
@@ -792,9 +807,6 @@ inline uint32_t ggmlSlabWgSize(uint32_t K, uint32_t N, uint32_t sgSize, eva::Dev
 /////////////////////////////////////////////////////////////////////////////////////////
 // NVIDIA
 /////////////////////////////////////////////////////////////////////////////////////////
-
-inline constexpr uint32_t nvRtx4090DeviceId = 0x2684u;
-inline constexpr uint32_t nvRtx5090DeviceId = 0x2b85u;
 
 // The Fill selector: a coopmat tile and split count from M, N, Kp, the core count and the
 // shared-memory budget — no vendor tables, no per-GPU constants. Its tiles run linear-cm-nv.comp
@@ -1141,15 +1153,381 @@ inline Linear::PipeParamsTile nvStageTile(
     return t;
 }
 
+// The held schedule (prefetch 3): one shared stage of a whole 64-deep k-block, the next block's loads
+// waiting in registers while this one multiplies. Its K span per split: K over the split count, in whole
+// k-blocks, so the splits come out even.
+inline uint32_t nvHeldSpan(uint32_t K, uint32_t splits)
+{
+    return splits > 1u ? ROUNDUP(CEIL_DIV(K, splits), 64u) : K;
+}
+
+// The K span each split of a linear-cm-nv launch covers: the held schedule's even spans, else ggml's
+// 256-rounded span. A span below 256, which only a table row asks for, takes whole k-blocks instead.
+inline uint32_t nvSplitSpan(uint32_t K, uint32_t splits, const Linear::PipeParamsTile& t)
+{
+    if (splits <= 1u)
+        return K;
+    if (t.prefetch == 3u)
+        return nvHeldSpan(K, splits);
+    const uint32_t span = CEIL_DIV(K, splits);
+    return span < 256u ? ROUNDUP(span, t.wgK) : ggmlSplitSize(K, splits);
+}
+
+// The longest K span an fp16 sum gets where a split count is derived, not measured (see nvHeldTile).
+inline constexpr uint32_t nvMaxFp16Span = 4096u;
+
+// The SM version whose measured table and rules apply to the device: nvSmVersion() (common.h) under NVIDIA's
+// own driver, the one they were measured with. 0: the Fill selector alone.
+inline uint32_t nvTunedSmVersion(eva::Device device)
+{
+    return device.driverID() == eva::DRIVER_ID::NVIDIA_PROPRIETARY ? nvSmVersion(device) : 0u;
+}
+
+// What a table row sets for its shape: linear-cm-nv's tile and schedule, named as in PipeParamsTile, and the
+// K split count on the table's GPU. wgM 0 marks a slab row (M <= 8), which sets linear-slab's workgroup size,
+// wgSize, and nothing else.
+struct NvPick
+{
+    uint32_t wgSize, wgM, wgN, wgK, sgM, sgN, prefetch, rowMajor, groupM, splits;
+    bool singleKBlock = false;
+};
+
+// A measured configuration: the fastest one found for a Linear of this shape and these dtypes. W is fp16.
+struct NvTuneRow
+{
+    LinearShape shape;
+    Dtype ioDtype;    // I and O alike
+    Dtype accDtype;   // the sums
+    NvPick pick;
+};
+
+// The rows measured on one GPU, and that GPU's SM count. They serve every GPU of its SM version.
+struct NvTuneTable
+{
+    uint32_t cores = 0;
+    std::span<const NvTuneRow> rows;
+};
+
+// The table of an SM version; no rows where none was measured.
+inline NvTuneTable nvTuneTable(uint32_t smVersion)
+{
+    constexpr Dtype f16 = Dtype::Fp16, f32 = Dtype::Fp32;   // the rows' dtype columns
+    static constexpr NvTuneRow sm86[] = {
+#include "linear-nv-sm86-table.inc"
+    };
+    static constexpr NvTuneRow sm89[] = {
+#include "linear-nv-sm89-table.inc"
+    };
+    static constexpr NvTuneRow sm120[] = {
+#include "linear-nv-sm120-table.inc"
+    };
+    switch (smVersion)
+    {
+    case 86u:
+        return { 82u, sm86 };
+    case 89u:
+        return { 128u, sm89 };
+    case 120u:
+        return { 170u, sm120 };
+    default:
+        return {};
+    }
+}
+
+// The table's row for a shape and its dtypes, or nullptr. prepare() looks a shape up once.
+inline const NvTuneRow* nvTuneRow(
+    const NvTuneTable& table, const LinearShape& shape, Dtype iDtype, Dtype wDtype, Dtype oDtype, Dtype accDtype)
+{
+    if (wDtype != Dtype::Fp16 || iDtype != oDtype)
+        return nullptr;
+    for (const NvTuneRow& row : table.rows)
+        if (row.shape == shape && row.ioDtype == iDtype && row.accDtype == accDtype)
+            return &row;
+    return nullptr;
+}
+
+// A tile row on this device: Fill's tile with the row's pick, and the row's split count for the device's SM
+// count. A launch fills a device when its workgroups, tiles x splits, reach the SMs (nvHeldTile), so the count
+// follows the SM count: the row's own on the table's GPU, in proportion on another, down to the largest count
+// whose last split is not empty. With fp16 sums, fewer SMs do not take a span past nvMaxFp16Span where the
+// row's own count keeps within it. The tile stays the row's.
+// False where the device cannot run the tile.
+inline bool nvRowTile(
+    const NvTuneRow& row, const NvTuneTable& table, const Linear::PipeParamsTile& base, eva::Device device,
+    Linear::PipeParamsTile& t, uint32_t& splitCount)
+{
+    const NvPick& p = row.pick;
+    Linear::PipeParamsTile d = base;
+    d.wgSize = p.wgSize;
+    d.wgM = p.wgM;
+    d.wgN = p.wgN;
+    d.wgK = p.wgK;
+    d.sgM = p.sgM;
+    d.sgN = p.sgN;
+    d.prefetch = p.prefetch;
+    d.rowMajor = p.rowMajor;
+    d.groupM = p.groupM;
+    // Load code 1 needs the most rows per loader pass, so it covers every code prepare() may pick.
+    if (!coopmatTileUsable(d, device) || !tileLoadersFit(d, 1u))
+        return false;
+
+    const uint32_t K = row.shape.K;
+    uint32_t splits = std::max(1u, p.splits * std::max(device.computeBlockCount(), 1u) / table.cores);
+    if (row.accDtype == Dtype::Fp16)
+        splits = std::max(splits, std::min(p.splits, CEIL_DIV(K, nvMaxFp16Span)));
+    while (splits > 1u && nvSplitSpan(K, splits, d) * (splits - 1u) >= K)
+        --splits;
+    d.singleKBlock = p.singleKBlock && nvSplitSpan(K, splits, d) == d.wgK;   // each split is one k-block
+    t = d;
+    splitCount = splits;
+    return true;
+}
+
+// The RTX 5090 model assumes two resident 128-thread workgroups per SM. A launch runs in rounds of 2 x SMs
+// workgroups; one alone on its SM takes 0.7 of the time a paired one does. So a launch just under a
+// multiple of 2 x SMs wastes nothing and one just over it runs a round almost empty: the split count
+// is what places it. A workgroup's time is its tile area times its K span (plus 96 for its first load
+// and its stores), times what the tile costs per product against 128x128; the reduce pass is added in
+// microseconds where one runs: after a split, or for an epilogue the store does not take
+// (`reduceAlways`).
+// A span stays within 4096: an fp16 accumulator rounds more the longer it runs, and 4096 is the longest
+// span these shapes had before (pi0.5's 666 x 2048 x 16384 at three splits of 5504 left its action
+// reference's tolerance, at seven of 2368 it is inside with more room than before). Past K = 65536 the
+// limit is what sixteen splits leave, and a fused GLU, which cannot split, runs K as before. A span is
+// also at least 384: below that the model's picks measured off (128x128 at five splits of 256 for
+// 512 x 2048 x 1152, 13% behind 64x64 unsplit).
+// False where no candidate tile is usable.
+inline bool nvHeldTile(
+    uint32_t M, uint32_t N, uint32_t K, bool fusedGlu, bool reduceAlways, const Linear::PipeParamsTile& base,
+    eva::Device device, Linear::PipeParamsTile& t, uint32_t& splitCount)
+{
+    // 64x128 as four subgroups side by side: 7% faster there than two by two (32x64), which the other
+    // tiles do not show.
+    struct Candidate
+    {
+        uint32_t wgM, wgN, sgM, sgN;
+        double cost;   // per product, against 128x128
+    };
+    static constexpr Candidate candidates[] = {
+        { 128u, 128u, 64u, 64u, 1.00 }, { 112u, 128u, 112u, 32u, 1.02 }, { 96u, 128u, 48u, 64u, 1.04 },
+        { 64u, 128u, 64u, 32u, 1.25 },  { 64u, 64u, 32u, 32u, 1.50 },
+    };
+    constexpr double pairedRate = 0.512e6;   // products of tile area x K a paired workgroup does per microsecond
+    constexpr double aloneTime = 0.7;        // a workgroup alone on its SM, against a paired one
+    constexpr double fixedK = 96.0;          // a workgroup's first load and stores, as K
+    constexpr double reduceBase = 1.7, reducePerElement = 0.27e-6;   // the reduce pass, microseconds
+    constexpr uint32_t minSpan = 384u, maxSpan = nvMaxFp16Span;
+
+    const uint32_t cores = std::max(device.computeBlockCount(), 1u);
+    const uint32_t slots = 2u * cores;
+    const uint32_t spanLimit = std::max(maxSpan, nvHeldSpan(K, 16u));
+    const uint64_t outputs = uint64_t(M) * (fusedGlu ? N / 2u : N);
+    double best = 0.0;
+    bool found = false;
+    for (const Candidate& c : candidates)
+    {
+        Linear::PipeParamsTile d = base;
+        d.wgM = c.wgM;
+        d.wgN = c.wgN;
+        d.sgM = c.sgM;
+        d.sgN = c.sgN;
+        d.wgK = 64u;
+        d.prefetch = 3u;
+        if (!coopmatTileUsable(d, device) || !tileLoadersFit(d, 1u))
+            continue;
+        const uint32_t tiles = fillTiles(M, N, d);
+        for (uint32_t s = 1; s <= 16u; ++s)
+        {
+            const uint32_t span = nvHeldSpan(K, s);
+            if (s > 1u && (fusedGlu || span < minSpan || CEIL_DIV(K, span) != s))
+                continue;
+            if (span > spanLimit && !fusedGlu)
+                continue;
+            const uint32_t launch = tiles * s;
+            const uint32_t tail = launch % slots;
+            const uint32_t fullRounds = launch / slots;
+            const double rounds = fullRounds + (tail == 0u ? 0.0 : tail <= cores ? aloneTime : 1.0);
+            double time = rounds * c.cost * c.wgM * c.wgN * (span + fixedK) / pairedRate;
+            if (s > 1u || reduceAlways)
+                time += reduceBase + reducePerElement * s * double(outputs);
+            if (!found || time < best)
+            {
+                found = true;
+                best = time;
+                t = d;
+                splitCount = s;
+            }
+        }
+    }
+    return found;
+}
+
+// The held schedule for a few rows of M on SM version 12.0: a denoising step's action chunk, whose every W
+// is read cold. Such a launch is bound by the bytes of W it keeps in flight, not by its products, and
+// the fill selector buys those with a K split and its reduce pass. These tiles take a k-block of 256 or
+// 512 instead and no split, so the store writes O and the reduce pass is gone:
+//  - M <= 16: a 16x16 tile whose four subgroups share the k-block (linear-cm-nv's K lanes);
+//  - M <= 64: a 32x32 tile, one or two tiles of M.
+// They accumulate in fp32 (accF32). Unsplit, an fp16 accumulator rounds over all of K where the split's
+// rounded over a span each (twice the error against FP64 at K = 1024); fp32 leaves a third of the split
+// pick's error, and a launch that waits on its loads pays little for it (nothing on the 16x16 tile, 3..8%
+// on the 32x32 one).
+// The cost model was fitted on the RTX 5090 for M 10..64, N 1024..8192 and K 512..4096.
+// A workgroup has an SM to itself up to one per SM. A k-block takes what
+// its W and I rows take through that SM's load path (38 GB/s, after 0.15 us of products and barriers),
+// or what the launch's W bytes of the block take from memory (1.5 TB/s), whichever is longer. The pick
+// it replaces costs 4.2 us and W's bytes at 1.64 TB/s; a tile is taken when the model has it 5% ahead
+// of that, so not for 10 x 1024 x 4096, where the 64 SMs of a 16-row tile's launch cannot carry W faster.
+// False where the split pick stays.
+inline bool nvRowsTile(
+    uint32_t M, uint32_t N, uint32_t K, const Linear::PipeParamsTile& base, eva::Device device,
+    Linear::PipeParamsTile& t)
+{
+    struct Candidate
+    {
+        uint32_t maxM, wgM, wgN, wgK;
+        double start;   // the launch and the first k-block's loads, microseconds
+    };
+    static constexpr Candidate candidates[] = {
+        { 16u, 16u, 16u, 256u, 2.1 },
+        { 16u, 16u, 16u, 512u, 2.6 },
+        { 64u, 32u, 32u, 256u, 2.25 },
+    };
+    constexpr double smRate = 38e3, memoryRate = 1.5e6;   // bytes per microsecond
+    constexpr double blockTime = 0.15;
+    constexpr double splitStart = 4.2, splitRate = 1.64e6;
+    constexpr double margin = 0.95;
+
+    const uint32_t cores = std::max(device.computeBlockCount(), 1u);
+    double best = margin * (splitStart + 2.0 * N * K / splitRate);
+    bool found = false;
+    for (const Candidate& c : candidates)
+    {
+        if (M > c.maxM)
+            continue;
+        Linear::PipeParamsTile d = base;
+        d.wgM = c.wgM;
+        d.wgN = c.wgN;
+        d.sgM = 16u;
+        d.sgN = 16u;
+        d.wgK = c.wgK;
+        d.prefetch = 3u;
+        if (!coopmatTileUsable(d, device) || !tileLoadersFit(d, 1u))
+            continue;
+        const uint32_t launch = fillTiles(M, N, d);
+        if (launch > 2u * cores)
+            continue;
+        const double sharing = std::max(1.0, double(launch) / cores);
+        const double rows = c.wgN + std::min(c.wgM, M);
+        const double block = std::max(blockTime + sharing * 2.0 * rows * c.wgK / smRate, 2.0 * N * c.wgK / memoryRate);
+        const uint32_t blocks = CEIL_DIV(K, c.wgK);
+        const double time = c.start + blocks * block;
+        if (time < best)
+        {
+            found = true;
+            best = time;
+            t = d;
+        }
+    }
+    return found;
+}
+
+// The held schedule for a fused GLU of a few rows of M on SM version 12.0 (the action expert's gate/up), where
+// the fill pick is unsplit: the 32x64 tile with a 128-deep k-block held where it ran two stages of 64, so twice
+// the bytes of W are in flight. The accumulation order stays the same.
+// The residency limit avoids the slowdown measured on the RTX 5090 with larger launches.
+// False where the pick stays.
+inline bool nvRowsGluTile(
+    uint32_t M, uint32_t N, const Linear::PipeParamsTile& base, eva::Device device, Linear::PipeParamsTile& t)
+{
+    if (M > 32u)
+        return false;
+    Linear::PipeParamsTile d = base;
+    d.wgM = 32u;
+    d.wgN = 64u;
+    d.sgM = 16u;
+    d.sgN = 32u;
+    d.wgK = 128u;
+    d.prefetch = 3u;
+    if (!coopmatTileUsable(d, device) || !tileLoadersFit(d, 1u) ||
+        fillTiles(M, N, d) > 2u * std::max(device.computeBlockCount(), 1u))
+        return false;
+    t = d;
+    return true;
+}
+
+// SM version 8.9's rules for fp16 operands and sums on a shape outside its table, measured on the RTX 4090.
+// `splits` is the launch's split count.
+inline void nvSm89Tile(
+    uint32_t M, uint32_t N, uint32_t K, uint32_t splits, bool fusedGlu, const Linear::PipeParamsTile& base,
+    eva::Device device, Linear::PipeParamsTile& t)
+{
+    const uint32_t mTiles = CEIL_DIV(M, 128u);
+    // Read 64 K values per stage and keep the existing split boundaries.
+    if (N >= 1536u && N <= 2048u && N % 128u == 0u && K == 8u * N && mTiles == 6u && t.wgM == 128u && t.wgN == 128u &&
+        t.wgK == 32u && t.prefetch == 1u && splits > 1u)
+    {
+        t.wgK = 64u;
+        t.prefetch = 0u;
+    }
+    // A fused gate/up over five 128-row tiles of M: four 160-row tiles, M-first.
+    if (fusedGlu && mTiles == 5u && N == 32768u && K == 2048u && splits == 1u && t.wgM == 128u && t.wgN == 128u &&
+        t.wgK == 64u && t.prefetch == 0u)
+    {
+        auto tall = fillCandidate(base, 160u, 128u);
+        tall.wgK = 64u;
+        tall.rowMajor = 1u;
+        if (coopmatTileUsable(tall, device) && tileLoadersFit(tall, 1u))
+            t = tall;
+    }
+}
+
+// SM version 12.0's rules for fp16 operands and sums on a shape outside its table: the held schedule by its
+// three models, each fitted on the RTX 5090 and evaluated at the device's SM count. `splitCount` comes in as
+// Fill's count and leaves as the launch's.
+inline void nvSm120Tile(
+    uint32_t M, uint32_t N, uint32_t K, bool fusedGlu, bool reduceAlways, const Linear::PipeParamsTile& base,
+    eva::Device device, Linear::PipeParamsTile& t, uint32_t& splitCount)
+{
+    if (K % 8u != 0u)
+        return;
+    Linear::PipeParamsTile held;
+    uint32_t heldSplits = 1u;
+    // More than one 128-row tile of M: the held schedule, M-first so the M tiles of a W tile read it while
+    // it is in L2. Measured over M 512..704 (pi0.5's two cameras and its prompt).
+    if (M > 128u && nvHeldTile(M, N, K, fusedGlu, reduceAlways, base, device, held, heldSplits))
+    {
+        t = held;
+        t.rowMajor = CEIL_DIV(M, t.wgM) > 1u ? 1u : 0u;
+        splitCount = heldSplits;
+    }
+    // A few rows of M under a split whose reduce pass only folds the partials: the held schedule without
+    // the split.
+    else if (M <= 64u && splitCount > 1u && !fusedGlu && !reduceAlways && nvRowsTile(M, N, K, base, device, held))
+    {
+        t = held;
+        t.rowMajor = 0u;
+        t.accF32 = true;
+        splitCount = 1u;
+    }
+    // A fused GLU of a few rows of M: its k-block twice as deep, held.
+    else if (fusedGlu && splitCount == 1u && nvRowsGluTile(M, N, base, device, held))
+    {
+        t = held;
+        t.rowMajor = 0u;
+    }
+}
+
 // The tile and split count: the Fill selector on Kp, ggml's pick and split guess where no fill tile
 // fits the device (no coopmat GEMM, or none within the shared-memory budget). A Fill tile also takes
 // its stage count, then its visit order from the staged tile, both for the split prepare() hands the
 // shader: `splitSize` (Config::splitSize) where set, else the one prepare() derives from that split count.
-// The RTX 4090 down cases with 785 or 922 rows can change the automatic split count after stage selection,
-// and so can the RTX 5090's schedules for pi0's and the experimental pi0.5's shapes.
+// On an SM version that was measured (nvTunedSmVersion) the pick is then the table's row for the shape and
+// dtypes (nvRowTile), else what that SM version's rules make of Fill's pick. Both can change the split
+// count, and neither applies under an explicit `splitSize`.
 inline Linear::PipeParamsTile nvLinearTile(
     uint32_t M, uint32_t N, uint32_t K, Dtype iDtype, Dtype wDtype, Dtype oDtype, Dtype accDtype, uint32_t splitSize,
-    eva::Device device, uint32_t& splitCount, bool fusedGlu = false)
+    eva::Device device, uint32_t& splitCount, bool fusedGlu = false, bool reduceAlways = false)
 {
     const uint32_t Kp = (K % 32u != 0u) ? ROUNDUP_POW2(K, 64u) : K;
     Linear::PipeParamsTile t = fillTileParams(M, N, Kp, iDtype, wDtype, device, splitCount);
@@ -1157,239 +1535,61 @@ inline Linear::PipeParamsTile nvLinearTile(
     {
         t = ggmlMulmmTileParams(M, N, iDtype, wDtype, device);
         splitCount = ggmlGuessSplitCount(M, N, K, t, device);
+        return t;
     }
-    else
+
+    const auto base = t;
+    const uint32_t splits = splitSize ? CEIL_DIV(K, splitSize) : splitCount;
+    const uint32_t span = splitSize ? splitSize : splits > 1u ? ggmlSplitSize(K, splits) : K;
+    t = nvStageTile(base, M, K, span, fillTiles(M, N, base) * splits, iDtype, wDtype, accDtype == Dtype::Fp32, device);
+    t.rowMajor = nvWeightMajor(M, N, K, splits, t, device);
+
+    const uint32_t smVersion = nvTunedSmVersion(device);
+    if (smVersion == 0u || splitSize != 0u || wDtype != Dtype::Fp16 || t.sgSize != 32u || t.tM != 16u || t.tN != 16u ||
+        t.tK != 16u)
+        return t;
+
+    const NvTuneTable table = nvTuneTable(smVersion);
+    const NvTuneRow* row = nvTuneRow(table, { M, K, N }, iDtype, wDtype, oDtype, accDtype);
+    if (row && row->pick.wgM != 0u && nvRowTile(*row, table, base, device, t, splitCount))
+        return t;
+
+    if (iDtype != Dtype::Fp16 || oDtype != Dtype::Fp16 || accDtype != Dtype::Fp16)
+        return t;
+    if (t.wgSize == 128u && device.maxComputeSharedMemorySize() >= 48u * 1024u)
     {
-        const auto base = t;
-        const uint32_t tiles = fillTiles(M, N, base);
-        uint32_t splits = splitSize ? CEIL_DIV(K, splitSize) : splitCount;
-        const uint32_t span = splitSize ? splitSize : splits > 1u ? ggmlSplitSize(K, splits) : K;
-        t = nvStageTile(base, M, K, span, tiles * splits, iDtype, wDtype, accDtype == Dtype::Fp32, device);
-        // Use S11 for M785 and S8 for M922, both with interleaved loader rows.
-        if (splitSize == 0u && splitCount == 2u && (M == 785u || M == 922u) && N == 2048u && K == 16384u &&
-            device.deviceID() == nvRtx4090DeviceId && device.driverID() == eva::DRIVER_ID::NVIDIA_PROPRIETARY &&
-            iDtype == Dtype::Fp16 && wDtype == Dtype::Fp16 && oDtype == Dtype::Fp16 && accDtype == Dtype::Fp16 &&
-            t.prefetch == 1u && t.wgSize == 128u && t.sgSize == 32u && t.wgM == 128u && t.wgN == 128u && t.wgK == 32u &&
-            t.sgM == 64u && t.sgN == 64u && t.tM == 16u && t.tN == 16u && t.tK == 16u)
-        {
-            const uint32_t candidateSplits = M == 785u ? 11u : 8u;
-            const auto staged = nvStageTile(
-                base, M, K, ggmlSplitSize(K, candidateSplits), tiles * candidateSplits, iDtype, wDtype, false, device);
-            if (staged == t)
-            {
-                splitCount = splits = candidateSplits;
-                t.prefetch = 2u;
-            }
-        }
-        t.rowMajor = nvWeightMajor(M, N, K, splits, t, device);
-        // Keep the gate+up weights local across M when the N tile count fits the resident slots.
-        if (((M == 260u && N == 32768u && K == 2048u &&
-              (device.deviceID() == nvRtx4090DeviceId || device.deviceID() == nvRtx5090DeviceId)) ||
-             (M == 268u && N == 20480u && K == 2560u && device.deviceID() == nvRtx4090DeviceId && splitSize == 0u)) &&
-            splits == 1u && span == K && device.driverID() == eva::DRIVER_ID::NVIDIA_PROPRIETARY &&
-            (iDtype == Dtype::Fp32 || iDtype == Dtype::Fp16) && iDtype == oDtype && wDtype == Dtype::Fp16 &&
-            accDtype == Dtype::Fp16 && t.prefetch == 0u && t.wgSize == 128u && t.sgSize == 32u && t.wgM == 96u &&
-            t.wgN == 128u && t.wgK == 64u && t.sgM == 48u && t.sgN == 64u && t.tM == 16u && t.tN == 16u && t.tK == 16u)
-            t.rowMajor = 1u;
+        if (smVersion == 89u)
+            nvSm89Tile(M, N, K, splits, fusedGlu, base, device, t);
+        else if (smVersion == 120u)
+            nvSm120Tile(M, N, K, fusedGlu, reduceAlways, base, device, t, splitCount);
+    }
 
-        // FP16 schedules for the RTX 4090 and RTX 5090.
-        const bool rtx4090 = device.deviceID() == nvRtx4090DeviceId;
-        if ((rtx4090 || device.deviceID() == nvRtx5090DeviceId) &&
-            device.driverID() == eva::DRIVER_ID::NVIDIA_PROPRIETARY && splitSize == 0u && iDtype == Dtype::Fp16 &&
-            wDtype == Dtype::Fp16 && oDtype == Dtype::Fp16 && accDtype == Dtype::Fp16 && t.wgSize == 128u &&
-            t.sgSize == 32u && t.tM == 16u && t.tN == 16u && t.tK == 16u &&
-            device.maxComputeSharedMemorySize() >= 48u * 1024u)
-        {
-            const uint32_t mTiles = CEIL_DIV(M, 128u);
-            // Read 64 K values per stage and keep the existing split boundaries.
-            if (rtx4090 && N >= 1536u && N <= 2048u && N % 128u == 0u && K == 8u * N && mTiles == 6u && t.wgM == 128u &&
-                t.wgN == 128u && t.wgK == 32u && t.prefetch == 1u && splits > 1u)
-            {
-                t.wgK = 64u;
-                t.prefetch = 0u;
-            }
-            // Other weight pitches can run slower with two stages.
-            const bool wideGlu =
-                !rtx4090 && fusedGlu && splits == 1u && t.wgM == 128u && t.wgN == 128u && t.rowMajor == 1u &&
-                (K == 2048u || K == 2304u) && N == K * 16u;
-            if (rtx4090 && fusedGlu && mTiles == 5u && N == 32768u && K == 2048u && splits == 1u && t.wgM == 128u &&
-                t.wgN == 128u && t.wgK == 64u && t.prefetch == 0u)
-            {
-                auto tall = fillCandidate(base, 160u, 128u);
-                tall.wgK = 64u;
-                tall.rowMajor = 1u;
-                if (coopmatTileUsable(tall, device) && tileLoadersFit(tall, 1u))
-                    t = tall;
-            }
-            else if (wideGlu && mTiles == 5u && t.wgK == 64u && t.prefetch == 0u)
-            {
-                t.wgK = 32u;
-                t.prefetch = 2u;
-            }
-            else if ((M == 666u && N == 32768u && K == 2048u && splits == 1u) ||
-                     (wideGlu && mTiles == 6u && CEIL_DIV(M, 96u) * 96u < mTiles * 128u))
-            {
-                t = fillCandidate(base, rtx4090 ? 128u : 96u, 128u);
-                t.wgK = rtx4090 ? 32u : 64u;
-                t.prefetch = rtx4090 ? 2u : 0u;
-                t.rowMajor = 1u;
-            }
-            else if (M == 666u && N == 2048u && K == 16384u)
-            {
-                t = fillCandidate(base, 128u, 128u);
-                t.wgK = rtx4090 ? 64u : 32u;
-                t.prefetch = rtx4090 ? 0u : 2u;
-                t.rowMajor = 1u;
-                splitCount = rtx4090 ? 8u : 11u;
-            }
-            else if (!rtx4090 && M == 50u && N == 8192u && K == 1024u && splits == 1u && t.wgM == 32u && t.wgN == 64u &&
-                     t.wgK == 64u && t.sgM == 16u && t.sgN == 32u && t.prefetch == 1u)
-            {
-                t.wgM = 64u;
-                t.wgSize = 256u;   // Four rows of two subgroups share the weights.
-                t.rowMajor = 0u;
-            }
-        }
-
-        // The RTX 5090's measured schedules below replace the pick where their tile fits the device. Load
-        // code 1 needs the most rows per loader pass, so it covers every code prepare() may pick.
-        const bool rtx5090 = device.deviceID() == nvRtx5090DeviceId &&
-                             device.driverID() == eva::DRIVER_ID::NVIDIA_PROPRIETARY && splitSize == 0u &&
-                             wDtype == Dtype::Fp16 && t.sgSize == 32u && t.tM == 16u && t.tN == 16u && t.tK == 16u;
-        const auto take = [&](const Linear::PipeParamsTile& s, uint32_t splits)
-        {
-            if (coopmatTileUsable(s, device) && tileLoadersFit(s, 1u))
-            {
-                t = s;
-                splitCount = splits;
-            }
-        };
-
-        // FP32-sum schedules for the RTX 5090 with FP16 operands: pi0's Language at two and three
-        // cameras (529 and 785 rows), its three-camera SigLIP FC2 and its action expert's Down (51
-        // rows). Tiles in N-first order, single-stage but the Down's, each measured faster than the
-        // pick above on pi0's production graph.
-        if (rtx5090 && iDtype == Dtype::Fp16 && oDtype == Dtype::Fp16 && accDtype == Dtype::Fp32)
-        {
-            Linear::PipeParamsTile s = t;
-            uint32_t sSplits = 0u;   // 0: no schedule for this shape
-            uint32_t sPrefetch = 0u;
-            if (K == 2048u && N == 32768u && (M == 529u || M == 785u))
-            {
-                // Gate/Up: bands of eight M tiles read each W tile while it is still cached.
-                s = fillCandidate(base, 64u, M == 529u ? 96u : 128u);
-                if (M == 529u)   // two 64x48 subgroups
-                {
-                    s.sgM = 64u;
-                    s.wgSize = 64u;
-                }
-                s.wgK = 64u;
-                s.groupM = 8u;
-                sSplits = 1u;
-            }
-            else if (K == 16384u && N == 2048u && M == 529u)   // Down
-            {
-                s = fillCandidate(base, 64u, 96u);
-                s.wgK = 64u;
-                sSplits = 4u;
-            }
-            else if (K == 16384u && N == 2048u && M == 785u)
-            {
-                s = fillCandidate(base, 128u, 128u);
-                s.wgK = 32u;
-                sSplits = 3u;
-            }
-            else if (K == 2048u && N == 2048u && M == 785u)   // Q, O
-            {
-                s = fillCandidate(base, 64u, 64u);
-                s.wgK = 64u;
-                sSplits = 1u;
-            }
-            else if (K == 4304u && N == 1152u && M == 768u)   // SigLIP FC2
-            {
-                s = fillCandidate(base, 128u, 128u);
-                s.wgK = 32u;
-                sSplits = 6u;
-            }
-            else if (K == 4096u && N == 1024u && M == 51u)   // the action Down: a narrower tile, two stages
-            {
-                s = fillCandidate(base, 32u, 32u);
-                s.wgK = 64u;
-                sPrefetch = 2u;
-                sSplits = 8u;
-            }
-            s.prefetch = sPrefetch;
-            s.rowMajor = 0u;
-            s.singleKBlock = false;
-            if (sSplits != 0u)
-                take(s, sSplits);
-        }
-
-        // FP16-sum schedules for the RTX 5090 with FP32 activations (the experimental pi0.5, which sets
-        // FP16 sums): its action expert (10 rows), SigLIP's FC1 and FC2 (512 rows) and its Language at 17
-        // and 154 prompt tokens (529 and 666 rows), each measured faster than the pick above on that graph.
-        if (rtx5090 && iDtype == Dtype::Fp32 && oDtype == Dtype::Fp32 && accDtype == Dtype::Fp16)
-        {
-            Linear::PipeParamsTile s = t;
-            uint32_t sSplits = 0u;   // 0: no schedule for this shape
-            uint32_t sPrefetch = 0u, sRowMajor = 0u;
-            if (M == 10u && K == 4096u && N == 1024u)   // action Down: 16-row tiles for the 10 rows
-            {
-                s = fillCandidate(base, 16u, 64u);
-                s.wgK = 128u;
-                sSplits = 8u;
-            }
-            else if (M == 10u && K == 1024u && N == 8192u)   // action Gate/Up: deeper k-blocks
-            {
-                s = fillCandidate(base, 32u, 64u);
-                s.wgK = 128u;
-                sSplits = 1u;
-            }
-            else if (M == 512u && K == 4304u && N == 1152u)   // SigLIP FC2: Fill's tile, N first
-            {
-                s = fillCandidate(base, 128u, 128u);
-                s.wgK = 64u;
-                sSplits = 6u;
-            }
-            else if (M == 512u && K == 1152u && N == 4304u)   // SigLIP FC1: two stages at the halved k-block
-            {
-                // Unsplit: two splits measured faster still, but less accurate on the FP32 reference.
-                s = fillCandidate(base, 64u, 128u);
-                s.wgK = 32u;
-                sPrefetch = 1u;
-                sSplits = 1u;
-            }
-            else if ((M == 529u || M == 666u) && K == 2048u && (N == 2048u || N == 32768u))
-            {
-                // Q, O and Gate/Up: two stages at the halved k-block, M first.
-                s = fillCandidate(base, 128u, 128u);
-                s.wgK = 32u;
-                sPrefetch = 1u;
-                sRowMajor = 1u;
-                sSplits = N == 2048u ? 3u : 1u;
-            }
-            else if (M == 529u && K == 2048u && N == 256u)   // K, V
-            {
-                s = fillCandidate(base, 64u, 64u);
-                s.wgK = 64u;
-                sSplits = 8u;
-            }
-            else if (M == 666u && K == 2048u && N == 256u)
-            {
-                s = fillCandidate(base, 32u, 128u);
-                s.wgK = 64u;
-                sRowMajor = 1u;
-                sSplits = 8u;
-            }
-            s.prefetch = sPrefetch;
-            s.rowMajor = sRowMajor;
-            s.singleKBlock = false;
-            s.groupM = 0u;
-            if (sSplits != 0u)
-                take(s, sSplits);
-        }
+    // A K of 1024 in four splits on the 32x64 tile, under a reduce pass that only folds the partials: narrow
+    // the N tile to launch more workgroups with the same K splits. Measured for one tile of M on the RTX 4090
+    // and for up to two on the RTX 5090.
+    const uint32_t narrowMTiles = smVersion == 120u ? 2u : smVersion == 89u ? 1u : 0u;
+    if (K == 1024u && splitCount == 4u && !fusedGlu && !reduceAlways && !t.accF32 && t.prefetch == 0u &&
+        t.wgSize == 128u && t.wgM == 32u && t.wgN == 64u && t.wgK == 128u && t.sgM == 16u && t.sgN == 32u &&
+        M <= narrowMTiles * t.wgM && N >= 256u && N <= 512u && N % 32u == 0u && device.supportsPipelineRobustness())
+    {
+        t = fillCandidate(t, 32u, 32u);
+        t.rowMajor = 0u;
     }
     return t;
+}
+
+// The slab kernel's workgroup size (M <= 8): the slab row of the SM version's table where the shape and dtypes
+// have one and the device allows its size, else ggml's rule.
+inline uint32_t nvLinearSlabWgSize(
+    uint32_t M, uint32_t K, uint32_t N, Dtype iDtype, Dtype wDtype, Dtype oDtype, Dtype accDtype, uint32_t sgSize,
+    eva::Device device)
+{
+    const NvTuneRow* row =
+        nvTuneRow(nvTuneTable(nvTunedSmVersion(device)), { M, K, N }, iDtype, wDtype, oDtype, accDtype);
+    if (row && row->pick.wgM == 0u && sgSize == 32u && row->pick.wgSize <= device.maxComputeWorkGroupSize()[0] &&
+        row->pick.wgSize <= device.maxComputeWorkGroupInvocations())
+        return row->pick.wgSize;
+    return ggmlSlabWgSize(K, N, sgSize, device);
 }
 
 // linear-cm-nv's K tail: the selector works on Kp and the kernel masks the tail per k-block, so K
@@ -2943,19 +3143,20 @@ inline uint32_t otherLinearSlabWgSize(uint32_t K, uint32_t N, uint32_t sgSize, e
 // The tile kernel's params for one shape and their split count (Intel's own
 // kernel is prepare()'s branch, see useIntelTile). NVIDIA's Fill selector picks
 // the two together; AMD and the others split the picked tile by their rule.
-// AMD Strix and the RTX 4090 down rule read the output and accumulator dtypes.
+// AMD Strix and NVIDIA's measured tables read the output and accumulator dtypes.
 // NVIDIA's stage rule also reads the accumulator dtype.
 // `splitSize` is Config::splitSize (0: the vendor's count), read by NVIDIA only, which
 // sizes its visit order and stages for it; prepare() resolves the split itself for every vendor.
 inline Linear::PipeParamsTile selectLinearTile(
     uint32_t M, uint32_t N, uint32_t K, Dtype iDtype, Dtype wDtype, Dtype oDtype, Dtype accDtype, eva::Device device,
-    uint32_t& splitCount, uint32_t splitSize = 0, bool fusedGlu = false)
+    uint32_t& splitCount, uint32_t splitSize = 0, bool fusedGlu = false, bool reduceAlways = false)
 {
     Linear::PipeParamsTile t;
     switch (device.vendorID())
     {
     case eva::VENDOR_ID::NVIDIA:
-        return nvLinearTile(M, N, K, iDtype, wDtype, oDtype, accDtype, splitSize, device, splitCount, fusedGlu);
+        return nvLinearTile(
+            M, N, K, iDtype, wDtype, oDtype, accDtype, splitSize, device, splitCount, fusedGlu, reduceAlways);
     case eva::VENDOR_ID::AMD:
         t = amdLinearTile(M, N, K, iDtype, wDtype, oDtype, accDtype == Dtype::Fp16, device);
         splitCount = amdLinearSplitCount(M, N, K, t, device);
@@ -2967,11 +3168,16 @@ inline Linear::PipeParamsTile selectLinearTile(
     }
 }
 
-// The slab kernel's workgroup size (M <= 8): AMD deviates, the others keep ggml's rule.
-inline uint32_t selectLinearSlabWgSize(uint32_t K, uint32_t N, uint32_t sgSize, eva::Device device)
+// The slab kernel's workgroup size (M <= 8): AMD deviates, NVIDIA takes a measured table's slab row, the
+// others keep ggml's rule.
+inline uint32_t selectLinearSlabWgSize(
+    uint32_t M, uint32_t K, uint32_t N, Dtype iDtype, Dtype wDtype, Dtype oDtype, Dtype accDtype, uint32_t sgSize,
+    eva::Device device)
 {
     switch (device.vendorID())
     {
+    case eva::VENDOR_ID::NVIDIA:
+        return nvLinearSlabWgSize(M, K, N, iDtype, wDtype, oDtype, accDtype, sgSize, device);
     case eva::VENDOR_ID::AMD:
         return amdLinearSlabWgSize(K, N, sgSize, device);
     default:
@@ -3227,7 +3433,7 @@ inline void Linear::prepare()
 {
     const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
     const Tensor& inTen = (*this)["in0"];
-    const Tensor& wTen  = (*this)["weight"];
+    const Tensor& wTen = (*this)["weight"];
 
     uint32_t N = config_.outDim;
     uint32_t K = config_.inDim;
@@ -3289,15 +3495,7 @@ inline void Linear::prepare()
         // Slab policy (device / option-derived) — recomputed per prepare like
         // the tile params below; run() only re-derives wgN.
         const uint32_t sgSize = ggmlSlabSgSize(device());
-        uint32_t wgSize = selectLinearSlabWgSize(K, N, sgSize, device());
-        constexpr uint32_t candidateWgSize = 128u;
-        if (wgSize == 32u && sgSize == 32u && M == 1u && N == 18944u && K == 3584u && config_.splitSize == 0u &&
-            !config_.glu && plainOutput() && device().vendorID() == eva::VENDOR_ID::NVIDIA &&
-            device().deviceID() == nvRtx5090DeviceId && device().driverID() == eva::DRIVER_ID::NVIDIA_PROPRIETARY &&
-            iDtype == Dtype::Fp16 && wDtype == Dtype::Fp16 && oDtype == Dtype::Fp16 && accDtype == Dtype::Fp16 &&
-            candidateWgSize <= device().maxComputeWorkGroupSize()[0] &&
-            candidateWgSize <= device().maxComputeWorkGroupInvocations())
-            wgSize = candidateWgSize;
+        const uint32_t wgSize = selectLinearSlabWgSize(M, K, N, iDtype, wDtype, oDtype, accDtype, sgSize, device());
         // The slot as it is: on AMD Rows, or packed (fp16).
         const WeightLayout layout = amd ? weightLayoutAmd() : WeightLayout::Rows;
         const uint32_t wgN = (wDtype == Dtype::Fp16) ? 2u : 1u;   // fp16 W pairs N positions
@@ -3466,8 +3664,17 @@ inline void Linear::prepare()
             const Dtype cmAccDtype =
                 accDtype == Dtype::Fp16 && !ggmlCoopmatShape(device()).accF16 ? Dtype::Fp32 : accDtype;
             const bool fuseGlu = config_.glu && plainOutput() && storeAllowed_;
+            const bool fp16Io = iDtype == Dtype::Fp16 && wDtype == Dtype::Fp16 && oDtype == Dtype::Fp16;
+            splitSize = config_.splitSize;
+            // linear-cm-nv's store takes a bias, a scale and a residual on SM version 12.0, where that was
+            // measured (see the store rule below). The reduce pass runs split or not for what the store leaves
+            // to it: any other epilogue, and a GLU that is not fused.
+            const bool nvEpilogue =
+                (nvTunedSmVersion(device()) == 120u) && storeAllowed_ && !plainOutput() &&
+                config_.actType == vai::ActType::None;
+            const bool reduceAlways = config_.glu ? !fuseGlu : !plainOutput() && !nvEpilogue;
             PipeParamsTile t = selectLinearTile(
-                M, N, K, iDtype, wDtype, oDtype, cmAccDtype, device(), pickedSplits, config_.splitSize, fuseGlu);
+                M, N, K, iDtype, wDtype, oDtype, cmAccDtype, device(), pickedSplits, splitSize, fuseGlu, reduceAlways);
             // With Rows, linear-cm-amd also allocates one uvec4 in inputLds4 and one f16vec4 in laneInput.
             constexpr uint32_t amdRowsExtraBytes = 16u + 8u;
             if (chip == AmdLinearDevice::StrixPoint && t.strix &&
@@ -3478,23 +3685,19 @@ inline void Linear::prepare()
                 pickedSplits = amdLinearSplitCount(M, N, K, t, device());
             }
 
-            // Resolve split-K for this shape: explicit splitSize, or the
-            // vendor's count when 0.
-            if (config_.splitSize > 0)
+            if (splitSize > 0)
             {
-                VAI_ASSERT(config_.splitSize >= 32);
-                splitSize = config_.splitSize;
+                VAI_ASSERT(splitSize >= 32);
                 splitCount = CEIL_DIV(K, splitSize);
             }
             else
             {
                 splitCount = pickedSplits;
                 splitSize = (splitCount > 1) ? ggmlSplitSize(K, splitCount) : K;
+                if (t.kTailMasked)
+                    splitSize = nvSplitSpan(K, splitCount, t);
             }
 
-            // AMD: fp16 operands and output, what the lane tiles and the Strix
-            // plain-layer tiles are written for.
-            const bool fp16Io = iDtype == Dtype::Fp16 && wDtype == Dtype::Fp16 && oDtype == Dtype::Fp16;
             std::optional<RadvPick> radv;   // a lane tile or a linear-cm geometry to lay over t
 
             // A Strix cm tile without a measured plan reads Rows through linear-cm; once
@@ -3560,7 +3763,7 @@ inline void Linear::prepare()
                 VAI_ASSERT(weightLayoutAmd() == WeightLayout::Rows);   // ggml's scalar tile: no packed reader
 
             // The locked cooperative matrix shape may only support FP32 accumulation.
-            const Dtype acc = t.tK && amd ? Dtype::Fp32 : cmAccDtype;
+            const Dtype acc = (t.tK && amd) || t.accF32 ? Dtype::Fp32 : cmAccDtype;
             const bool fullResidual =
                 splitCount == 1 && hasResidual() && residualElems == 0 && !hasBias() &&
                 config_.actType == vai::ActType::None && config_.scalarScale == 1.0f;
@@ -3596,52 +3799,22 @@ inline void Linear::prepare()
             else
                 t = amdNavi48CmTile(M, N, K, splitSize, t, device());
 
-            const bool rtx4090 = device().deviceID() == nvRtx4090DeviceId;
-            const bool rtx5090 = device().deviceID() == nvRtx5090DeviceId;
-            const bool nvShortSplit =
-                config_.splitSize == 0u && K == 1024u && device().vendorID() == eva::VENDOR_ID::NVIDIA &&
-                (rtx4090 || rtx5090) && device().driverID() == eva::DRIVER_ID::NVIDIA_PROPRIETARY && fp16Io &&
-                accDtype == Dtype::Fp16 && acc == Dtype::Fp16 && !config_.glu && plainOutput() && t.kTailMasked &&
-                t.prefetch == 0u && t.wgSize == 128u && t.sgSize == 32u && t.wgM == 32u && t.wgN == 64u &&
-                t.wgK == 128u && t.sgM == 16u && t.sgN == 32u && t.tM == 16u && t.tN == 16u && t.tK == 16u &&
-                splitCount == 4u && splitSize == 256u && device().supportsPipelineRobustness();
-            // Narrow the N tile to launch more workgroups with the same K splits.
-            if (nvShortSplit && M <= (rtx5090 ? 2u : 1u) * t.wgM && N >= 256u && N <= 512u && N % 32u == 0u)
-            {
-                t = fillCandidate(t, 32u, 32u);
-                t.rowMajor = 0u;
-            }
-            t.singleKBlock = nvShortSplit && rtx4090 && M == 50u && N == 256u && t.rowMajor == 1u;
+            // The single-k-block row was measured with 64-row reduce workgroups.
             if (t.singleKBlock)
-            {
-                splitSize = t.wgK;
-                splitCount = K / splitSize;
                 r.wgM = 64u;
-            }
 
-            // Balance the K64 blocks across the seven Pali down splits.
-            if (config_.splitSize == 0u && M == 260u && N == 2048u && K == 16384u && splitCount == 7u &&
-                splitSize == 2560u && device().vendorID() == eva::VENDOR_ID::NVIDIA &&
-                device().deviceID() == nvRtx5090DeviceId && device().driverID() == eva::DRIVER_ID::NVIDIA_PROPRIETARY &&
-                fp16Io && acc == Dtype::Fp16 && !config_.glu && plainOutput() && t.kTailMasked && t.prefetch == 0u &&
-                t.rowMajor == 1u && t.wgSize == 128u && t.sgSize == 32u && t.wgM == 96u && t.wgN == 128u &&
-                t.wgK == 64u && t.sgM == 48u && t.sgN == 64u && t.tM == 16u && t.tN == 16u && t.tK == 16u)
-                splitSize = 2368u;
-
-            // With one split the store does the epilogue. linear-tile and linear-cm: all of it (the
-            // GLU: a thread's adjacent columns, G = 1). linear-cm-nv: bias, residual and scale, and a
-            // plain GLU from a subgroup's gate and up accumulator tiles (G = tN); an activation
-            // stays in the reduce pass, whose vector stores measured faster with it. linear-cm-amd's
-            // go to the reduce pass.
-            const bool nvGlu = fuseGlu && t.kTailMasked && gluBlock_ == t.tN && t.sgN % (2u * t.tN) == 0u;
-            t.store =
-                storeAllowed_ && splitCount == 1u && !t.lane && !t.strix &&
-                (t.kTailMasked ? (config_.glu ? nvGlu : !plainOutput() && config_.actType == vai::ActType::None)
-                 : config_.glu
-                     ? gluBlock_ == 1u
-                     : !plainOutput());
+            // The GLU store needs one subgroup per output tile, with both gate and up accumulators in that subgroup.
+            const bool nvGlu =
+                fuseGlu && t.kTailMasked && gluBlock_ == t.tN && t.sgN % (2u * t.tN) == 0u &&
+                (t.wgM / t.sgM) * (t.wgN / t.sgN) == t.wgSize / t.sgSize;
+            const bool epilogue =
+                t.kTailMasked ? (config_.glu ? nvGlu : nvEpilogue) : (config_.glu ? gluBlock_ == 1u : !plainOutput());
+            t.store = storeAllowed_ && splitCount == 1u && !t.lane && !t.strix && epilogue;
             storeInKernel_ = t.store;
             t.wDtype = wDtype;
+            t.biasDtype = t.store ? bDtype : Dtype::None;
+            t.biasRepeat = t.store ? biasElems : 0u;
+            t.residualRepeat = t.store ? residualElems : 0u;
 
             if (!pipeTile || t != pipeParamsTile)
             {
@@ -3763,6 +3936,7 @@ inline void Linear::prepare()
                     {
                         spec.addConstant(eva::constant_id<16>(uint32_t(t.singleKBlock)));   // singleKBlock
                         spec.addConstant(eva::constant_id<17>(t.groupM));                   // groupM
+                        spec.addConstant(eva::constant_id<18>(t.accF32 ? 1u : 0u));         // accClamp
                     }
                     addStoreConstants(spec, bDtype, biasElems, residualElems);
                     pipeTile = pipelinePool().request(
