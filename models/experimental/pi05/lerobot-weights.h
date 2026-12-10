@@ -198,9 +198,12 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadLayerNorm(block.norm1, prefix + "layer_norm1");
             loadLayerNorm(block.norm2, prefix + "layer_norm2");
 
-            loadLin(block.mhAttn.projQ, prefix + "self_attn.q_proj");
-            loadLin(block.mhAttn.projK, prefix + "self_attn.k_proj");
-            loadLin(block.mhAttn.projV, prefix + "self_attn.v_proj");
+            for (const char* param : { "weight", "bias" })
+                block.mhAttn.projQKV[param] = vai::concat(
+                    { ckpt[prefix + "self_attn.q_proj." + param],
+                      ckpt[prefix + "self_attn.k_proj." + param],
+                      ckpt[prefix + "self_attn.v_proj." + param] },
+                    wDt);
             loadLin(block.mhAttn.projOut, prefix + "self_attn.out_proj");
 
             loadLin(block.ffn.fc1, prefix + "mlp.fc1");
@@ -221,10 +224,13 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     // Both Gemma stacks share the attention and FFN key names. Only the
     // language stack has norm weights; the expert's norms are the condition.
     auto loadGemmaBlock = [&](auto& block, const std::string& prefix) {
-        // Self attention projections
-        loadLinNoBias(block.mhAttn.projQ, prefix + "self_attn.q_proj");
-        loadLinNoBias(block.mhAttn.projK, prefix + "self_attn.k_proj");
-        loadLinNoBias(block.mhAttn.projV, prefix + "self_attn.v_proj");
+        block.mhAttn.projQKV["weight"] = vai::concat(
+            {
+                ckpt[prefix + "self_attn.q_proj.weight"],
+                ckpt[prefix + "self_attn.k_proj.weight"],
+                ckpt[prefix + "self_attn.v_proj.weight"],
+            },
+            wDt);
         loadLinNoBias(block.mhAttn.projOut, prefix + "self_attn.o_proj");
 
         // FFN projections (GeGLU). gate and value are one projection here, so

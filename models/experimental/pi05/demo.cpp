@@ -46,9 +46,7 @@ void setProfileTags(pi05::Net& net)
     for (auto& b : net.visionEncoder.blocks)
     {
         b.norm1.setProfileTag("Vision.LayerNorm");
-        b.mhAttn.projQ.setProfileTag(lin("Vision", Dv, Dv));
-        b.mhAttn.projK.setProfileTag(lin("Vision", Dv, Dv));
-        b.mhAttn.projV.setProfileTag(lin("Vision", Dv, Dv));
+        b.mhAttn.projQKV.setProfileTag(lin("Vision", Dv, (vitCfg.numQHeads + 2 * vitCfg.numKVHeads) * vitCfg.headDim));
         b.mhAttn.attn.setProfileTag("Vision.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Vision", Dv, Dv));
         b.norm2.setProfileTag("Vision.LayerNorm");
@@ -63,20 +61,19 @@ void setProfileTags(pi05::Net& net)
 
     // The two Gemma stacks — same tag scheme, and their widths tell them apart.
     const auto& langCfg = modelCfg.language;
-    const uint32_t Dq = langCfg.numQHeads * langCfg.headDim;     // 2048  (Q projection)
-    const uint32_t Dkv = langCfg.numKVHeads * langCfg.headDim;   //  256  (K/V projection)
 
     auto tagGemma = [&](auto& gemma, const char* tower, uint32_t D, uint32_t Dff) {
         for (auto& b : gemma.blocks)
         {
+            auto& a = b.mhAttn;
+            const uint32_t Dq = a.Hq * a.Dh;
+            const uint32_t Dkv = a.Hkv * a.Dh;
             b.norm1.setProfileTag(std::string(tower) + ".RmsNorm");
-            b.mhAttn.projQ.setProfileTag(lin(tower, D, Dq));
-            b.mhAttn.projK.setProfileTag(lin(tower, D, Dkv));
-            b.mhAttn.projV.setProfileTag(lin(tower, D, Dkv));
-            if (b.mhAttn.cacheMgr)
-                b.mhAttn.cacheMgr->setProfileTag(std::string(tower) + ".CacheManager");
-            b.mhAttn.attn.setProfileTag(std::string(tower) + ".Attn");
-            b.mhAttn.projOut.setProfileTag(lin(tower, Dq, D));
+            a.projQKV.setProfileTag(lin(tower, D, Dq + 2 * Dkv));
+            if (a.cacheMgr)
+                a.cacheMgr->setProfileTag(std::string(tower) + ".CacheManager");
+            a.attn.setProfileTag(std::string(tower) + ".Attn");
+            a.projOut.setProfileTag(lin(tower, Dq, D));
             b.norm2.setProfileTag(std::string(tower) + ".RmsNorm");
             b.ffn.gateValue.setProfileTag(lin(tower, D, 2 * Dff));
             b.ffn.gatedMul.setProfileTag(std::string(tower) + ".GatedMul");
