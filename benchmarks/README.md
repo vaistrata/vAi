@@ -112,7 +112,7 @@ vAi and the framework it is compared with run the same configuration, a `VlaConf
 
 | | Matched how |
 |---|---|
-| Policy | The framework's own: the LeRobot policy puts the discretized robot state in the prompt; openpi's, which TensorRT Edge-LLM serves, leaves it out |
+| Policy | The checkpoint's own LeRobot policy, which puts the discretized robot state in the prompt |
 | Action chunk, denoise steps | The framework's: vAi runs whichever the configuration names |
 | Noise, images | The reference's, read by every bench, so the comparison covers the model, not the image preprocessing |
 

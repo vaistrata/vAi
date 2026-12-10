@@ -1,0 +1,96 @@
+/*=============================================================================
+ rope-2d.comp:
+     Depth Anything 3's 2D RoPE: rope.comp's Grid2D with the original's pairing
+     and positions (RotaryPositionEmbedding2D).
+
+ - O (typeO) / I (typeI) [H, Tq, Dh] are fp32 or fp16, accessed through
+   same-binding buffer aliases. The rotation itself is always fp32.
+ - tokenMajor: the H heads are seqHeads per sequence, I's token rows iStride
+   apart and O packed token-major [.., Tq, seqHeads, Dh], as in rope.comp.
+ - freqs [Dh/2] and ropeTurn are rope.comp's (common/rope_mixin.h): pair d < Dh/2
+   turns by the token's grid row for d < Dh/4, by its column past that.
+ - Pairing: pair d is (x[a], x[a + Dh/4]), a = (d / (Dh/4)) * Dh/2 + d % (Dh/4):
+   the row turns the head's first half and the column its second, each half
+   split in two, where rope.comp pairs x[d] with x[d + Dh/2].
+ - Positions: the tokens are views one after another, each prefixTokens tokens
+   at (0, 0) and then a grid gridW wide and gridH tall. Behind a prefix the grid
+   starts at (1, 1), so ropeTurn reads a grid one wider, row 0 and column 0 the
+   prefix's; without one it starts at (0, 0). sharedGridPos puts every grid
+   token at that first position.
+
+ Dispatch (host): dispatch2(Dh / 2, Tq, H) -- one thread per rotated pair, four
+ tokens a workgroup: one token's 32 threads leave the GPU idle at a ViT's
+ token counts.
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "common/spec_constants.h"
+
+layout(local_size_x = 32, local_size_y = 4) in;
+
+layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;   // O (output) dtype
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;   // I (input) dtype
+layout(constant_id = 0) const uint tokenMajor = 0u;          // 1: token-major I / O (see the header)
+layout(constant_id = 1) const uint prefixTokens = 0u;        // tokens ahead of each view's grid
+layout(constant_id = 2) const uint sharedGridPos = 0u;       // 1: every grid token at the first position
+
+layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };
+layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
+//////////////////////////////////////////////////////////////////////////////
+layout(set = 0, binding = 1) buffer I_BUF_F32 { float bI_f32[]; };
+layout(set = 0, binding = 1) buffer I_BUF_F16 { float16_t bI_f16[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint H;         // number of heads
+    uint Tq;        // tokens of a sequence, its views one after another
+    uint Dh;        // head dimension (a multiple of 4)
+    uint gridW;     // grid columns of a view
+    uint gridH;     // grid rows of a view
+    uint seqHeads;  // tokenMajor: heads of one sequence
+    uint iStride;   // tokenMajor: elements from one I token row to the next
+};
+
+float readI(uint i)          { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+
+int ropeStartPos() { return 0; }   // Grid2D reads no start position
+
+#define ROPE_BINDING_START 2
+#include "common/rope_mixin.h"
+
+// The grid ropeTurn reads: one wider behind a prefix.
+uint posGridW() { return gridW + ((prefixTokens > 0u) ? 1u : 0u); }
+
+// Token tq's place in that grid (see the header).
+uint posToken(uint tq)
+{
+    uint n = tq % (prefixTokens + gridW * gridH);
+    if (n < prefixTokens)
+        return 0u;
+    uint first = (prefixTokens > 0u) ? posGridW() + 1u : 0u;   // (1, 1) or (0, 0)
+    uint p = n - prefixTokens;
+    return (sharedGridPos != 0u) ? first : first + (p / gridW) * posGridW() + p % gridW;
+}
+
+void main()
+{
+    uint d = gl_GlobalInvocationID.x;    // pair index (coalesced)
+    uint tq = gl_GlobalInvocationID.y;    // token index
+    uint h = gl_GlobalInvocationID.z;    // head index
+
+    uint halfDh = Dh / 2, quarter = Dh / 4;
+    if (d >= halfDh || tq >= Tq || h >= H) return;
+
+    uint a = (d / quarter) * halfDh + d % quarter;
+    uint in1 = (h * Tq + tq) * Dh + a, out1 = in1;
+    if (tokenMajor != 0u)
+    {
+        uint b = h / seqHeads, hh = h % seqHeads;
+        in1 = (b * Tq + tq) * iStride + hh * Dh + a;
+        out1 = ((b * Tq + tq) * seqHeads + hh) * Dh + a;
+    }
+    vec2 y = ropeTurn(vec2(readI(in1), readI(in1 + quarter)), posToken(tq), d, halfDh, posGridW());
+    writeO(out1, y.x);
+    writeO(out1 + quarter, y.y);
+}

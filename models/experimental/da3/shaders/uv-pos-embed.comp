@@ -1,0 +1,86 @@
+/*=============================================================================
+ uv-pos-embed.comp:
+     O[b, c, y, x] += 0.1 * {sin, cos}(coord * freqs[c % (C / 4)])   (in place)
+
+ - coord is u = linspace(-uEnd, uEnd, W)[x] in the first half of the channels and
+   v = linspace(-vEnd, vEnd, H)[y] in the second; within each half the first
+   quarter takes sin, the second cos. linspace counts from the nearer end, as
+   torch.linspace does.
+ - uEnd, vEnd are push constants the host computes in double, as Python does;
+   freqs [C / 4] is fp32.
+ - aligned == 1 (W % 4 == 0): a thread takes four neighbouring pixels of a row as
+   one vec4; otherwise one pixel.
+ - O (typeO) is fp32 or fp16 through same-binding buffer aliases; the embedding
+   is fp32.
+
+ Dispatch (host): dispatch(ceil(H * W / (aligned ? 4 : 1) / 256), C, planes),
+ x the pixels, y the channel, z the plane.
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "common/spec_constants.h"
+
+layout(local_size_x = 256) in;
+
+layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 0;   // 1: vec4 threads
+layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;      // O (in place) dtype
+
+layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };   // O [planes, C, H, W]
+layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
+layout(set = 0, binding = 0) buffer O_BUF_4F32 { vec4 bO_4f32[]; };
+layout(set = 0, binding = 0) buffer O_BUF_4F16 { f16vec4 bO_4f16[]; };
+layout(set = 0, binding = 1) readonly buffer F_BUF { float freqs[]; };   // [C / 4]
+
+layout(push_constant) uniform PushConstants {
+    uint C;       // channels
+    uint H;       // map rows
+    uint W;       // map columns
+    float uEnd;   // the u grid's last pixel center; the first is -uEnd
+    float vEnd;   // likewise v
+};
+
+float readO(uint i)          { return (typeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }
+void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+vec4 readO4(uint i)          { return (typeO == DTYPE_F32) ? bO_4f32[i] : vec4(bO_4f16[i]); }
+void writeO4(uint i, vec4 v) { if (typeO == DTYPE_F32) bO_4f32[i] = v; else bO_4f16[i] = f16vec4(v); }
+
+// torch.linspace(-end, end, steps)[i].
+float linspaceAt(uint i, uint steps, float end)
+{
+    if (steps < 2u)
+        return -end;
+    const float step = (end + end) / float(steps - 1u);
+    return (i < steps / 2u) ? -end + step * float(i) : end - step * float(steps - 1u - i);
+}
+
+void main()
+{
+    const uint c = gl_WorkGroupID.y;
+    const uint plane = gl_WorkGroupID.z;
+    const uint q = C / 4u;
+    const uint quarter = c / q;
+    const float freq = freqs[c % q];
+    const bool cosine = quarter % 2u == 1u;
+
+    const uint lanes = (aligned != 0u) ? 4u : 1u;
+    const uint p = gl_GlobalInvocationID.x * lanes;   // the thread's first pixel
+    if (p >= H * W)
+        return;
+    const uint y = p / W, x = p % W;
+
+    vec4 coord;
+    if (quarter < 2u)
+        for (uint l = 0u; l < lanes; ++l)
+            coord[l] = linspaceAt(x + l, W, uEnd);
+    else
+        coord = vec4(linspaceAt(y, H, vEnd));
+    const vec4 angle = coord * freq;
+    const vec4 v = 0.1 * (cosine ? cos(angle) : sin(angle));
+
+    const uint i = (plane * C + c) * H * W + p;
+    if (aligned != 0u)
+        writeO4(i / 4u, readO4(i / 4u) + v);
+    else
+        writeO(i, readO(i) + v.x);
+}

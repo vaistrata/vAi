@@ -231,7 +231,7 @@ sudo apt-get install libnvinfer-dev=$V libnvinfer-headers-dev=$V libnvinfer-safe
 
 #### Model conversion
 
-The bench reads TensorRT engines from `data/benchmarks/pi05/<size>/engines/`, built on the GPU that runs them. Build them with Edge-LLM's official exporter and builder, as its [pi0.5 guide](https://github.com/NVIDIA/TensorRT-Edge-LLM/blob/v0.11.1/docs/source/user_guide/examples/vla/pi05.md) describes. The results use FP16 engines for the `pi05_libero` policy configuration, from `lerobot/pi05_libero_base`.
+The bench reads TensorRT engines from `data/benchmarks/pi05/<size>/engines/`, built on the GPU that runs them. Build them with Edge-LLM's official exporter and builder, as its [pi0.5 guide](https://github.com/NVIDIA/TensorRT-Edge-LLM/blob/v0.11.1/docs/source/user_guide/examples/vla/pi05.md) describes. The results use FP16 engines for the `pi05_libero` policy configuration, from `lerobot/pi05_libero_base`, at the checkpoint's 50-action chunk. Upstream exports `pi05_libero` at 10 actions, so install the exporter from the source [setup-trt-edge-llm.sh](scripts/setup-trt-edge-llm.sh) keeps and patches for 50: `pip install -e ".[export]"` in `~/.cache/vai/TensorRT-Edge-LLM-v0.11.1-src`, in a virtual environment of its own.
 
 ### MIGraphX
 

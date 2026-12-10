@@ -10,7 +10,6 @@
 #include "vai/utils/tokenizer.h"
 #include "bench-inputs.h"
 #include "bench-utils.h"
-#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -34,7 +33,6 @@ struct Pi05Model
 // Whose policy a configuration follows, which decides the prompt.
 enum class Policy {
     LeRobot,   // the Hugging Face checkpoint's own: the discretized state rides in the prompt
-    OpenPI,    // openpi's, as TensorRT Edge-LLM serves it: pi05_libero leaves the state out
 };
 
 
@@ -48,7 +46,7 @@ struct VlaConfig
     uint32_t actionChunk;   // actions one prediction returns
     uint32_t denoiseSteps;
 
-    const char* policyName() const { return policy == Policy::OpenPI ? "openpi" : "lerobot"; }
+    const char* policyName() const { return "lerobot"; }
     size_t actionCount() const { return size_t(actionChunk) * Pi05Model::actionDim; }
     uint32_t imageTokens() const { return cameras * Pi05Model::tokensPerImage; }
 
@@ -77,8 +75,6 @@ namespace vlaConfigs {
 //
 // The LeRobot LIBERO checkpoint's own policy: two images, a 50-action chunk, 10 steps.
 inline constexpr VlaConfig lerobotLibero { .size = "3B", .policy = Policy::LeRobot, .cameras = 2, .actionChunk = 50, .denoiseSteps = 10 };
-// openpi's pi05_libero, as TensorRT Edge-LLM serves it: two images, a 10-action chunk, 10 steps.
-inline constexpr VlaConfig openpiLibero  { .size = "3B", .policy = Policy::OpenPI,  .cameras = 2, .actionChunk = 10, .denoiseSteps = 10 };
 // clang-format on
 }   // namespace vlaConfigs
 
@@ -93,7 +89,7 @@ struct Comparison
 
 inline constexpr Comparison comparisons[] = {
     { "migraphx", &vlaConfigs::lerobotLibero },
-    { "trt", &vlaConfigs::openpiLibero },
+    { "trt", &vlaConfigs::lerobotLibero },
     { "vlacpp", &vlaConfigs::lerobotLibero },
 };
 
@@ -192,20 +188,7 @@ inline Inputs prepareInputs(const VlaConfig& config, const ImageFormat& format)
 
     inputs.state = makeVLAState(Pi05Model::actionDim);
     vai::utils::Tokenizer tokenizer(VAI_DATA_DIR "/tokenizers/paligemma/tokenizer.json");
-    if (config.policy == Policy::LeRobot)
-        inputs.tokens = tokenizer.encode(processing::makePrompt(vlaTask, inputs.state), true);
-    else
-    {
-        // openpi's PaligemmaTokenizer without a state: the cleaned task, then "\n" on its own.
-        std::string task = vlaTask;
-        task.erase(0, task.find_first_not_of(" \t\r\n"));
-        task.erase(task.find_last_not_of(" \t\r\n") + 1);
-        std::replace(task.begin(), task.end(), '_', ' ');
-        std::replace(task.begin(), task.end(), '\n', ' ');
-        inputs.tokens = tokenizer.encode(task, true);
-        const std::vector<int> newline = tokenizer.encode("\n", false);
-        inputs.tokens.insert(inputs.tokens.end(), newline.begin(), newline.end());
-    }
+    inputs.tokens = tokenizer.encode(processing::makePrompt(vlaTask, inputs.state), true);
 
     // reference.py draws its noise from torch's RNG, which sampleNoise does not reproduce:
     // only its own noise can match its reference.
