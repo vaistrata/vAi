@@ -1,6 +1,6 @@
 /*=============================================================================
   Written by   oneway@vaistrata.com
-               yhc407-vaistrata.com
+               yhc407@vaistrata.com
   Model        ACT (Action Chunking with Transformers, ResNet-18 and a DETR encoder-decoder)
 =============================================================================*/
 
@@ -34,10 +34,8 @@ struct CheckpointConfig
 };
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - ACT as LeRobot trains it: one ResNet-18 over every camera, a 4-block
-// encoder and a 1-block decoder. get() takes the checkpoint's CheckpointConfig.
-/////////////////////////////////////////////////////////////////////////////////////////
+// ACT as LeRobot trains it: one ResNet-18 over every camera, a 4-block encoder and a
+// 1-block decoder.
 struct ModelConfig
 {
     const char* variant;   // as CheckpointConfig

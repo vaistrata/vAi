@@ -8,6 +8,9 @@
  - WORKGROUP_COUNTER counts workgroups since the host last zeroed it: every
    workgroup of the k-th dispatch draws a ticket in
    [k*W, (k+1)*W), so workgroupOrdinal / W is k for all of them.
+ - The workgroup drawing the last ticket of a cycle (W*numRows tickets) takes
+   the cycle back off the counter, so it never overflows and runs in whole
+   cycles need no host rewind.
 
  Dispatch (host): dispatch2(aligned ? elemsPerRow / 4 : elemsPerRow).
 =============================================================================*/
@@ -51,9 +54,14 @@ void main()
     if (gl_LocalInvocationIndex == 0)
     {
         uint workgroupsPerDispatch = gl_NumWorkGroups.x * gl_NumWorkGroups.y;
+        uint workgroupsPerCycle = workgroupsPerDispatch * numRows;
         uint workgroupOrdinal = atomicAdd(bWgCount[0], 1u);
         uint dispatchIndex = workgroupOrdinal / workgroupsPerDispatch;
         rowIndex = dispatchIndex % numRows;
+
+        // Every other workgroup of this dispatch has drawn already
+        if (workgroupOrdinal + 1u == workgroupsPerCycle)
+            atomicAdd(bWgCount[0], 0u - workgroupsPerCycle);
     }
     barrier();
 

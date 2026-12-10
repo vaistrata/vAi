@@ -108,6 +108,7 @@ int main()
     // Load model
     auto modelCfg = qwen3vl::ModelConfig::_2B();
     printf("Loading Qwen3-VL-%s model...\n", modelCfg.variant);
+
     // clang-format off
     qwen3vl::Net net({
         .wDefaultDtype = Dtype::Fp16,

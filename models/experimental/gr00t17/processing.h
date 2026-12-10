@@ -105,13 +105,13 @@ struct Frames
 
 inline Frames loadFrames(const std::vector<std::string>& paths, const Embodiment& emb)
 {
-    constexpr uint32_t shortestEdge = 256;
-    constexpr double cropFraction = 0.95;
-    constexpr uint32_t factor = 32;   // patch 16, merged 2 x 2
-
     const ImageSize stored = emb.frameSize;
+    const ImageSize input = emb.visionInputSize();
 
     Frames frames;
+    frames.width = input.width;
+    frames.height = input.height;
+
     for (const std::string& path : paths)
     {
         // The frame the dataset stored: fit inside frameSize, the rest black; one already
@@ -123,24 +123,20 @@ inline Frames loadFrames(const std::vector<std::string>& paths, const Embodiment
         // The eval transform: shorter side to 256, the centre 95%, shorter side to 256,
         //i.e. 320x180 -> 455×256 -> 432×243 -> 455×256
         // clang-format off
-        image.resizeShorter(shortestEdge, vai::utils::Resize::Area)
-             .centerCropByFactor(cropFraction)
-             .resizeShorter(shortestEdge, vai::utils::Resize::Area);
+        image.resizeShorter(frameShortestEdge, vai::utils::Resize::Area)
+             .centerCropByFactor(frameCropFraction)
+             .resizeShorter(frameShortestEdge, vai::utils::Resize::Area);
         // clang-format on
 
         // Qwen3-VL's resize to whole tokens, then [-1, 1] in CHW onto the batch
-        const uint32_t width = factor * uint32_t(std::nearbyint(double(image.outputWidth()) / factor));
-        const uint32_t height = factor * uint32_t(std::nearbyint(double(image.outputHeight()) / factor));
         // clang-format off
         const std::vector<float>& chw = image
-            .resize({ width, height }, vai::utils::Resize::BicubicAntialiasInt16) // HF Qwen2VLImageProcessorFast: torchvision uint8 bicubic antialias
+            .resize({ input.width, input.height }, vai::utils::Resize::BicubicAntialiasInt16) // HF Qwen2VLImageProcessorFast: torchvision uint8 bicubic antialias
             .normalize(-1.0f, 1.0f)
             .chw();
         // clang-format on
 
         frames.pixels.insert(frames.pixels.end(), chw.begin(), chw.end());
-        frames.width = width;
-        frames.height = height;
     }
 
     return frames;

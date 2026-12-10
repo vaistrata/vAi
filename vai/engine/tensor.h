@@ -124,7 +124,6 @@ class Tensor
     std::vector<uint32_t> shape_;
     uint32_t baseOffset_ = 0;   // in elements, not bytes; != 0 means this is a slice()
 
-    bool hostUploaded() const { return data_ && data_->hostUploaded_; }
     void markHostUploaded() { VAI_ASSERT(data_); data_->hostUploaded_ = true; }
 
     void clearHostData(bool shrink = false)
@@ -293,6 +292,12 @@ public:
     bool hasHostData() const
     {
         return data_ && !data_->hostData_.empty();
+    }
+
+    // The host data is already on the device: a graph input skips its upload until a setter makes it new.
+    bool hostUploaded() const
+    {
+        return data_ && data_->hostUploaded_;
     }
 
     const void* hostData() const

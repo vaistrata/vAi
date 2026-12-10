@@ -110,6 +110,7 @@ int main()
     // Load model
     auto modelCfg = lfm2vl::ModelConfig::_450M();
     printf("Loading LFM2.5-VL-%s model...\n", modelCfg.variant);
+
     // clang-format off
     lfm2vl::Net net({
         .wDefaultDtype = Dtype::Fp16,

@@ -21,9 +21,6 @@
 
 namespace model::experimental::rtdetrv2 {
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - checkpoint dimensions shared by the backbone, encoder, and decoder
-/////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
     const char* variant;
@@ -85,12 +82,9 @@ struct ModelConfig
     }
 };
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// Net - RT-DETRv2 object detection
 // Input:  in0 [3, 640, 640], contiguous CHW in oDefaultDtype (FP32 or FP16)
 // Output: pred_logits [300, 80], pred_boxes [300, 4] (both FP32)
 // Boxes use normalized center-x, center-y, width, height coordinates.
-/////////////////////////////////////////////////////////////////////////////////////////
 struct Net : public vai::NeuralNet
 {
     ModelConfig modelCfg;

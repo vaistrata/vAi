@@ -27,24 +27,21 @@
 namespace model::experimental::lfm2vl {
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - LFM2.5-VL (450M / 1.6B / 3B): SigLIP2 NaFlex and the LFM2 hybrid decoder
-/////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
     const char* variant;             // checkpoint folder under data/ckpts/lfm2vl/liquid/
-    uint32_t patchSize = 16;         // pixels per patch side
+    uint32_t patchSize = 16;
     uint32_t mergeSize = 2;          // patches per image token side
-    uint32_t vocabSize;              // tokenizer vocabulary
+    uint32_t vocabSize;
     uint32_t imageTokenId;           // <image>, one placeholder per image token
     uint32_t maxTrainedContext;      // the trained context, which caps the KV cache
     uint32_t posTableSide = 16;      // the vision position table is posTableSide^2 rows, resized to each grid
     uint32_t projHiddenDim = 2048;   // the connector's hidden width
     uint64_t attentionBlocks;        // bit i set: decoder block i attends; the others run the short convolution
-    uint32_t convLen = 3;            // the short convolution's kernel length
+    uint32_t convLen = 3;
     ProcessorConfig processorCfg;    // how an image is cut into views
 
-    vai::TransformerConfig vision;     // the vision tower
+    vai::TransformerConfig vision;
     vai::TransformerConfig language;   // the decoder's attention block; the conv block shares its width, FFN and norm
 
     static constexpr ModelConfig _450M()
@@ -86,7 +83,7 @@ struct ModelConfig
     }
 
 private:
-    // SigLIP2 base: pre-LayerNorm, bidirectional MHA with bias, gelu(tanh) MLP.
+    // SigLIP2 base: pre-LayerNorm, bidirectional MHA with bias.
     static constexpr vai::TransformerConfig siglip2Base()
     {
         return {
@@ -190,15 +187,13 @@ struct Net : public vai::NeuralNet
         catTokens - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
 
-        // A conv block reads the count of the tokens ahead of a forward (0: a sequence
-        // starts), and every one of them has to read the same count. The attention
-        // blocks' caches advance their own on the GPU while the forward runs, so a conv
-        // block behind one would read a count past this forward's tokens and miss the
-        // start: the host keeps this one and writes it ahead of each forward.
+        // Every conv block must read the same count, and the attention blocks' caches
+        // advance theirs mid-forward, so the host keeps this one.
         kvCacheCounter = device().createBuffer({
             .size = sizeof(uint32_t),
             .usage = eva::BUFFER_USAGE::UNIFORM_BUFFER,
-            .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT,
+            .reqMemProps = eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+                           eva::MEMORY_PROPERTY::HOST_COHERENT,
         });
         *(uint32_t*)kvCacheCounter.map() = 0;
         decoder.setKvCacheCounter(kvCacheCounter);
@@ -299,7 +294,7 @@ struct Net : public vai::NeuralNet
 
 private:
     uint32_t tokensSoFar_ = 0;
-    std::pair<uint32_t, uint32_t> grid_{ 0, 0 };                       // the last view's
+    std::pair<uint32_t, uint32_t> grid_{ 0, 0 };                       // the grid the recording was made for
     std::map<std::pair<uint32_t, uint32_t>, vai::Tensor> positions_;   // per grid, [gridH*gridW, Dv]
 
     // Text ids [0, n) in prefillChunk pieces, the last one yielding nextTokenId.

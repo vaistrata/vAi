@@ -31,7 +31,8 @@ struct PyIndexCopy : vai::node::IndexCopy
             index = device().createBuffer({
                 .size = entries.size() * sizeof(uint32_t),
                 .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-                .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT
+                .reqMemProps = eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+                               eva::MEMORY_PROPERTY::HOST_COHERENT
             });
             capacity = entries.size();
             setIndex(index);
