@@ -476,7 +476,8 @@ Source: [`vai/nodes/cyclic-table-reader.h`](../../vai/nodes/cyclic-table-reader.
 
 Run k after rewind() copies row k % numRows, so a loop whose per-step
 values depend on the step alone (e.g. pi0.5's adaRMS modulation) reads them
-with no host write. rewind() starts over.
+with no host write. rewind() starts over; runs in whole cycles of numRows
+need none.
 
 **Kernels**
 
