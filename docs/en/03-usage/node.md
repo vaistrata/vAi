@@ -1,201 +1,169 @@
 # Node
 
-![Graph connecting the outputs of three Linear nodes to Attention's Q, K, and V slots](../../assets/node-slots.svg)
+A node represents one operation and receives and sends tensors through named slots. `Node` is the unit in which a model's commands are prepared and recorded.
 
-A `Node` represents one operation. It receives `Tensor` values through named slots, performs an operation, and passes the results out through slots. A node can record multiple GPU kernels; nodes such as `Identity` and `Flatten` share buffers without recording compute commands.
+The end of the [Llama model](../../../models/production/llama3/net.h) is `decoder - lmHead - topkSampling`. `lmHead` is a `Linear` node that turns the Transformer's result into scores over the vocabulary, and `topkSampling` is a node that picks the next token from those scores.
+
+The following is an excerpt of the `Linear` configuration and connection used inside the model. `modelCfg` is the Llama model configuration.
 
 ```cpp
-vai::node::Linear linear({.inDim = inDim, .outDim = outDim});
-vai::node::Attention attn({
-    .headDim = 64,
-    .numQHeads = 8,
-    .numKVHeads = 2,   // GQA: defaults to numQHeads if omitted
-    .kvCacheSize = 1024,
+vai::node::Linear lmHead({
+    .inDim = modelCfg.trf.embedDim,
+    .outDim = modelCfg.vocabSize,
 });
+
+lmHead - topkSampling;
 ```
 
-Each node defines its slots in its constructor. The two node types in the diagram define them as follows:
+A node can also record multiple GPU kernels. Some nodes, such as `Identity` and `Flatten`, share data storage and record no compute commands.
 
-```cpp
-Linear::Linear(Config config)
-: config_(config)
-{
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("weight", NodeSlot::Persistent);
-    addSlot("partial", NodeSlot::Temporary);   // Allocated only when using the reduce pass
-    addSlot("bias", NodeSlot::PersistentOrInput);
-    addSlot("residual", NodeSlot::Input);
-}
-```
+<a id="1-slots"></a>
 
-```cpp
-Attention::Attention(Config config)
-: config_(config)
-{
-    addSlot("out0", NodeSlot::Output);
-    addSlot("Q", NodeSlot::Input);
-    addSlot("K", NodeSlot::Input);
-    addSlot("V", NodeSlot::Input);
-    addSlot("partialO", NodeSlot::Temporary);    // Split-K partial sums, allocated only when kCount > 1
-    addSlot("partialML", NodeSlot::Temporary);
+## 1. Slots and tensors
 
-    // ... Compute Hkv
-    if (config_.kvCacheSize > 0)
-    {
-        addSlot("K_cache", NodeSlot::Persistent);
-        addSlot("V_cache", NodeSlot::Persistent);
-        // ... Create cache tensors
-    }
-}
-```
+A slot is where a node holds tensors and exchanges them with other nodes. Who prepares the value and what it is used for depend on the slot type.
 
-The slot configuration can depend on the options. Attention's cache slots exist only when `kvCacheSize > 0`. `Linear`'s `bias` and `residual` slots always exist: the bias applies only when the weights fill it, and the residual only when it is connected. The `partial` slot, omitted from the diagram, is an internal buffer for the operation. It is not used for graph input or output connections.
-
-## 1. Slots
-
-Slots are ports through which `Tensor` values pass. There are five types, each with a different source of values.
-
-| Type | Source of the value (tensor) | Value lifetime |
+| Type | Who prepares the value | Purpose |
 |---|---|---|
-| `Input` | Output of a preceding node or external input | Updated on each execution |
-| `Output` | The node itself (created in `prepare()` and filled by `run()`) | Updated on each execution |
-| `Persistent` | The user (weights) or the node (caches and constant tables) | Retained across network executions |
-| `Temporary` | The node itself | Valid only during `run()` |
-| `PersistentOrInput` | As `Persistent`, or a preceding node once connected | As `Persistent`, or as `Input` once connected |
+| `Input` | Preceding node or model input | Value fed into the operation |
+| `Output` | Node | Result of the operation |
+| `Persistent` | User or node | Weights, and state kept between executions |
+| `Temporary` | Node | Workspace inside the operation |
+| `PersistentOrInput` | User or preceding node | Parameter filled with weights or received through a connection |
 
 ### 1.1 `Input`
 
-Receives the output of a preceding node connected with `-`. At the start of the graph, `NeuralNet` connects it to an external input.
+Receives the output of a preceding node through a connection. At the start of the graph, it receives the tensor passed as a model input. Llama's `lmHead` receives the output of `decoder` in `in0`.
 
 ### 1.2 `Output`
 
-In `prepare()`, the node chooses the dtype, computes the result shape, and creates a tensor. `run()` records GPU commands to fill that buffer, which holds the result when execution finishes.
+In `prepare()`, the node determines the shape and dtype of the result and prepares the tensor. `run()` records the GPU commands that fill that buffer. The `out0` of `lmHead` holds the scores over the vocabulary and connects to `in0` of the next node, `topkSampling`.
 
 ### 1.3 `Persistent`
 
-These slots retain values between executions. There are two cases.
+Holds fixed values such as weights, or state that changes during execution such as a KV cache.
 
-**1. The user prepares weights**: These slots hold learned parameter values, such as `Linear`'s `weight` and `bias`. If they are not prepared, shape validation in `Node::prepare()` fails.
+- The user prepares the weights an operation needs, such as `Linear`'s `weight`. If a required weight is missing, the node fails when it validates shapes.
+- The node prepares its own state. Examples are `CacheManager`'s `K_cache` and `V_cache`, and `Rope`'s `freqs`. A KV cache is state that holds the keys and values of previous tokens, and `CacheManager` creates the cache tensors at construction when `kvCacheSize` is greater than 0.
 
-```cpp
-vai::Checkpoint ckpt(VAI_DATA_DIR "/ckpts/mnist/jroot");
-const vai::Dtype wDt = net.config().wDefaultDtype;   // the net's weight dtype
-linear["weight"] = vai::Tensor(ckpt["fc.weight"], wDt);
-linear["bias"]   = vai::Tensor(ckpt["fc.bias"], wDt);
-```
-
-**2. The node prepares other values itself**: Examples include Attention's `K_cache` and `V_cache`, and Rope's `freqs`.
-
-```cpp
-// Attention constructor: the node creates the cache itself.
-(*this)["K_cache"] = Tensor({Hkv, config_.kvCacheSize, config_.headDim}, config_.kvCacheDtype);
-```
-
-Whether the value is fixed, as with weights, or accumulates at each step, as with a KV cache, `Persistent` buffers remain alive between executions. `Input` and `Output` buffers are updated on each execution and reused through the buffer pool.
+The values of `Persistent` slots remain after commands are recorded. Values in other slot types are cleared after recording, so inference results are received through [model outputs](neural-net.md#1-model-inputs-and-outputs).
 
 ### 1.4 `Temporary`
 
-These are workspace buffers used only inside an operation. They may be needed only on a particular execution path, as with `Linear`'s `partial`; no buffer is allocated when that path is not used.
+Workspace used inside an operation, such as `Linear`'s `partial`. It may be allocated only on the execution paths that need it and is not used for graph connections.
 
 ### 1.5 `PersistentOrInput`
 
-A `Persistent` slot that becomes an `Input` once connected, such as `Linear`'s `bias` or a norm's `scale` / `shift`: the weight loader fills it, or a preceding node supplies it (e.g. a per-step row added ahead of the activation, or adaLN's modulation). The loader must leave a connected one empty.
+A parameter that the weight loader fills or that receives a preceding node's output through a connection. It acts as `Persistent` when not connected and as `Input` when connected. `Linear`'s `bias` and a normalization node's `scale` and `shift` are of this type. If the loader does not fill it and it is not connected, it is not applied. If the loader also fills a connected slot, an exception is thrown when the graph is finalized.
 
-## 2. Working with slots
+<a id="21-slot-names"></a>
 
-### 2.1 Slot names
+### 1.6 Slot names and configuration
 
-Slots are declared in the constructor with `Node::addSlot`. Users cannot add new names from outside the node, and accessing a nonexistent name throws an exception.
-
-```cpp
-linear.slot("weight");   // OK
-linear.slot("scale");    // Slot not present in Linear (exception)
-```
-
-The per-node slot tables in [Built-in nodes](../06-nodes.md) list the available slots.
-
-### 2.2 Reading values and accessing slots
-
-`Node::operator[]` and `Node::slot()` have similar names but return different objects.
+Slot names are set when the node is constructed. Accessing a nonexistent name throws an exception.
 
 ```cpp
-linear["weight"];       // Tensor&    Read and store the value
-linear.slot("out0");    // NodeSlot&  Used for connections
+lmHead.slot("weight");   // Slot present in Linear
+lmHead.slot("scale");    // Slot not present in Linear: exception
 ```
 
-The `-` operator calls `slot()` internally. Use `[]` for values and `slot()` for graph connections.
+Slots can also depend on the node configuration. `CacheManager`'s `K_cache` and `V_cache` exist only when `kvCacheSize` is greater than 0. `Linear`'s `bias` and `residual` slots always exist: `bias` applies only when it has a value, and `residual` only when it is connected. Llama's `lmHead` uses no bias.
 
-## 3. Connections
+The slot tables in [Built-in nodes](../06-nodes.md) show the slot configuration of each built-in node.
 
-The `-` operator connects an `Output` slot of the node on the left to an `Input` slot of the node on the right. Use `/` with a name to choose the slot.
+<a id="3-connections"></a>
+
+## 2. Connecting node slots
+
+The connection operator `-` connects an `Output` slot on the left to an `Input` or `PersistentOrInput` slot on the right.
 
 ```cpp
-conv/"out0" - "in0"/flatten/"out0" - "in0"/linear;
+lmHead/"out0" - "in0"/topkSampling;
 ```
 
-### 3.1 Selecting slots
+<a id="31-selecting-slots"></a>
 
-The `/` slot selection operator chooses an `Input` slot on the left side of a node and an `Output` slot on its right. This follows the left-to-right direction of data flow.
+### 2.1 Selecting slots
 
-```
-          "in1" / add1 / "out0"
-          └┬──┘          └─┬──┘
-          input slot    output slot
-```
+The slot selection operator `/` selects an input slot when placed on the left of a node and an output slot when placed on its right. When it is omitted, `in0` and `out0` are used respectively.
 
-When `/` is omitted, the slot before the node defaults to `in0`, and the slot after the node defaults to `out0`.
-
-| Notation | `Input` slot | `Output` slot |
+| Notation | Input slot | Output slot |
 |---|---|---|
 | `node` | `in0` | `out0` |
-| `"X"/node` | **`X`** | `out0` |
-| `node/"Y"` | `in0` | **`Y`** |
-| `"X"/node/"Y"` | **`X`** | **`Y`** |
+| `"X"/node` | `X` | `out0` |
+| `node/"Y"` | `in0` | `Y` |
+| `"X"/node/"Y"` | `X` | `Y` |
 
-The connection above can therefore be shortened to:
+So the connection above can be shortened to `lmHead - topkSampling`. Only `Input` and `PersistentOrInput` slots are selected on the input side, and only `Output` slots on the output side.
+
+<a id="32-nodes-with-multiple-slots"></a>
+
+### 2.2 Multiple inputs and output branches
+
+`Attention` receives `Q`, `K`, and `V` inputs, so each slot is selected explicitly. The following figure omits the intermediate transformations and the cache so that only the slot connections are shown.
+
+![Graph connecting the outputs of three Linear nodes to Attention's Q, K, and V slots](../../assets/node-slots-en.svg)
+
+In Llama's actual attention, values that have gone through the transformations and the cache enter each slot. The following is the end of the connections in [MultiHeadAttention](../../../vai/groups/multi-head-attention.h).
 
 ```cpp
-conv - flatten - linear;
+splitQ - "Q"/attn;
+cacheMgr/"outK" - "K"/attn;
+cacheMgr/"outV" - "V"/attn;
 ```
 
-Only `Input` and `PersistentOrInput` slots can appear with `/` before a node, and only `Output` slots can appear after it. `Persistent` and `Temporary` slots are not used for graph connections.
-
-### 3.2 Nodes with multiple slots
-
-Nodes with multiple inputs need explicit slot selection. For example, `Add` receives `in0` and `in1`; using only `-` would send both connections to `in0`, so one slot must be specified.
+One output can connect to multiple inputs. For example, the same value can be sent to an operation path and to a residual connection. The following example merges them with a separate `Add` node.
 
 ```cpp
-input - norm1 - mhAttn - "in0"/add1;   // Attention result goes to add1's in0
-input                  - "in1"/add1;   // Original input goes to add1's in1
+input - norm1 - mhAttn - "in0"/add1;
+input                  - "in1"/add1;
 ```
 
-This is a residual connection. The output of `input` branches to two destinations; connecting one output to multiple inputs is allowed.
+The two connections go to different inputs of `Add`, so `in0` and `in1` are distinguished. The Llama implementation uses the `residual` slot of the projection node instead of a separate `Add`.
 
-Normally, an input slot connects to only one output slot. As an exception, the output slots of Gate's `then` and `else` paths can connect to the same input slot. Only the selected path is recorded in the commands, so only that path's result is used during execution.
+### 2.3 Merging Gate paths
+
+Normally, one output slot connects to one input slot. Two paths that split at a Gate can merge into the same input slot.
 
 ```cpp
 gate/"then" - relu        - "in0"/merge;
 gate/"else" - passthrough - "in0"/merge;
 ```
 
-Some nodes use entirely different slot names. `Attention` receives `Q`, `K`, and `V`, so all three must be specified.
+Only the selected path is recorded in the commands.
+
+<a id="2-working-with-slots"></a>
+
+<a id="22-reading-values-and-accessing-slots"></a>
+
+## 3. Reading and writing slot values
+
+`[]` returns the tensor held in a slot, and `slot()` returns the slot used for connections.
 
 ```cpp
-input - projQ - splitQ                       - "Q"/attn - mergeOut - projOut;
-input - projK - splitK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV - "V"/cacheMgr/"outV" - "V"/attn;
+net.lmHead["weight"];       // Tensor&
+net.lmHead.slot("out0");    // NodeSlot&
 ```
 
-## 4. Node lifecycle
+The following is an assignment in the [Llama weight loader](../../../models/production/llama3/meta-weights.h). `net` is the Llama model, and the loader performs this assignment after reading the embedding weights.
 
-A node has a two-stage lifecycle. `NeuralNet` calls these methods; they are not called directly.
+```cpp
+net.lmHead["weight"] = net.embedding["weight"];
+```
 
-|                      | When | Role |
-| -------------------- | ------------- | --------------------- |
-| `Node::prepare()`    | When the input shape is known | Validate shapes and dtypes, and prepare output tensors, workspace tensors, and pipelines |
-| `Node::run(cmdBuff)` | When recording the graph | Record GPU commands in the command buffer |
+This assignment creates no graph connection. It makes the tensors in the two slots point to the same weight storage.
 
-`Node::run()` records commands rather than executing the operation. The actual computation happens later when the GPU executes those commands. This is why vAi does not traverse the graph again for every inference. Once recorded, the command buffer is reused while the recording conditions remain the same.
+<a id="4-node-lifecycle"></a>
 
-When the input shape changes, `Node::prepare()` is called again. Nodes that select kernels based on shape choose their pipelines again at this point. For details, see [prepare() in Writing custom nodes and kernels](../05-build/nodes.md#prepare).
+## 4. Preparation and recording at run time
+
+When recording commands, the model calls `prepare()` and `run()` on each node to be executed.
+
+| Function | What it does |
+|---|---|
+| `Node::prepare()` | Validates shapes and dtypes, and prepares output tensors, workspace, and pipelines. |
+| `Node::run(cmdBuff)` | Records GPU commands in the command buffer. |
+
+GPU computation happens after this recording is submitted to a queue. On repeated calls with the same recording conditions, the existing recording is submitted without calling the two functions again.
+
+When commands are re-recorded because the input shape or another condition changed, the nodes are also prepared again. Nodes whose kernel depends on the shape choose their pipelines again at this point.

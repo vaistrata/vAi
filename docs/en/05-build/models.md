@@ -1,347 +1,302 @@
 # Writing custom models
 
-> **Custom models can be built however you choose**. To include a contributed model in the official distribution, follow the conventions and rules below and submit a PR.
+A model connects nodes and groups, and manages its external inputs and outputs and its execution state. This page follows the actual [Llama 3.2 1B implementation](../../../models/production/llama3/net.h) to write the graph and weight loader, run a first input, and then extend it to repeated calls.
 
-A model is a graph of connected `Node` objects. A checkpoint loader fills each `Node`'s weight slots. This chapter covers the process from implementing a model's graph to verifying its execution. It follows the GPT-2 implementation as an example of model structure, weight loading, and execution checks.
+<a id="41-input-and-output-requirements"></a>
 
-## 1. Creating directories and files
+## 1. Define the inputs, outputs, and implementation scope
 
-Separate the model structure, weight loading, and execution example. Changes to checkpoint keys or storage formats should be handled by the checkpoint loader.
+Check the original model's operation order and its checkpoint. The number of layers, dimensions, activation functions, and normalization method must match. First, define the values the model takes and the values it returns.
 
-| File | Role |
+| Item | Llama 3.2 1B example |
 |---|---|
-| **`models/<impl>/<model>/net.h`** | Model: the complete graph, model configuration, inputs and outputs, and execution state |
-| **`models/<impl>/<model>/<distribution>-weights.h`** | Checkpoint loader: reads checkpoints and assigns tensors to weight slots |
-| **`models/<impl>/<model>/demo.cpp`** | Execution example: prepares inputs, runs the model, and checks outputs |
-| `models/<impl>/<model>/CMakeLists.txt` | Build target of the execution example |
-| `models/<impl>/<model>/groups/*.h` | Add when combining nodes and groups into model-specific blocks |
-| `models/<impl>/<model>/nodes/*.h` | Add when existing nodes cannot implement the required behavior |
-| `models/<impl>/<model>/shaders/*.comp` | Add when new GPU computation is needed |
-| `data/ckpts/<model>/<distribution>/` | Default checkpoint directory |
-| `data/ckpts/<model>/<distribution>/<size>/` | Size-specific checkpoint directory (for example, `data/ckpts/gpt2/openai/124M/`) |
-| `data/tokenizers/<model>/` | Tokenizer files |
-| `data/images/` | Input images |
+| Input | `inTokenIds`: token IDs `[T]` |
+| Output | `nextTokenId`: sampled next token ID `[1]` |
+| Storage format | Token IDs are written and read as `uint32_t` bytes |
+| Handled outside the model | Tokenizing strings, deciding when generation ends, converting token IDs to strings |
+| Default execution scope | `prefillChunk = 0`, which processes the prompt without splitting it into chunks |
 
-`<impl>` is `production` for a finished implementation and `experimental` for one still in progress. **When contributing a model, implement it under `models/experimental/<model>/`.**
+The output is a sampled ID. A model that needs the scores over the vocabulary must expose those values as an output. No integer dtype is set on the `Tensor`, and token IDs are stored as described in [Tensor](../03-usage/tensor.md#31-float-conversion-and-byte-copy).
 
-GPT-2 uses `gpt2` as the model name and `openai` as the checkpoint distribution name. To support another distributor's checkpoint for the same model structure, add a new loader.
+Split the implementation into the following responsibilities. The file names in the table are examples from the existing Llama implementation.
 
-Before implementing a custom model, identify the required nodes and check the [Built-in nodes](../06-nodes.md) and [Common groups](../../../vai/groups/). Implement new ones if the built-in nodes and common groups do not provide what is needed. [Using vAi](../03-usage/README.md) covers creating new nodes and groups. This document focuses on building a custom model from those nodes and groups, along with the additional rules for submission to the official repository.
-
-## 2. Building the graph
-
-### 2.1 Separating model structure from runtime settings
-
-First, check the original model's operation order and inputs and outputs. The number of layers, dimensions, activation functions, and normalization method must match the checkpoint. Define the different `Config` structures according to the following distinctions.
-
-| Configuration | Determines | GPT-2 example |
+| Component | Role | Example |
 |---|---|---|
-| `ModelConfig` | Model structure determined by the checkpoint | Number of layers, embedding dimension, vocabulary size, trained context length |
-| `RuntimeConfig` | Runtime settings selected by the user | KV cache dtype, maximum runtime context length |
-| `vai::NeuralNetConfig` | Device and engine resources | Device, default weight and output dtypes, buffer pool |
+| Model | Graph, model configuration, inputs and outputs, execution state | [net.h](../../../models/production/llama3/net.h) |
+| Checkpoint loader | Looks up keys and assigns them to weight slots | [meta-weights.h](../../../models/production/llama3/meta-weights.h) |
+| Execution code | Input preparation, execution, output interpretation | [demo.cpp](../../../models/production/llama3/demo.cpp) |
 
-Define the `Config` structures in [`net.h`](../../../models/production/gpt2/net.h). The model constructor then receives these configurations and passes them to each component.
+Look for the required operations in the [built-in nodes](../06-nodes.md) and [built-in groups](../../../vai/groups/). If one is missing, write a [node and kernel](nodes.md) or a [group](groups.md). If only the checkpoint's keys or storage format differ, change the loader instead of the model graph.
+
+<a id="2-building-the-graph"></a>
+
+## 2. Write the model class and graph
+
+<a id="22-assembling-nodes-and-groups"></a>
+
+### 2.1 Full graph and members
+
+The model inherits from `vai::NeuralNet` and holds nodes and groups as members. The following is the skeleton of the Llama class. The bodies of the constructor and execution methods are omitted.
+
 ```cpp
+namespace model::production::llama3 {
 
-Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
-: NeuralNet(netCfg)                       // Engine configuration
-, modelCfg(modelCfg)
-, runtimeCfg(runtimeCfg)
-, maxRuntimeContext(std::min(runtimeCfg.maxRuntimeContext, modelCfg.maxTrainedContext))
-, embedding({                             // Model structure configuration
-      .vocabSize = modelCfg.vocabSize,
-      .embedDim = modelCfg.trf.embedDim,
-      .posTableSize = modelCfg.maxTrainedContext,
-  })
-, decoder({                               // Add runtime settings to the structure configuration
-      .base = modelCfg.trf,
-      .kvCacheSize = maxRuntimeContext,
-      .kvCacheDtype = runtimeCfg.kvCacheDtype,
-      .sliceLastRow = true,
-  })
-, lmHead({ .inDim = modelCfg.trf.embedDim, .outDim = modelCfg.vocabSize })
-{
-    // ...
-}
-```
-
-If the model structure is fixed, `ModelConfig` can be omitted. If there is also only one externally configurable runtime setting, a separate `RuntimeConfig` can be omitted.
-
-### 2.2 Assembling nodes and groups
-
-Choose the model's input and output names, then connect nodes and groups in the constructor. The following code is an excerpt from the [GPT-2 model](../../../models/production/gpt2/net.h)'s members and constructor.
-```cpp
-namespace model::production::gpt2 {
-
-using Transformer = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
+using Transformer = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Separate>;
 
 struct Net : public vai::NeuralNet
 {
-    // ... Model configuration members
-
+    ModelConfig modelCfg;
+    RuntimeConfig runtimeCfg;
+    uint32_t maxRuntimeContext;
     vai::node::TokenEmbedding embedding;
     Transformer decoder;
     vai::node::Linear lmHead;
     vai::node::TopKSampling topkSampling;
+    eva::Buffer causalMask;
 
-    Net(...)
-    // ... Class and member initializer list
-    {
-        input("inTokenIds") - embedding - decoder - lmHead - topkSampling - output("nextTokenId");
-
-        // ... Execution state initialization omitted
-    }
+    Net(const vai::NeuralNetConfig&, const ModelConfig&, const RuntimeConfig& = {});
+    void prefill(const vai::Tensor&, vai::Tensor*);
+    void decode(vai::Tensor*);
+    void resetCache();
+    // ... Internal execution methods
 };
 
-}   // namespace model::production::gpt2
-```
-
-The model holds nodes and groups as members. In the constructor, connect them from the input boundary to the output boundary. In the GPT-2 example above, the order is embedding, the `Transformer` decoder group, output projection, and token sampling.
-
-Connect the model's boundaries with `input()` and `output()`. In addition to the main path, match the slot names for residual paths and multiple inputs.
-
-The addresses of connected nodes and groups must remain stable. Declaring members by value is recommended. For vectors, reserve space with `reserve()` before constructing elements with `emplace_back()`. For other ownership options, see [Precautions when using containers](../03-usage/node-group.md#4-precautions-when-using-containers).
-
-### 2.3 Managing state across repeated execution
-
-After processing a prompt, GPT-2 **calls the model repeatedly** to generate one token at a time. It stores previously computed K/V values in a KV cache and reuses them to avoid recomputing earlier tokens at every step. The model therefore maintains the cache and the number of tokens processed so far. The token count determines the embedding position of the next input and the position at which values are written to the cache.
-
-When implementing a model that needs repeated execution, define the following.
-
-- Information to retain: cache and position information needed by subsequent calls.
-- Update timing: update required values before processing new input.
-- Reset timing: prevent the previous cache from being used when starting an independent prompt.
-
-In GPT-2, `step()` waits for the previous GPU work to complete before updating position and sampling values. `resetCache()` resets the cache position to zero.
-
-## 3. Loading weights
-
-After building the graph, assign the trained weights to each `Node`. The checkpoint loader adapts the file's tensors to the slots, shapes, dtypes, and value semantics required by the model. Assign weights to the corresponding `Node`'s `Persistent` slots. State prepared by a `Node`, such as a cache, follows the initialization rules defined in section 2.
-
-### 3.1 Mapping checkpoint keys to slots
-
-A tensor's name in a checkpoint is called its key. The checkpoint loader maps these keys to the model's weight slots. Keep this mapping in the loader so that the same model structure can be used when keys or the file layout change. The following excerpt from the [GPT-2 loader](../../../models/production/gpt2/openai-weights.h) assigns weights to slots. The loading function receives `model` and `ckpt` as arguments.
-
-```cpp
-const vai::Dtype wDt = net.config().wDefaultDtype;   // the net's default weight dtype
-net.embedding["weight"] = vai::Tensor(ckpt["wte.weight"], wDt);
-net.embedding["posWeight"] = vai::Tensor(ckpt["wpe.weight"], wDt);
-```
-
-`wte.weight` and `wpe.weight` are checkpoint keys. `weight` and `posWeight` are slot names defined by the `Node`. `Tensor(ckpt[key], dtype)` reads the tensor at that key in the specified dtype. A `Node` does not configure its weights' dtype; it reads the dtype of the `Tensor` in the slot. Load weights at the net's `wDefaultDtype` and normalization coefficients at FP32. When the same node type occurs repeatedly, use a shared loading function. Have it accept the target node and key prefix, then fill the required slots. Check the node configuration before reading optional parameters. For example, assign bias only to nodes with `hasBias` enabled.
-
-### 3.2 Converting weight shapes and values
-
-First, check the shape and dtype required by the target slot. Even if slot names match, axis order or the meaning of stored values may differ. An optional parameter such as `bias` or `shift` applies only when a `Tensor` is assigned to its slot, so assign every one the checkpoint has.
-Check slot requirements in [Built-in nodes](../06-nodes.md) and the corresponding node implementation. The table below shows checkpoint loaders that handle different shapes and value semantics. Each example is in the code for a model included with vAi.
-
-| Difference | Checkpoint loader action | Implementation |
-|---|---|---|
-| Axes and shapes differ | Use `permute()` to reorder axes. Use `reshape()` to change the shape or `vai::slice()` to read the required rows. | [PaliGemma loader](../../../models/production/paligemma/google-weights.h) |
-| Weights are stored separately | Combine them with `vai::concat()` in the order the target node reads them. | [Llama 3 loader](../../../models/production/llama3/meta-weights.h) |
-| Values have different meanings | Compute values according to the formula used by the node. | [Gemma 3 loader](../../../models/production/gemma3/google-weights.h) |
-| Two slots share weights | Assign the same `Tensor` to both slots. | [GPT-2 loader](../../../models/production/gpt2/openai-weights.h) |
-
-Complete conversions before the first execution. After conversion, check that the target slots have the correct shapes and dtypes.
-
-If the original files are not `.safetensors`, also provide a conversion script named `<distribution>-weights-convertor.py`.
-
-<a id="distribution-weightsh"></a>
-
-### 3.3 Writing the weight-loading function
-
-Provide a function so that calling code can load weights with `loadWeights<"distribution">(net)`.
-This function opens the checkpoint and fills the model's weight slots.
-
-The following code is an excerpt from the [GPT-2 loader](../../../models/production/gpt2/openai-weights.h).
-
-```cpp
-template <>
-inline void loadWeights<"openai", model::production::gpt2::Net>(model::production::gpt2::Net& net)
-{
-    std::string dir = std::string(VAI_DATA_DIR "/ckpts/gpt2/openai/") + net.modelCfg.variant;
-    model::production::gpt2::openai::loadWeights(net, vai::Checkpoint(dir));
 }
 ```
 
-In this example, `loadWeights<"openai">()` opens the checkpoint directory.
-`model::production::gpt2::openai::loadWeights()` assigns tensors from that checkpoint to slots.
-Separate functions for selecting files and filling slots are recommended.
-This allows the slot-filling code to remain unchanged when file paths change.
+The code that connects the model input to the model output goes in the constructor. Residual paths and multiple inputs outside the main path are also connected by their slot names. Connected nodes and groups must [keep their addresses](../03-usage/node-group.md#4-preserving-node-and-group-addresses-in-containers).
 
-Define the `loadWeights<"distribution">` function outside any `namespace` block.
-Add `inline` when defining it in a header.
+<a id="21-separating-model-structure-from-runtime-settings"></a>
 
-The default checkpoint directory is `data/ckpts/<model>/<distribution>/`. If checkpoints come in multiple sizes, store them in separate subdirectories.
+### 2.2 Passing configuration and preparing the first run
 
-```
-data/ckpts/gpt2/openai/124M/
-data/ckpts/gpt2/openai/355M/
-data/ckpts/gpt2/openai/774M/
-data/ckpts/gpt2/openai/1.5B/
-```
-
-`vai::Checkpoint` opens all `.safetensors` files in a directory and finds tensors by key. The same code therefore works when weights are split across multiple files. Because every `.safetensors` file in the directory is read, keep only that checkpoint's files in it. See [weights.h](../../../vai/engine/weights.h) for details.
-
-## 4. Running the model
-
-A demo (`demo.cpp`) is a useful example of the sequence needed to run a model. Write it in this order: model creation, weight loading, input preparation, execution, and output checks. Handle file reading, preprocessing, and postprocessing in the demo, while the model accepts and returns tensors. If a configuration file defines the model structure, read it first. Then construct the model from that configuration and load its weights.
-
-### 4.1 Input and output requirements
-
-Make the following information available to users.
-
-| Item | Information to specify |
+| Configuration | Determines |
 |---|---|
-| Names | Input and output names defined in the graph |
-| Shapes | Meaning of each axis and supported sizes |
-| dtype | Input and output data types |
-| Value semantics | How to normalize inputs and interpret outputs |
+| `ModelConfig` | Number of blocks, embedding size, vocabulary size, and other values fixed by the checkpoint |
+| `RuntimeConfig` | Maximum runtime context length, KV cache dtype, prompt chunk size |
+| `vai::NeuralNetConfig` | Device, default dtype, buffer pool and pipeline pool |
 
-After preprocessing the original input, create a `Tensor` that meets these requirements. Floating-point inputs can be written with `setFloats()`, which converts them to the tensor's dtype. Since `setData<T>()` copies data without dtype conversion, also check that the storage format matches.
-
-The following example illustrates the call syntax of [`NeuralNet::operator()`](../../../vai/engine/neural-net.h). It assumes that `net` and `input` are ready and all required state updates have been made. The input and output names are `in0` and `out0`, and the output dtype is FP32.
+If the structure is fixed, a separate `ModelConfig` can be omitted, and if the external runtime settings are simple, a separate `RuntimeConfig` can be omitted. Llama passes the configuration to each member in the following constructor. The code below is the in-class definition.
 
 ```cpp
-vai::Tensor output;
-net({{"in0", input}}, {{"out0", &output}});
-const float* result = output.getData<float>();
+Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
+: NeuralNet(netCfg)
+, modelCfg(modelCfg)
+, runtimeCfg(runtimeCfg)
+, maxRuntimeContext(std::min(runtimeCfg.maxRuntimeContext, modelCfg.maxTrainedContext))
+, embedding({ .vocabSize = modelCfg.vocabSize, .embedDim = modelCfg.trf.embedDim })
+, decoder({
+      .base = modelCfg.trf,
+      .kvCacheSize = maxRuntimeContext,
+      .kvCacheDtype = runtimeCfg.kvCacheDtype,
+      .sliceLastRow = true,
+      .gatingLastOut = runtimeCfg.prefillChunk > 0,
+  })
+, lmHead({ .inDim = modelCfg.trf.embedDim, .outDim = modelCfg.vocabSize })
+{
+    this->runtimeCfg.maxRuntimeContext = maxRuntimeContext;
+
+    input("inTokenIds") - embedding - decoder - lmHead - topkSampling - output("nextTokenId");
+
+    causalMask = vai::createCausalMask(device(), 1);
+    decoder.setCausalMask(causalMask);
+}
 ```
 
-Pass each input as a name and tensor pair. Specify each output by the address of the tensor that will receive it. The output tensor can be declared empty.
+`decoder` uses this configuration to prepare its internal nodes and KV cache. `causalMask` is created before the first run and passed to the decoder. Finish preparation that execution requires, such as the mask and cache, before the first call. Also write a cache reset method to use when starting an independent prompt ([repeated calls and state management](#5-manage-repeated-calls-and-execution-state)).
 
-### 4.2 Managing state in execution methods
+Finish connecting the graph before the first call. To change connections after a call, build a new model ([finalizing the graph](../03-usage/neural-net.md#2-finalizing-the-graph-before-the-first-call)).
 
-If repeated calls require preparation, combine the preparation code and graph call in one method. Keep cache and counter management inside the model. The demo then only needs to call the execution and reset methods.
+<a id="3-loading-weights"></a>
 
-[GPT-2's `prefill()` and `decode()`](../../../models/production/gpt2/net.h) are examples of this execution interface.
+## 3. Write the weight loader
 
-The engine reuses recorded GPU commands, so a node's command-recording code does not run on every call.
-Handle values that the CPU must update on every call in the model's execution methods. Before changing GPU-readable state on the CPU, wait for the previous GPU work to complete.
+<a id="31-mapping-checkpoint-keys-to-slots"></a>
 
-Values retained between executions and reset conditions follow the rules defined in section 2.
+### 3.1 Mapping keys to slots and shapes
 
-## 5. Building and validating
+Map checkpoint keys to the nodes' weight slots. The shape, dtype, and value semantics required by each slot must also match.
 
-### 5.1 Registering an executable target
+| Checkpoint | Llama slot | Handling |
+|---|---|---|
+| `model.embed_tokens.weight` | `embedding.weight` | Read in the default weight dtype |
+| Normalization weights of each block | `norm1.scale`, `norm2.scale` | Read in FP32 |
+| `self_attn.*_proj.weight` | `weight` of each attention projection node | Each key mapped to its projection |
+| `mlp.gate_proj.weight`, `mlp.up_proj.weight` | `ffn.gateValue.weight` | Rows concatenated in gate, value order |
+| `mlp.down_proj.weight` | `ffn.out.weight` | Output projection weights |
+| `model.norm.weight` | `decoder.finalNorm.scale` | Read in FP32 |
+| Output weights shared with the embedding | `lmHead.weight` | Embedding tensor assigned to share storage |
 
-Register the executable target in `models/<impl>/<model>/CMakeLists.txt`.
-Name it `demo-<model>`.
+The Llama 3.2 example uses no bias in its linear projections. For other models, check every optional weight as well. Even when slot names match, the axis order and formula can differ, so compare against the requirements of the built-in node.
 
-The following is the [GPT-2 build configuration](../../../models/production/gpt2/CMakeLists.txt).
+<a id="33-writing-the-weight-loading-function"></a>
 
-```cmake
-cmake_minimum_required(VERSION 3.20)
+<a id="distribution-weightsh"></a>
 
-project(demo-gpt2)
+### 3.2 Completing the loading function
 
-# demo-gpt2 — one-prompt completion with timings
-add_executable(${PROJECT_NAME}
-    demo.cpp
-)
-```
-
-This file needs no further registration. The [model build configuration](../../../models/CMakeLists.txt) finds every `models/<impl>/<model>/CMakeLists.txt`, adds it to the build, and links `vAi`.
-Include model-specific headers in the files that use them.
-
-Put a program that shows a task other than the demo's, such as a chat, in `examples/<task>-<model>/`. (Example: `examples/chat-llama3/`.)
-
-If there are model-specific kernels, add `add_dependencies(${PROJECT_NAME} <impl>-<model>-shaders)` to the executable target. The model build configuration collects `models/<impl>/<model>/shaders/*.comp` and creates this shader target. The compiled kernel path is passed through the `<IMPL>_<MODEL>_SHADER_OUTPUT_DIR` macro.
-
-The [YOLOX build configuration](../../../models/experimental/yolox/CMakeLists.txt) is an example.
-
-[Writing custom nodes and kernels](nodes.md) explains how nodes use this path.
-
-### 5.2 Building the demo and comparing reference outputs
-
-See [Quickstart](../02-quickstart.md) for the build environment. The example below builds a demo target. Model demos are part of the build by default (`VAI_BUILD_MODEL_DEMO`). Run the commands from the repository root. For a new model, replace the target name with that model's name.
-
-```bash
-cmake -S . -B build
-cmake --build build --target demo-gpt2 --config Release
-./build/bin/demo-gpt2
-```
-
-Check the following before submitting.
-
-- Compare outputs with the reference implementation using the same weights and inputs. Match preprocessing and postprocessing conditions as well.
-- Run with supported shapes and dtypes. Also check repeated execution and state resets.
-- For models with stochastic outputs, match random-number and sampling conditions. Where possible, also compare numerical outputs before selection.
-- Record the inputs, dtype, tolerances, and results used in the comparison.
-- Document download, conversion, build, and execution instructions so other contributors can reproduce the results.
-
-### 5.3 Code and comment conventions
-
-| Item | Rule |
-|---|---|
-| Code style | Follow the [Common code conventions](../index.md#3-common-code-conventions). |
-| Models and groups | Put models and model-specific groups in the namespace `model::<impl>::<model>`. Use `struct`, with models inheriting publicly from `vai::NeuralNet` and groups from `vai::NodeGroup`. |
-| Model name | Always name the model structure `Net`. Distinguish models by namespace, as in `model::production::gpt2::Net` and `model::production::llama3::Net`. Calling code shortens it with an alias such as `namespace gpt2 = model::production::gpt2;`. |
-| Header stamp | Put a block comment in the form `/* === ... === */` at the top of the file. The first field is `Written by`. |
-| Model stamp | In `Model`, state the model name and supported sizes. |
-| Loader stamp | In `Checkpoint`, state the source, storage path, and any required conversion. |
-| Demo stamp | In `Task`, state the execution purpose. In `Assets`, list paths and sources for required external files. |
-| Checkpoints | Provide download instructions. For files included in the repository, check their distribution terms and add exceptions to `.gitignore`. |
-
-**Model and group declarations**
-
-Use `PascalCase` for type names, capitalizing the first letter of every word (for example, `ModelConfig` and `RuntimeConfig`). Use `camelCase` for functions and variables, starting the first word in lowercase and capitalizing each subsequent word (for example, `resetState()`, `nBlocks`, and `modelCfg`). Put opening braces for functions and structures on the next line.
-
-The following example shows the format of `net.h`. The node configuration and constructor are omitted. Replace `model_name`, the model name in the comment, and the author email with the contributor's information. Keep the structure name `Net`.
+The following is the loader in the `model::production::llama3::meta` namespace. It takes `Net` and `vai::Checkpoint` as arguments, which keeps path selection separate from filling slots. Combining and sharing weights are also needed for the first run, so they are finished in this function.
 
 ```cpp
-/*=============================================================================
-  Written by   contributor@example.com
-  Model        <model name> (<supported sizes>)
-=============================================================================*/
-
-namespace model::experimental::model_name {
-
-struct Block : public vai::NodeGroup
+inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 {
-    // ...
-};
+    const vai::Dtype wDt = net.config().wDefaultDtype;
+    const vai::Dtype normDt = vai::Dtype::Fp32;
 
-struct Net : public vai::NeuralNet
-{
-    uint32_t nBlocks = 0;
+    auto loadLin = [&](auto& lin, const std::string& wKey) {
+        lin["weight"] = vai::Tensor(ckpt[wKey], wDt);
+    };
+    auto loadRMSNorm = [&](auto& rn, const std::string& wKey) { rn["scale"] = vai::Tensor(ckpt[wKey], normDt); };
 
-    void resetState()
+    net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], wDt);
+
+    for (uint32_t i = 0; i < net.modelCfg.trf.nBlocks; ++i)
     {
-        // ...
+        std::string prefix = "model.layers." + std::to_string(i) + ".";
+        auto& block = net.decoder.blocks[i];
+
+        loadRMSNorm(block.norm1, prefix + "input_layernorm.weight");
+        loadRMSNorm(block.norm2, prefix + "post_attention_layernorm.weight");
+
+        loadLin(block.mhAttn.projQ, prefix + "self_attn.q_proj.weight");
+        loadLin(block.mhAttn.projK, prefix + "self_attn.k_proj.weight");
+        loadLin(block.mhAttn.projV, prefix + "self_attn.v_proj.weight");
+        loadLin(block.mhAttn.projOut, prefix + "self_attn.o_proj.weight");
+
+        {
+            block.ffn.gateValue["weight"] =
+                vai::concat({ ckpt[prefix + "mlp.gate_proj.weight"], ckpt[prefix + "mlp.up_proj.weight"] }, wDt);
+        }
+        loadLin(block.ffn.out, prefix + "mlp.down_proj.weight");
     }
 
-    // ...
-};
+    loadRMSNorm(net.decoder.finalNorm, "model.norm.weight");
 
-}   // namespace model::experimental::model_name
+    net.lmHead["weight"] = net.embedding["weight"];
+}
 ```
 
-**Checkpoint loader comments**
+When the same node type repeats, group the slot filling into a shared function such as `loadLin`. The weight dtype is determined by the tensor placed in the slot. The example distinguishes the model's default weight dtype from FP32 normalization coefficients.
 
-At the top of the checkpoint loader, state the download source and storage path. If conversion is required, also state the original path and conversion method. The following example is for a checkpoint that requires conversion.
+`vai::Checkpoint` opens the `.safetensors` files in the given directory and finds tensors by key. Keep only the files of the checkpoint in use in the directory. Convert other formats to a supported format first.
+
+The repository also provides a `loadWeights<"meta">(net)` convenience function that selects the path. This template specialization is defined outside the namespace block and marked `inline` in a header. Your own project can take the path directly and pass it to the loader above.
+
+<a id="4-running-the-model"></a>
+
+## 4. Run a first input and read the result
+
+The following example is inside an execution function that uses the existing Llama class and loader. `ids` is a non-empty `std::vector<uint32_t>` produced by the tokenizer, and `checkpointDir` is the Llama 3.2 1B checkpoint directory. The input length must be within the configured context range. The example assumes an environment where vAi and its kernels are available.
 
 ```cpp
-/*=============================================================================
-  Written by   contributor@example.com
-  Checkpoint   Each tier reads data/ckpts/yolox/megvii/<tierName>/model.safetensors.
-               Megvii ships PyTorch checkpoints in the official YOLOX release:
-                 download   github.com/Megvii-BaseDetection/YOLOX/releases/tag/0.1.1rc0
-                              -> data/ckpts/yolox/megvii/<tierName>/model.pth
-                 convert    megvii-weights-convertor.py
-                              -> data/ckpts/yolox/megvii/<tierName>/model.safetensors
-=============================================================================*/
+#include "models/production/llama3/meta-weights.h"
+
+namespace llama3 = model::production::llama3;
+
+// Inside the execution function
+const auto modelCfg = llama3::ModelConfig::_3_2_1B();
+llama3::Net net({}, modelCfg, {.maxRuntimeContext = 4096});
+llama3::meta::loadWeights(net, vai::Checkpoint(checkpointDir));
+net.resetCache();
+
+vai::Tensor promptTokenIds({static_cast<uint32_t>(ids.size())});
+promptTokenIds.setData(ids.data());
+vai::Tensor nextTokenId;
+net.prefill(promptTokenIds, &nextTokenId);
+const uint32_t firstToken = nextTokenId.getData<uint32_t>()[0];
 ```
 
-**Demo comments**
-
-In `Task`, state the execution purpose. In `Assets`, list the storage path of each required external file first, followed by its source on the next line. If a file is included in the repository, state that fact.
+`prefill()` is a model-specific method that processes the input token span and returns the first generated token. Internally, it passes names and tensors through the common call API.
 
 ```cpp
-/*=============================================================================
-  Written by   contributor@example.com
-  Task         GPT-2 — completes one prompt.
-  Assets       data/tokenizers/gpt2/tokenizer.json
-                 from  huggingface.co/openai-community/gpt2
-=============================================================================*/
+(*this)({{"inTokenIds", promptTokenIds}}, {{"nextTokenId", &nextTokenId}});
 ```
+
+The line above is an in-class example of the call syntax. Each output is passed as the address of the tensor that receives the result, and that tensor can be empty. The actual Llama handling of state and execution paths is in the execution methods. `getData<uint32_t>()` waits for the GPU to finish and brings the result to the CPU. Input and output names, shapes, dtypes, and value semantics must also match in the execution example.
+
+For a model with floating-point inputs, `setFloats()` writes values converted to the dtype. Since `setData()` copies bytes without dtype conversion, match the storage format. Tokenization and converting the output to strings are handled outside the model, as in the demo.
+
+<a id="23-managing-state-across-repeated-execution"></a>
+
+<a id="42-managing-state-in-execution-methods"></a>
+
+## 5. Manage repeated calls and execution state
+
+### 5.1 Execution methods and state updates
+
+Combine the preparation and graph call needed for repeated execution into methods, and leave only the order of calls and resets in the execution code.
+
+| To decide | Llama's handling |
+|---|---|
+| Information to retain | KV cache of each block and the number of tokens processed |
+| What updates it | The cache's token count is updated during GPU execution |
+| Execution path | Gate selected by whether an output token is needed |
+| Reset timing | Before starting an independent prompt |
+
+The following is Llama's actual internal call method.
+
+```cpp
+void step(const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
+{
+    decoder.setGateOpen(nextTokenId != nullptr);
+
+    vai::TensorRefDict outputs;
+    if (nextTokenId)
+        outputs.emplace("nextTokenId", nextTokenId);
+
+    vai::TensorDict inputs = { { "inTokenIds", inTokenIds } };
+
+    (*this)(std::move(inputs), std::move(outputs), false);
+}
+```
+
+`prefill()` and `decode()` call this method. The last argument, `false`, turns off the default behavior of waiting on the CPU for the previous execution before the call. This implementation updates the cache counters on the GPU. Do not apply this setting unchanged to a model that updates positions or buffers on the CPU.
+
+The engine reuses commands, so CPU code written in `run()` does not run on every call. Handle values that change on every call in the execution methods, following [how nodes pass values](nodes.md#65-passing-changing-values-to-a-kernel). Before changing GPU-readable state on the CPU, wait for completion.
+
+### 5.2 Repeated calls and resets
+
+Continuing with `net` and `nextTokenId` from the first-run example generates the next token. The following example generates one more token.
+
+```cpp
+net.decode(&nextTokenId);
+const uint32_t token = nextTokenId.getData<uint32_t>()[0];
+```
+
+A generation loop must check the end token, the number of generated tokens, and the context limit. To keep a previous result, copy the ID value before the next call. Copying the tensor handle alone does not keep the previous result.
+
+When starting a new prompt, reset the cache position. The actual implementation is as follows.
+
+```cpp
+void resetCache()
+{
+    sync();   // The GPU may still be reading the caches' counts.
+    decoder.resetCache();
+}
+```
+
+`sync()` waits before the CPU changes the cache counters that the GPU uses. After confirming that basic prompt processing and repeated generation are correct, extend to chunked processing and the Gate path.
+
+When the input shape or execution path changes, as when moving from prefill to decode, commands can be re-recorded ([re-recording conditions](../03-usage/neural-net.md#51-conditions-for-re-recording)).
+
+<a id="32-converting-weight-shapes-and-values"></a>
+
+## 6. Support other checkpoints
+
+Checkpoints from other distributors with different keys or file layouts are handled in the loader. If the model structure also differs, change the graph configuration as well. Complete conversions before the first execution, and check each slot's shape, dtype, and formula.
+
+| Difference | Loader action | Implementation example |
+|---|---|---|
+| Axes and shapes differ | Match the required axes and rows with `permute()`, `reshape()`, and `vai::slice()` | [PaliGemma](../../../models/production/paligemma/google-weights.h) |
+| Weights are stored separately | `vai::concat()` in the order the node reads them | [Llama 3](../../../models/production/llama3/meta-weights.h) |
+| Values have different meanings | Adjust values to the node's formula | [Gemma 3](../../../models/production/gemma3/google-weights.h) |
+| Two slots share weights | Assign the same tensor | [GPT-2](../../../models/production/gpt2/openai-weights.h) |
+
+Fill optional weights such as `bias` or `shift` after checking the node's slots and configuration. If the checkpoint has a required value and it is left out, the model may still run but produce different results.
+
+## 7. Compare results with the reference implementation
+
+- Compare outputs with the reference implementation using the same weights and inputs. Match tokenization, preprocessing, and postprocessing as well.
+- Run with each supported shape and dtype. Check the first run, repeated calls, and a rerun after a cache reset separately.
+- For stochastic outputs, match random-number and sampling conditions. Where possible, also compare scores before token selection to tell loader or graph errors apart from sampling differences.
+- If chunked processing or optional paths are supported, check that their results match the default path.

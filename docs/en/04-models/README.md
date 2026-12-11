@@ -33,8 +33,6 @@ loadWeights<"openai">(net);
 
 [`vai/engine/weights.h`](../../../vai/engine/weights.h) only declares `loadWeights<Name, Model>`; each model provides specializations for its distributions.
 
-For new models, see [Writing custom models](../05-build/models.md).
-
 ## Model list
 
 ### Vision

@@ -100,15 +100,16 @@ cmake --build build --config Release
 
 | Section | Contents |
 |---|---|
-| [Overview](docs/en/index.md) | Features and project structure |
+| [Overview](docs/en/index.md) | Features, project structure and which section to read |
 | [Quick Start](docs/en/02-quickstart.md) | Build requirements and limitations, MNIST example |
-| [Using vAi](docs/en/03-usage/README.md) | Node, NodeGroup, NeuralNet and Tensor |
+| [How vAi works](docs/en/03-usage/README.md) | Node, NodeGroup, NeuralNet, Tensor and running a model |
 | [Supported models](docs/en/04-models/README.md) | Implemented presets, examples and weight loaders |
-| [Writing custom models](docs/en/05-build/models.md) | Adding a model |
 | [Built-in nodes](docs/en/06-nodes.md) | Node reference |
-| [Writing custom nodes and kernels](docs/en/05-build/nodes.md) | Adding an operator |
-| [Writing custom groups](docs/en/05-build/groups.md) | Adding a node group |
-| [Contribution workflow and automated checks](docs/en/contributing/README.md) | Setup, checks, branches, commits and versions |
+| [Profiling](docs/en/03-usage/profiling.md) | GPU time per node |
+| [Building with vAi](docs/en/05-build/README.md) | Writing your own models, groups, nodes and kernels |
+| [Contributing](docs/en/contributing/README.md) | Workflow, automated checks and rules for contributed models, groups and nodes |
+| [Engine internals](docs/en/07-engine/README.md) | Execution flow, graph and tensor storage |
+| [Vulkan basic concepts](docs/en/09-vulkan-objects.md) | The Vulkan objects vAi uses |
 
 ## Performance
 

@@ -21,7 +21,6 @@ pi0::Net net({
 ### NeuralNetConfig
 
 π0 uses the defaults; the loader reads only each norm's parameters and the per-step time table (`stepTimeBias`) at fp32. The action output (`velocityHead`) is pinned to fp32 regardless of `oDefaultDtype`.
-For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
@@ -58,7 +57,7 @@ This determines the number of denoising steps and the KV cache dtype.
 
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
 *`B`: number of cameras, `T`: number of instruction tokens, `D`: language embedding dimension (2048), `Da`: action embedding dimension (1024), `A`: action dimension (32), `C`: chunk length (50).*
 
@@ -112,7 +111,7 @@ blocks.back() - finalNorm;
 The checkpoint's `action_time_mlp_in` is a `[Da, 2Da]` projection over `[action embedding, time embedding]`. The loader splits it along its input.
 
 - The action half becomes `actionTimeIn`'s `[Da, Da]` weight.
-- The time half and the bias are precomputed for each step `k` as `W_t · emb(t_k) + b` (`t_k = 1 - k / denoiseSteps`) and stored in the `[denoiseSteps, 1, Da]` table of `stepTimeBias` ([`CyclicTableReader`](../06-nodes.md#cyclictablereader)).
+- The time half and the bias are precomputed for each step `k` as `W_t · emb(t_k) + b` (`t_k = 1 - k / denoiseSteps`) and stored in the `[denoiseSteps, 1, Da]` table of `stepTimeBias` (`CyclicTableReader`).
 
 `stepTimeBias` emits the next row each time it runs, so each step gets its time term without the decode loop writing a time value from the host.
 
@@ -127,10 +126,10 @@ The checkpoint's `action_time_mlp_in` is a `[Da, 2Da]` projection over `[action 
 
 ### NodeGroup
 
-π0 uses these [node groups](../03-usage/node-group.md), all of them [shared groups](../../../vai/groups/).
+π0 uses these node groups. All of them are [shared groups](../../../vai/groups/).
 `Transformer` stacks `TransformerBlock` groups, and each `TransformerBlock` contains nested `MultiHeadAttention` and `FeedForward` (vision) or `GatedFeedForward` (language, action) groups.
 
-The vision and language encoders have the same structure as PaliGemma 3B ([PaliGemma](paligemma.md)).
+The vision and language encoders have the same structure as PaliGemma 3B.
 
 #### PatchEmbedding
 
@@ -163,7 +162,7 @@ input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - pro
 ```
 
 - **`visionEncoder`**: Q, K and V all have 16 heads. It has neither RoPE nor a KV cache, so `cacheMgr` is not created.
-- **`languageEncoder`, `actionDecoder`**: with GQA, 8 query heads share 1 K/V head, and RoPE applies only to Q and K. With an input width of 1024, `actionDecoder`'s `projQ` maps 1024 → 2048, `projK` and `projV` map 1024 → 256, and `projOut` maps 2048 back to 1024.
+- **`languageEncoder`, `actionDecoder`**: with GQA, 8 query heads share 1 K/V head, and RoPE applies only to Q and K. With an input width of 1024, `actionDecoder`'s `projQ` maps 1024 -> 2048, `projK` and `projV` map 1024 -> 256, and `projOut` maps 2048 back to 1024.
 
 None of the three uses QK normalization, so `normQ` and `normK` are not created. `projOut` receives the block residual through `residual` and adds it to the projection result.
 
@@ -220,7 +219,7 @@ data/
     └── tokenizer.json
 ```
 
-Download the checkpoint from [`lerobot/pi0_base`](https://huggingface.co/lerobot/pi0_base), LeRobot's port, and use it without conversion. The weights are subject to the [Gemma Terms of Use](https://ai.google.dev/gemma/terms).
+Download the checkpoint from `lerobot/pi0_base`, LeRobot's port, and use it without conversion. The weights are subject to the [Gemma Terms of Use](https://ai.google.dev/gemma/terms).
 
 `lerobot/pi0_base` has no tokenizer, so download `tokenizer.json` from [`google/paligemma-3b-mix-224`](https://huggingface.co/google/paligemma-3b-mix-224). That repository is gated: accept the license on the repository page, then pass a HuggingFace access token (`HF_TOKEN`).
 
@@ -237,7 +236,7 @@ Download the files directly from the HuggingFace repository's **Files and versio
 ### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/pi0/lerobot-weights.h`](../../../models/production/pi0/lerobot-weights.h).
-Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/pi0/lerobot/" + modelCfg.variant`). For distribution tags, see [Writing the weight-loading function in Writing custom models](../05-build/models.md#33-writing-the-weight-loading-function).
+Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/pi0/lerobot/" + modelCfg.variant`).
 
 ```cpp
 loadWeights<"lerobot">(net);

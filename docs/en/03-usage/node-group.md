@@ -1,88 +1,104 @@
 # NodeGroup
 
-A `NodeGroup` is a subgraph that wraps multiple nodes so they can be used as one unit. It groups repeated structures, such as transformer blocks.
+A node group is a subgraph that treats connected nodes as one. In the Llama model, `decoder` is a group that bundles multiple Transformer blocks.
 
-First, check [`vai/groups`](../../../vai/groups/) for a reusable group.
+A group exposes slots of its internal nodes under external names. The model connects the group through these slots. The internal `Node` objects handle the actual preparation and command recording, and `NodeGroup` has no `prepare()` or `run()` of its own. The built-in groups are in [`vai/groups`](../../../vai/groups/).
+
+## 1. Exposed slots and internal nodes
+
+Each Transformer block in Llama has a [GatedFeedForward](../../../vai/groups/gated-feed-forward.h) group named `ffn`. The slots of this group point to the following internal slots.
+
+| Group slot | Internal slot | Role |
+|---|---|---|
+| `in0` | `gateValue.in0` | Value fed into the FFN |
+| `out0` | `out.out0` | Result of the FFN |
+| `residual` | `out.residual` | Value added to the result. Applied only when connected |
+
+A connection to `in0` of `ffn` from outside actually connects to `in0` of the `gateValue` node.
+
+Llama's default configuration fuses the GLU computation into the first `Linear`, so the main path of the FFN is as follows.
 
 ```cpp
-struct FeedForward : public vai::NodeGroup {
-    vai::node::Linear fc1, fc2;                 // 1
-
-    // ... Config definition
-
-    FeedForward(Config config)
-    : fc1({ .inDim = config.inDim, .outDim = config.hiddenDim, .actType = config.actType })
-    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim, .scalarScale = config.scalarScale })
-    {
-        fc1 - fc2;                            // 2
-
-        defineSlot("in0", fc1.slot("in0"));   // 3
-        defineSlot("residual", fc2.slot("residual"));
-        defineSlot("out0", fc2.slot("out0"));
-    }
-};
+gateValue - out;
 ```
 
-1. Declare nodes as members,
-2. connect the internal nodes in the constructor, and
-3. choose which slots to expose outside the group.
-
-`NodeGroup::defineSlot` assigns an external name to an internal `Node` slot rather than creating a new slot. A connection to the group's `in0` connects to the `in0` slot of `fc1`.
-
-`NodeGroup` has neither `prepare()` nor `run()`. The `Node` instances inside it execute. `NodeGroup` combines multiple `Node` instances into a subgraph so repeated structures can be reused.
-
-## 1. Connections
-
-Connect groups with `-`, just like `Node`. `NodeGroup` and `Node` can be mixed.
+With `fuseGlu = false`, a `gatedMul` node is connected in between.
 
 ```cpp
-norm - ffn - head;          // Node - group - node
-ffn1 - ffn2;                // Group - group
+gateValue - gatedMul - out;
 ```
 
-The `/` slot selection rules are the same. Before a group, it selects an input slot; after a group, it selects an output slot. Only names exposed with `defineSlot` are available. As with `Node`, omitting `/` selects `in0` and `out0`.
+Even a node declared as a member may not be connected to the graph, depending on the configuration. Even with a different configuration, the exposed slots point to the same internal inputs and outputs.
 
-## 2. Nesting
+<a id="1-connections"></a>
 
-A `NodeGroup` can contain other `NodeGroup` instances. Llama 3.2's TransformerBlock is a `NodeGroup` with `MultiHeadAttention` and `GatedFeedForward` members. Both members are also `NodeGroup` instances made up of multiple `Node` instances.
+## 2. Connecting nodes and groups
+
+In a model, groups and nodes appear in the same connection expression. The following is part of the [Llama model](../../../models/production/llama3/net.h).
 
 ```cpp
-template<TransformerType layout, QkvLayout qkv>
-struct TransformerBlock : public vai::NodeGroup {
-    vai::node::Identity input;
-    typename BranchNorm<layout>::Type norm1;
-    MultiHeadAttention<qkv> mhAttn;
-    std::optional<vai::node::Slice> lastRow;
-    std::optional<vai::node::Gate> gate;
-    typename BranchNorm<layout>::Type norm2;
-    typename BranchFfn<layout>::Type ffn;
-
-    TransformerBlock(...)
-    {
-        input - norm1 -            mhAttn - lastRow - gate/"then" - norm2 -            ffn;
-        input         - "residual"/mhAttn - lastRow - gate/"then"         - "residual"/ffn;
-
-        defineSlot("in0", input.slot("in0"));
-        defineSlot("out0", ffn.slot("out0"));
-    }
-};
+embedding - decoder - lmHead;   // Node - group - node
 ```
 
-In Llama 3, `norm1` and `norm2` are `RmsNorm`, and `ffn` is `GatedFeedForward`. The first line is the main path through normalization, Attention, and the FFN; the second line is the residual path.
-
-## 3. Identity
-
-In the example above, `input` is an `Identity` that performs no computation. It provides a branching point when input splits into multiple paths. It is used when the same input must reach two destinations, as in a residual connection.
-
-## 4. Precautions when using containers
-
-Both `Node` and `NodeGroup` can be stored in containers. However, slots connected with `-` hold each other's addresses, so the elements must keep their addresses without being copied or moved.
+Groups can also be connected to each other. `Transformer` connects its blocks in order.
 
 ```cpp
-blocks.reserve(config.nBlocks);
-for (uint32_t i = 0; i < config.nBlocks; ++i)
+for (size_t i = 1; i < blocks.size(); ++i)
+    blocks[i - 1] - blocks[i];
+```
+
+Only exposed names can be selected as slots of a group. The rules for `-`, `/`, and choosing the default slot follow [Node: Connecting slots](node.md#2-connecting-node-slots).
+
+## 3. Group nesting and input branching
+
+<a id="2-nesting"></a>
+
+### 3.1 Reading nested groups
+
+Expanding Llama's `decoder` shows the following relationships. The tree below shows containment and lists only some of the nodes.
+
+```text
+Llama model (NeuralNet)
+└─ decoder: Transformer (NodeGroup)
+   ├─ blocks: collection of TransformerBlocks
+   │  ├─ norm1, norm2: RmsNorm (Node)
+   │  ├─ mhAttn: MultiHeadAttention (NodeGroup)
+   │  │  └─ Nodes for projection, cache, Attention, and others
+   │  └─ ffn: GatedFeedForward (NodeGroup)
+   │     └─ gateValue, out, and other Nodes
+   └─ finalNorm: RmsNorm (Node)
+```
+
+Even with nested groups, outer connection expressions use the exposed slots. The output of `TransformerBlock` leads to the output of its internal `ffn`, which in turn points to the output slot of the `out` node.
+
+<a id="3-identity"></a>
+
+### 3.2 Input branching
+
+A Transformer block sends the same input to the main operation path and to the residual path. The following is an excerpt of the connections in [TransformerBlock](../../../vai/groups/transformer.h).
+
+```cpp
+input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
+input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
+```
+
+Here, `input` is an `Identity` node that passes its data through unchanged. The first line is the main path through normalization, attention, and the FFN, and the second line is the path to the residual inputs. Llama adds the residual in the last projection node of each group.
+
+`lastRow` and `gate` are optional nodes that exist depending on the configuration. An empty `optional` is skipped in a connection expression. Llama's last block uses `lastRow`, which picks the last row, and also uses `gate` when chunked prefill is enabled.
+
+<a id="4-precautions-when-using-containers"></a>
+
+## 4. Preserving node and group addresses in containers
+
+Connections point to the addresses of nodes and slots, so objects used in connections must stay where they were constructed. The same applies when `Node` and `NodeGroup` objects are stored in containers.
+
+The following shows how `Transformer` constructs its blocks, with the per-block configuration omitted.
+
+```cpp
+blocks.reserve(config.base.nBlocks);
+for (uint32_t i = 0; i < config.base.nBlocks; ++i)
 {
-    // ... Per-block configuration
+    // Prepare the per-block configuration in blockCfg
     blocks.emplace_back(blockCfg);
 }
 
@@ -90,21 +106,16 @@ for (size_t i = 1; i < blocks.size(); ++i)
     blocks[i - 1] - blocks[i];
 ```
 
-When a `std::vector` runs out of capacity, it moves existing elements to new memory. Inserting a temporary node with `push_back(Block(...))` also causes a copy or move. Slot parent references or connections may still point to the original objects, causing access to the wrong objects during execution. Compilation succeeds, but graph execution fails.
+Reallocation in `std::vector` moves the existing elements. Inserting a temporary object, as in `push_back(Block(...))`, also causes a copy or move. If slots are left pointing to the original objects, the connections become invalid and execution may access the wrong objects.
 
-The author must keep elements at stable addresses. There are two approaches.
-
-**1. `reserve` + `emplace_back`**: Reserve enough space to prevent reallocation, then construct elements directly in the container to avoid copies. The example above uses this approach.
-
-**2. `std::unique_ptr`**: Allocate elements on the heap and store only pointers in the container. Moving pointers within the vector does not move the objects they point to.
+| Method | How it keeps addresses |
+|---|---|
+| `reserve` and `emplace_back` | Reserves the needed space first and constructs elements directly in it. This prevents later reallocation. |
+| `std::unique_ptr` | Keeps nodes in separate memory and stores pointers in the container. Moving the pointers does not move the nodes. |
 
 ```cpp
 std::vector<std::unique_ptr<Block>> blocks;
 blocks.push_back(std::make_unique<Block>(blockCfg));
 ```
 
-vAi allows the second approach but recommends the first.
-
-Before adding a group, check whether an existing group can be reused.
-
-Elements in other STL containers, such as `std::deque`, `std::list`, and `std::map`, must also remain where they were constructed. Which operations move elements depends on the container; those standard C++ rules are outside the scope of this document.
+vAi's built-in `Transformer` uses the first method. With other containers as well, check the lifetime and addresses of connected objects when moving or erasing elements.

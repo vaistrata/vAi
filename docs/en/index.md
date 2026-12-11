@@ -14,11 +14,11 @@ When deploying an LLM with vAi, the runtime binary is just over 2 MB. The depend
 
 ### 1.3 High performance
 
-GPU command buffers are reused when conditions such as input shapes and buffer bindings remain the same. This requires very little CPU work during inference. Conventional inference engines typically traverse the computation graph and repeatedly submit kernel execution commands to the GPU on every inference, but vAi creates the command buffer once and reuses it. GPU kernel tuning also selects different kernels for different devices, so portability does not have to come at the cost of performance.
+Repeated inference uses almost no CPU. When conditions such as input shapes and buffers stay the same, the GPU commands recorded the first time are reused as is. GPU kernel tuning selects different kernels for different devices, so portability does not have to come at the cost of performance.
 
 ### 1.4 Intuitiveness
 
-The graph DSL exposes the model structure directly in code. With vAi's dedicated graph syntax and object-oriented design, a model can be built by connecting `Node` and `NodeGroup` objects like LEGO bricks.
+The graph DSL exposes the model structure directly in code. Thanks to the dedicated graph syntax and object-oriented design, the desired model can be built easily by connecting `Node` and `NodeGroup` objects like LEGO bricks.
 
 ```cpp
 template<TransformerType layout, QkvLayout qkv>
@@ -44,7 +44,7 @@ The member list is the block's structure, and the connections are its data flow.
 
 ### 1.5 Extensibility
 
-New operators or layers with custom optimizations can be added directly. Inherit from `Node` and write the required kernel **without modifying a single line of core code**. Newly created kernels can be shared with anyone who needs them without waiting for a merge into the upstream project. There is no need to maintain a fork or conform to a plugin specification.
+New operators or layers with custom optimizations can be added directly. Inherit from the `Node` class and write only the kernel you need, without modifying a single line of core code. Newly created kernels can be shared with anyone who needs them without waiting for a merge into the upstream project. There is no need to maintain a fork or conform to a plugin specification.
 
 ## 2. Project structure
 
@@ -81,86 +81,13 @@ external/eva/               Vulkan wrapper (submodule)
 docs/
 ```
 
-Start by running MNIST with the [Quickstart](02-quickstart.md), then read [Node](03-usage/node.md) and [NodeGroup](03-usage/node-group.md). The following [NeuralNet](03-usage/neural-net.md) and [Tensor](03-usage/tensor.md) pages cover graph execution and data representation.
+## 3. Documentation by purpose
 
-
-| What to change | Documentation and code locations |
+| Purpose | Documentation |
 |---|---|
-| Model composition and connections | [MNIST example](../../examples/mnist/main.cpp), [supported models](../../models/), [Writing custom models](05-build/models.md) |
-| Blocks shared by multiple models | [Common groups](../../vai/groups/), [NodeGroup](03-usage/node-group.md), [Writing custom groups](05-build/groups.md) |
-| Shape handling and GPU computation for an operation | [Nodes](../../vai/nodes/) and [shaders](../../vai/shaders/), [Writing custom nodes and kernels](05-build/nodes.md) |
-| Graph execution and buffer management | [neural-net.cpp](../../vai/engine/neural-net.cpp), [Execution pipeline](03-usage/execution-pipeline.md) |
+| Run and use the supported models | [Quickstart](02-quickstart.md), [How vAi works](03-usage/README.md), [Supported models](04-models/README.md), [Built-in nodes](06-nodes.md), [Profiling](03-usage/profiling.md) |
+| Build and use custom nodes, groups, and models | [Building with vAi](05-build/README.md), [Vulkan basic concepts](09-vulkan-objects.md) |
+| Send a PR to the vAi repository | [Contributing](contributing/README.md) |
+| Understand and modify how the engine works | [Engine internals](07-engine/README.md) |
 
-## 3. Common code conventions
-
-**3.1 CamelCase**: Types start with an uppercase letter, while functions and variables start with a lowercase letter.
-
-```cpp
-class Linear;            // Type
-void addSlot(...);       // Function
-uint32_t numQHeads;       // Variable
-```
-
-The rules for each construct are as follows.
-
-| Construct | Rule | Example |
-|---|---|---|
-| Classes, structs, `enum`, type aliases, `concept` | `PascalCase` | `NeuralNet`, `PipeParams` |
-| Functions, member functions | `camelCase` | `loadWeights()`, `setProfileTag()` |
-| Variables, parameters | `camelCase` | `outShape`, `targetDtype` |
-| `public` member variables | `camelCase` | `kvHeadFirst`, `iDtype` |
-| `private`, `protected` member variables | `camelCase` followed by `_` | `device_`, `cmdBuffer_` |
-| `enum` values | `PascalCase` | `Fp16`, `Bilinear` |
-| Constants | `camelCase`, without a `k` prefix | `tokensPerSide` |
-| Namespaces | Lowercase | `vai`, `node`, `detail` |
-| Macros | `UPPER_CASE` | `VAI_ASSERT` |
-
-The following names are exceptions.
-
-- Tensor dimensions use the letters from their formulas. (Examples: `N`, `K`, `Co`, `Dh`, `Tmax`.)
-- Configuration functions for model sizes start with `_` because names cannot start with a digit. (Examples: `_124M()`, `_3B_224()`.)
-- The `public` member `config_` of `Node` has a trailing `_` to distinguish it from the constructor parameter `config`.
-
-**3.2 Opening braces**: The following rules apply to each construct.
-
-| Construct | Opening brace |
-|---|---|
-| Regular functions, member functions | Next line (Allman) |
-| `if`, `for`, `while`, `switch` blocks | Next line (Allman) |
-| Struct and class declarations | Next line (Allman) |
-| Lambda functions, `namespace`, `enum` | Same line |
-
-```cpp
-namespace vai::node {
-
-enum class Mode { Fast, Exact };
-
-class Linear : public vai::Node
-{
-public:
-    void prepare()
-    {
-        if (config_.glu)
-            addGate();
-        auto scaled = [&](uint32_t x) { return x * factor_; };
-    }
-};
-
-}   // namespace vai::node
-```
-
-**3.3 namespace**: The engine uses the `vai` namespace, and common nodes and node groups use `vai::node` and `vai::group`.
-Models and their own nodes and node groups go under `model::<impl>::<model-name>`. `<impl>` is `production` or `experimental`.
-
-```cpp
-namespace vai
-namespace vai::node
-namespace vai::group
-
-// For YOLOX
-namespace model::experimental::yolox
-namespace model::experimental::yolox::node
-namespace model::experimental::yolox::group
-```
-
-**3.4 Automated checks**: Rules 3.1 and 3.2 are configured in `.clang-format` and `.clang-tidy` at the repository root and checked automatically on commits and PRs. [Contribution workflow and automated checks](contributing/README.md) covers the remaining formatting rules, such as line length and indentation, and how to pass the checks.
+The documents in each row assume that the documents in the rows above it have been read.

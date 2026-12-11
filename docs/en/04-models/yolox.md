@@ -31,7 +31,6 @@ yolox::Net net({
 
 YOLOX uses the defaults. Both conv weights and BN parameters are stored in `wDefaultDtype` (fp16).
 The weight loader computes BN `scale` and `bias` on the CPU, so there is no separate precision setting.
-For details, see [Using vAi > NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
@@ -61,10 +60,10 @@ These settings specify the input resolution and postprocessing thresholds. The t
 
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Using vAi > Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
 The model-specific `node::FocusConv` handles the stem's Focus operation, while the remaining convolutions use the built-in
-[`Convolution`](../06-nodes.md#convolution). For Conv-BN-SiLU blocks,
+`Convolution`. For Conv-BN-SiLU blocks,
 the weight loader computes BN `scale` and `bias` on the CPU and fills those slots, and the node uses
 the filled slots and the SiLU option. Predictions in the detection head use 1x1 convolutions with bias.
 
@@ -143,7 +142,7 @@ conv1 - sppf - conv2;
 |---|---|---|
 | `Backbone` | Focus stem followed by four stride-2 conv + CSP stages (`dark2` through `dark5`), with SPP added in the last stage | `in0` -> `out_p3`, `out_p4`, `out_p5` |
 | `Neck` | YOLOPAFPN: top-down FPN (upsample + concat + CSP), then bottom-up PAN (stride-2 conv + concat + CSP) | `in_p3..5` -> `out_p3..5` |
-| `Head` | A 1x1 stem per scale followed by two branches, regression/objectness and classification (two 3x3 convs + 1x1 pred) | `in_p3..5` -> `regobj_p3..5` `[5, Hₚ, Wₚ]`, `cls_p3..5` `[numClasses, Hₚ, Wₚ]` |
+| `Head` | A 1x1 stem per scale followed by two branches, regression+objectness and classification (two 3x3 convs + 1x1 pred) | `in_p3..5` -> `regobj_p3..5` `[5, Hₚ, Wₚ]`, `cls_p3..5` `[numClasses, Hₚ, Wₚ]` |
 | `DetectionDecoder` | Reads all three scales' outputs directly and applies grid/stride decoding and sigmoid | `regobj_p3..5`, `cls_p3..5` -> `out0` `[N, 5 + numClasses]` |
 
 A single five-channel conv computes the four regression channels and one objectness channel.
@@ -158,7 +157,7 @@ These operations are needed for YOLOX. Their implementations are in [`models/exp
 |---|---|---|
 | `node::FocusConv` | Fuses Focus and the stem's Conv-BN-SiLU | `focus-conv.comp`, `focus-conv-cm.comp` |
 | `node::SPPF` | Three stages of max pooling and concatenation in one kernel | `sppf.comp` |
-| `node::Decode` | Decodes regression/objectness and class outputs into `[N, 5 + numClasses]` | `decode.comp` |
+| `node::Decode` | Decodes regression, objectness, and class outputs into `[N, 5 + numClasses]` | `decode.comp` |
 
 The FP16 cooperative-matrix path in `node::FocusConv` transforms the weights once at initialization
 using `focus-conv-transform.comp`.
@@ -207,7 +206,7 @@ python models/experimental/yolox/megvii-weights-convertor.py small large    # se
 
 This creates `model.safetensors` next to each `model.pth`.
 
-### Load Weight
+### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in
 [`models/experimental/yolox/megvii-weights.h`](../../../models/experimental/yolox/megvii-weights.h).
@@ -218,10 +217,10 @@ loadWeights<"megvii">(net);
 ```
 
 The specialization constructs the path from `net.cfg.tier` (`VAI_DATA_DIR "/ckpts/yolox/megvii/" + tierName(net.cfg.tier)`),
-so the caller only selects the tier. For distribution tags, see [Supported models > Loading weights](README.md#loading-weights).
+so the caller only selects the tier.
 
 The official state dict keys `backbone.backbone`, `backbone`, and `head` map to the backbone, neck, and head members, respectively.
-Conv weights and BN parameters are read at the net's `wDefaultDtype`, while the head's regression and objectness weights and biases
+Conv weights and BN parameters are read at the model's `wDefaultDtype`, while the head's regression and objectness weights and biases
 are combined into `regObjPred`.
 
 ## Running

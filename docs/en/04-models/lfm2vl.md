@@ -1,7 +1,7 @@
 # LFM2.5-VL
 
 LFM2.5-VL (Liquid AI) is a vision-language model. A SigLIP2 NaFlex vision tower reads an image at close to its own aspect ratio,
-a pixel-unshuffle projector turns each 2 x 2 group of patches into one image token, and the LFM2 decoder generates text from the prompt with the image tokens in it.
+and a pixel-unshuffle projector turns each 2 x 2 group of patches into one image token. The LFM2 decoder generates text from the prompt with the image tokens in it.
 The decoder is a hybrid: most blocks replace attention with a gated short convolution, and a few keep grouped-query attention.
 
 The supported sizes are 450M, 1.6B and 3B. The implementation is experimental (`models/experimental/lfm2vl/`).
@@ -29,7 +29,6 @@ lfm2vl::Net net({
 ### NeuralNetConfig
 
 LFM2.5-VL uses the defaults: weights in `wDefaultDtype` (FP16), norm coefficients in FP32, activations in `oDefaultDtype` (FP16).
-For details, see [Using vAi > NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
@@ -54,7 +53,7 @@ For details, see [Using vAi > NeuralNet](../03-usage/neural-net.md).
 
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Using vAi > Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
 *`N`: patches of one view, `T`: rows of one forward (a view's image tokens followed by text tokens).*
 
