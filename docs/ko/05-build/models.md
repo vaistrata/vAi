@@ -117,7 +117,7 @@ Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const Runti
 
 ### 3.1 키와 슬롯, 형상 대응
 
-체크포인트의 키를 노드의 `persistent` 슬롯에 대응시킵니다. 슬롯이 요구하는 형상, dtype과 값의 의미도 맞춰야 합니다.
+체크포인트의 키를 노드의 가중치 슬롯에 대응시킵니다. 슬롯이 요구하는 형상, dtype과 값의 의미도 맞춰야 합니다.
 
 | 체크포인트 | Llama의 슬롯 | 처리 |
 |---|---|---|

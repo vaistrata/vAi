@@ -27,7 +27,7 @@
 ```cpp
 class NodeSlot {
 public:
-    enum Type { input, output, temporary, persistent, none };
+    enum Type { Input, Output, Temporary, Persistent, PersistentOrInput };
 
 private:
     Type type_;                          // 슬롯의 역할
@@ -39,10 +39,12 @@ private:
 
 슬롯은 `Node` 파생 클래스의 생성자에서 `addSlot(name, type)`으로 추가합니다. 같은 이름의 슬롯을 다시 추가해도 `try_emplace`를 쓰므로 중복 생성되지 않습니다. `slot()`과 `operator[]`는 해당 이름이 없으면 `std::map::at()`의 예외를 발생시킵니다.
 
+`type()`은 `PersistentOrInput`을 연결 여부에 따라 바꿔 돌려줍니다. 연결이 없으면 `Persistent`, 있으면 `Input`입니다. 버퍼 준비와 기록 후 정리는 이 값을 기준으로 동작합니다.
+
 ### 2.2 공통 규칙
 
-- **연결 가능 조합**: `NodeSlot::connect(a, b)`는 `a.type() == output`이고 `b.type() == input`인 경우만 허용합니다.
-- **슬롯 값**: 슬롯은 `Tensor` 핸들을 담습니다. `input`과 `output`을 연결하면 데이터를 복사하지 않고 핸들을 전달합니다.
+- **연결 가능 조합**: `NodeSlot::connect(a, b)`는 `a`가 `Output`이고 `b`가 `Input` 또는 `PersistentOrInput`인 경우만 허용합니다(`NodeSlot::connectable()`).
+- **슬롯 값**: 슬롯은 `Tensor` 핸들을 담습니다. `Output`과 `Input`을 연결하면 데이터를 복사하지 않고 핸들을 전달합니다.
 
 ## 3. 연결
 
@@ -50,7 +52,7 @@ private:
 
 `NeuralNet::input(name)`은 이름별 `InputNode`를, `NeuralNet::output(name)`은 이름별 `OutputNode`를 반환합니다. 내부적으로 `std::map::try_emplace()`를 사용하므로 처음 호출할 때 생성하고, 같은 이름을 다시 부르면 기존 경계를 반환합니다.
 
-`InputNode`에는 `in0`(`input`)과 `out0`(`output`) 슬롯이 있고, `OutputNode`에는 `in0`(`input`) 슬롯만 있습니다.
+`InputNode`에는 `in0`(`Input`)과 `out0`(`Output`) 슬롯이 있고, `OutputNode`에는 `in0`(`Input`) 슬롯만 있습니다.
 
 외부 입력은 해당 `InputNode`의 `in0`에 대입되고, `InputNode::prepare()`에서 `out0`으로 전달됩니다. 일반 노드 사이에서는 출력 슬롯의 값이 연결된 입력 슬롯으로 전파됩니다. `OutputNode::run()`은 도달한 `in0` 값을 `cachedOutput_`에 옮기고 `reached_`를 표시합니다.
 
@@ -83,9 +85,9 @@ NodeSlot::disconnect(producer.slot("out0"), consumer.slot("in0"));
 
 슬롯을 연결하면 텐서를 주고받을 상대가 정해집니다. 명령을 기록할 때는 입력을 만드는 노드를 그 입력을 사용하는 노드보다 먼저 처리해야 합니다. `sortNodes()`는 연결 정보를 따라 이 순서를 정합니다.
 
-`NeuralNet::sortNodes()`는 **모든 입력 경계**를 시작점으로 각 노드의 `output` 슬롯 연결을 DFS로 추적합니다. 도달한 노드와 간선을 대상으로 진입 차수를 계산하고 **Kahn 알고리즘**으로 위상 정렬하여 `sortedNodes_`에 저장합니다. 정렬된 노드 수와 방문한 노드 수가 다르면 사이클 오류를 발생시킵니다.
+`NeuralNet::sortNodes()`는 **모든 입력 경계**를 시작점으로 각 노드의 `Output` 슬롯 연결을 DFS로 추적합니다. 도달한 노드와 간선을 대상으로 진입 차수를 계산하고 **Kahn 알고리즘**으로 위상 정렬하여 `sortedNodes_`에 저장합니다. 정렬된 노드 수와 방문한 노드 수가 다르면 사이클 오류를 발생시킵니다.
 
-정렬 대상은 출력에 쓰이는지와 관계없이 입력 경계에서 도달할 수 있는 모든 노드입니다. 위상 정렬 뒤에는 `GraphController::build(sortedNodes_, totalInputs)`를 수행하고, Gate 합류가 아닌 입력 슬롯의 다중 생산자를 검사합니다.
+정렬 대상은 출력에 쓰이는지와 관계없이 입력 경계에서 도달할 수 있는 모든 노드입니다. 위상 정렬 뒤에는 `GraphController::build(sortedNodes_, totalInputs)`를 수행하고, Gate 합류가 아닌 입력 슬롯의 다중 생산자를 검사합니다. 연결된 `PersistentOrInput` 슬롯에 가중치 로더가 값도 채웠으면 예외를 발생시킵니다.
 
 `sortNodes()`는 구조만 분석하고, 가중치 준비와 커맨드 버퍼 기록은 뒤 단계에서 따로 합니다.
 

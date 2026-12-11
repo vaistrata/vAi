@@ -78,7 +78,7 @@ CPU에 쓴 데이터를 GPU 연산에 사용하려면 GPU 버퍼로 전송해야
 
 ### 4.2 가중치
 
-`NeuralNet::uploadModelParams()`는 정렬된 노드의 `persistent` 슬롯 중 Shape가 있고 Device 버퍼가 없는 `Tensor`를 처리합니다.
+`NeuralNet::uploadModelParams()`는 정렬된 노드에서 `type()`이 `Persistent`인 슬롯(연결하지 않은 `PersistentOrInput` 포함) 중 Shape가 있고 Device 버퍼가 없는 `Tensor`를 처리합니다.
 
 1. `requestBuffer(STORAGE | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes)`로 정확한 크기의 버퍼를 확보합니다.
 2. Host 데이터가 있으면 `TensorUploader::upload()`로 전송을 기록하고, `clearHostData(true)`로 Host 데이터를 지우고 용량을 반환합니다.
@@ -113,13 +113,13 @@ GPU가 만든 결과를 CPU에서 읽으려면 반대 방향으로 복사해야 
 ```text
 체크포인트에서 Host 데이터 생성
   → 필요하면 Host 전용 연산
-  → persistent 슬롯에 대입
+  → Persistent 슬롯에 대입
   → 첫 실행의 uploadModelParams()에서 Device 버퍼 확보와 전송
   → Host 데이터 제거
   → Device 버퍼 유지
 ```
 
-`persistent` 슬롯은 명령 기록 뒤에도 초기화되지 않으므로, `TensorData` 참조가 남아 있는 동안 Device 버퍼를 계속 씁니다.
+`Persistent` 슬롯은 명령 기록 뒤에도 초기화되지 않으므로, `TensorData` 참조가 남아 있는 동안 Device 버퍼를 계속 씁니다.
 
 ### 6.2 입력
 
@@ -140,11 +140,11 @@ Node::prepare()에서 출력 Shape 결정
   → recordCommands()에서 BufferPool로 Device 버퍼 확보
   → 다음 노드의 입력 슬롯에 같은 TensorData 전달
   → GPU 명령 기록
-  → persistent 이외 슬롯 핸들 초기화
+  → Persistent 이외 슬롯 핸들 초기화
   → 마지막 참조 해제 시 버퍼 반환
 ```
 
-`output`과 `temporary` 슬롯에 Device 버퍼가 없으면 `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`로 확보합니다. Shape가 없는 `temporary` 슬롯은 건너뜁니다. 노드의 `run(cmd)`을 기록한 직후 그 노드의 `persistent` 이외 슬롯을 비우므로, 반환된 버퍼는 같은 기록 안의 뒤쪽 노드가 다시 받을 수 있습니다.
+`Output`과 `Temporary` 슬롯에 Device 버퍼가 없으면 `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`로 확보합니다. Shape가 없는 `Temporary` 슬롯은 건너뜁니다. 노드의 `run(cmd)`을 기록한 직후 그 노드의 `persistent` 이외 슬롯을 비우므로, 반환된 버퍼는 같은 기록 안의 뒤쪽 노드가 다시 받을 수 있습니다.
 
 ### 6.4 최종 출력
 

@@ -10,7 +10,7 @@
 
 [Llama 모델](../../../models/production/llama3/net.h)의 `decoder`에는 Transformer 블록들이 있고, 각 블록의 `ffn`이 [GatedFeedForward](../../../vai/groups/gated-feed-forward.h)입니다. 정규화된 입력으로 SwiGLU 계산을 수행하고 잔차 입력을 더합니다.
 
-이 문서의 기본 경로는 Llama가 사용하는 `fuseGlu = true`, `acceptResidual = true`입니다. 그룹 자체의 기본 설정값과 모델이 넘기는 설정값을 구분합니다.
+이 문서의 기본 경로는 Llama처럼 `fuseGlu = true`로 만들고 `residual`을 연결하는 구성입니다. 그룹 자체의 기본 설정값과 모델이 넘기는 설정값을 구분합니다.
 
 | 공개 슬롯 | 값과 형상 | 내부 슬롯 |
 |---|---|---|
@@ -37,7 +37,6 @@
 | `inDim`, `hiddenDim`, `outDim` | 입력 투영과 출력 투영의 차원 |
 | `actType` | SwiGLU 등에 쓸 활성화 함수 |
 | `fuseGlu` | 게이트 계산을 입력 투영에 포함할지 선택 |
-| `acceptResidual` | 출력 투영의 잔차 입력 사용 여부 |
 
 `gateValue`는 게이트와 값의 가중치를 함께 받습니다. 설정의 `outDim`은 `2 * hiddenDim`이며, GLU를 융합한 경로의 출력은 `hiddenDim` 크기입니다. 뒤의 `out`은 이 크기를 입력으로 받습니다.
 
@@ -69,7 +68,6 @@ struct GatedFeedForward : public vai::NodeGroup
         uint32_t hiddenDim;
         uint32_t outDim;
         vai::ActType actType = vai::ActType::Silu;
-        bool acceptResidual = false;
         bool fuseGlu = false;
     };
 
@@ -80,7 +78,7 @@ struct GatedFeedForward : public vai::NodeGroup
             .actType = config.fuseGlu ? config.actType : vai::ActType::None,
             .glu = config.fuseGlu })
     , gatedMul({ config.actType })
-    , out({ .inDim = config.hiddenDim, .outDim = config.outDim, .acceptResidual = config.acceptResidual })
+    , out({ .inDim = config.hiddenDim, .outDim = config.outDim })
     {
         if (config.fuseGlu)
             gateValue - out;
@@ -88,8 +86,7 @@ struct GatedFeedForward : public vai::NodeGroup
             gateValue - gatedMul - out;
 
         defineSlot("in0", gateValue.slot("in0"));
-        if (config.acceptResidual)
-            defineSlot("residual", out.slot("residual"));
+        defineSlot("residual", out.slot("residual"));
         defineSlot("out0", out.slot("out0"));
     }
 };
@@ -113,7 +110,7 @@ gate/"then" - "residual"/ffn;
 defineSlot("out0", ffn.slot("out0"));
 ```
 
-정규화된 값은 `in0`, 잔차 경로의 값은 `residual`에 들어갑니다. 부모 그룹의 출력은 `ffn.out0`을 가리킵니다. 기본 예제처럼 `acceptResidual = true`이면 잔차 입력도 반드시 연결합니다.
+정규화된 값은 `in0`, 잔차 경로의 값은 `residual`에 들어갑니다. 부모 그룹의 출력은 `ffn.out0`을 가리킵니다. `residual`을 연결하지 않으면 `out`은 잔차를 더하지 않습니다.
 
 실행 전에는 내부 노드의 가중치를 채웁니다. Llama 로더는 `gateValue["weight"]`에 게이트와 값의 가중치를 순서대로 합쳐 넣고, `out["weight"]`에는 출력 투영 가중치를 넣습니다. [모델의 가중치 로더](models.md#3-가중치-로더-작성하기)가 이 대응을 담당합니다.
 
@@ -178,8 +175,8 @@ std::optional<vai::node::RmsNorm> normQ, normK;
 // ... 생성자 본문
 if (config.qkNormEps > 0.0f)
 {
-    normQ.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps});
-    normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps});
+    normQ.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps, .inPlace = true});
+    normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps, .inPlace = true});
 }
 ```
 
@@ -190,12 +187,12 @@ if (config.qkNormEps > 0.0f)
 생성과 연결은 같은 설정을 기준으로 작성합니다. 다음은 같은 어텐션 그룹의 연결 발췌입니다.
 
 ```cpp
-splitQ - normQ - perQ;
+splitQ - normQ - "Q"/attn;
 ```
 
 `normQ`가 있으면 그 노드를 거치고, 비어 있으면 앞뒤 슬롯을 직접 잇습니다. 이 경로는 그룹 생성 시 정해집니다.
 
-공개 슬롯도 내부 노드에 슬롯이 있는 조건에서만 등록합니다. `GatedFeedForward`의 `residual`은 `acceptResidual`이 켜졌을 때만 공개합니다. 외부 연결도 이 조건을 따라야 합니다. GLU 융합 여부는 연결 경로만 바꿉니다.
+연결했을 때만 적용하는 입력은 조건 없이 공개합니다. `GatedFeedForward`의 `residual`은 항상 공개하고, 부모가 연결했을 때만 `out`이 잔차를 더합니다. GLU 융합 여부는 연결 경로만 바꿉니다.
 
 <a id="43-출력-분기와-optional-연결"></a>
 

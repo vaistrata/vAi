@@ -65,8 +65,8 @@ private:
 inline Activation::Activation(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
 }
 ```
 
@@ -283,23 +283,33 @@ const float* result = y.getData<float>();
 
 ### 6.1 가중치, 캐시와 조건부 슬롯
 
-용도가 `persistent`인 `Tensor`는 생성자나 가중치 로더에서 형상과 dtype을 정합니다. 엔진은 첫 `prepare()` 전에 GPU 버퍼를 배정하고 CPU에 있는 값을 업로드합니다. 초기값이 필요한 캐시는 사용 전에 그 값을 채웁니다.
+용도가 `Persistent`인 `Tensor`는 생성자나 가중치 로더에서 형상과 dtype을 정합니다. 엔진은 첫 `prepare()` 전에 GPU 버퍼를 배정하고 CPU에 있는 값을 업로드합니다. 초기값이 필요한 캐시는 사용 전에 그 값을 채웁니다.
 
-설정에 따라 필요한 슬롯만 등록할 수 있습니다. 다음은 `Linear`와 `CacheManager`의 생성자에서 발췌한 코드입니다. `Linear`는 `acceptResidual`일 때만 `residual` 입력을 등록합니다. `CacheManager`는 캐시를 쓸 때(`kvCacheSize > 0`)만 캐시 슬롯을 등록하고, 그 `Tensor`를 생성자에서 직접 만듭니다.
+설정에 따라 필요한 슬롯만 등록할 수 있습니다. 다음은 `CacheManager`의 생성자에서 발췌한 코드입니다. 캐시를 쓸 때(`kvCacheSize > 0`)만 캐시 슬롯을 등록하고, 그 `Tensor`를 생성자에서 직접 만듭니다.
 
 ```cpp
-// Linear
-if (config_.acceptResidual) addSlot("residual", NodeSlot::input);
-
 // CacheManager
 if (caching)
 {
-    const uint32_t Hkv = config_.numKVHeads;
-    addSlot("K_cache", NodeSlot::persistent);
-    addSlot("V_cache", NodeSlot::persistent);
-    (*this)["K_cache"] = Tensor({ Hkv, config_.kvCacheSize, config_.headDim }, config_.kvCacheDtype);
-    (*this)["V_cache"] = Tensor({ Hkv, config_.kvCacheSize, config_.headDim }, config_.kvCacheDtype);
+    const uint32_t Hkv = config_.numKVHeads, rows = config_.kvCacheSize;
+    const auto shape =
+        config_.headFirst
+            ? std::vector<uint32_t>{ Hkv, rows, config_.headDim }
+            : std::vector<uint32_t>{ rows, Hkv, config_.headDim };
+    addSlot("K_cache", NodeSlot::Persistent);
+    addSlot("V_cache", NodeSlot::Persistent);
+    (*this)["K_cache"] = Tensor(shape, config_.kvCacheDtype);
+    (*this)["V_cache"] = Tensor(shape, config_.kvCacheDtype);
 }
+```
+
+연결했을 때만 쓰는 입력은 조건 없이 등록하고, 값의 형상으로 연결 여부를 확인합니다. 가중치로 채우거나 앞 노드에서 받을 파라미터는 `PersistentOrInput`으로 등록합니다. 다음은 `Linear`의 발췌입니다.
+
+```cpp
+addSlot("bias", NodeSlot::PersistentOrInput);
+addSlot("residual", NodeSlot::Input);
+
+bool hasResidual() const { return (*this)["residual"].validShape(); }
 ```
 
 ### 6.2 제자리 연산
