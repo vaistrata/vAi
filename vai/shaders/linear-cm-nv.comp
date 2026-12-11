@@ -1,59 +1,55 @@
 /*=============================================================================
  linear-cm-nv.comp: Linear / fully-connected layer, cooperative-matrix GEMM
-     (ported from the ggml/llama.cpp Vulkan mul_mm kernel, COOPMAT branch)
-
- linear-cm.comp plus the K-tail handling NVIDIA's Fill selector relies on.
- Linear runs it for the Fill tiles (PipeParamsTile::kTailMasked) and
- linear-cm.comp everywhere else. Differences from linear-cm.comp, and nothing
- else:
-  - the `aligned` spec constant is a load-width code: 1 = 8-wide, 2 = 4-wide,
-    3 = 2-wide vector loads (K % width == 0), 0 = the scalar masked path;
-  - a k-block is loaded by one of three loaders chosen per block by a
-    uniform branch: full (block + wgK <= endK, row guard only), tail (the
-    last block of a span: vectors at or past endK read zeros — a vector is
-    fully in or fully out), scalar (odd K). So K need not be a multiple of
-    wgK: the selector works on Kp (K rounded up to 64 when K % 32 != 0)
-    and the kernel masks the tail. The selector's split spans are
-    256-multiples, so a tail sits only in the last split.
+     for NVIDIA: linear-cm.comp with a masked K tail and prefetching k loops
 
      O[m, n] = sum_k I[m, k] * W[n, k]
 
      M = flattened batch, N = outDim, K = inDim
-     O [M, N], I [M, K], W [N, K] — each fp32 or fp16 via same-binding
-     buffer aliases; shared-memory staging is fp16, the accumulator dtype
-     is selected by accType.
+     O [M, N], I [M, K], W [N, K] — each fp32 or fp16; shared-memory staging
+     is fp16, the accumulator dtype is selected by accType.
 
- Same workgroup frame as linear-tile.comp — one wgM x wgN tile of O,
- marching over K in wgK-wide blocks staged through shared memory by the
- same cooperative loaders — but the inner product runs on cooperative
- matrices: each subgroup owns a sgM x sgN tile as a (sgM/tM) x (sgN/tN)
- grid of tN x tM accumulators, fed by coopMatLoad from the staged tiles
- ((tN, tM, tK) = the device coopmat (M, N, K); W rows are the coopmat A
- rows, I rows are the coopmat B columns).
+ Linear runs it for the tiles with PipeParamsTile::kTailMasked (the Fill
+ selector and the SM-version tables). The workgroup frame, the subgroup and
+ coopmat requirements and the three store ways are linear-cm.comp's; see its
+ header. What differs:
 
- Requirements (on top of linear-tile.comp's):
-  - every subgroup is full and sgSize equals the device subgroup size —
-    subgroups are addressed by gl_SubgroupID. The host guarantees this
-    structurally (wgSize % subgroupSize == 0, no varying subgroup size);
-    REQUIRE_FULL_SUBGROUPS_BIT should back it once eva exposes the flag
-  - the subgroups exactly cover the workgroup tile: wgN % sgN == 0,
-    wgM % sgM == 0, (wgM / sgM) * (wgN / sgN) == wgSize / sgSize
-  - sgN % tN == 0, sgM % tM == 0, wgK % tK == 0, tK % 2 == 0,
-    sgSize % tN == 0, tM % (sgSize / tN) == 0 (all host-gated)
-
- Stores go one of three ways per accumulator tile (ggml's split): whole
- tile in bounds with a 16-byte-aligned row stride -> coopMatStore straight
- to O; in bounds but unaligned -> unload through the cmStage scratch and
- store per lane; tile crossing the M / N edge -> the staged path with
- masking. cmStage is always fp32: accType is a spec constant here (ggml
- compiles per-acc variants) and a dead shared array would still occupy its
- shared memory, so staging in the wider type serves both.
+  - K tail: K and splitSize need not be multiples of wgK. `aligned` is a
+    load-width code (1 / 2 / 3 = 8 / 4 / 2-wide vectors that divide K and
+    splitSize, 0 = scalar loads) and every k at or past endK reads as zero.
+  - `prefetch` picks the k loop. 0: one shared stage. 1: two stages; block
+    k + 1 is loaded into registers during block k's first tK slice and
+    stored into the other stage after block k's last MulAdd. 2: as 1, with
+    loader rows paired four apart. 3: one stage; block k + 1 is held in
+    registers as 16-byte pieces and stored between two barriers (fp16 I and
+    W, K % 8 == 0).
+  - K lanes (prefetch == 3 only): wgSize / sgSize may be K_LANES times the
+    number of sgM x sgN tiles (host: wgK / tK % K_LANES == 0). The
+    subgroups of a tile take every K_LANES-th tK slice and the store adds
+    their sums in fp32.
+  - `rowMajor` is a flag: M-first order reads the M tile count from
+    gl_NumWorkGroups.y, so M does not compile a pipeline per tile count.
+    `groupM` (N-first order only) visits the tiles in bands of groupM M
+    tiles, so a W tile serves its band while it is cached.
+  - `singleKBlock` (prefetch == 0): each split is one full k-block, so the
+    loop runs once without the endK test.
+  - `accClamp`: fp32 accumulators stand in for fp16 ones
+    (PipeParamsTile::accF32). For an fp16 O they are clamped to the fp16
+    range, as fp16 accumulators are.
+  - Store epilogue (no split): s * activation(C + B) + R from
+    common/linear-store.h. It runs on the whole accumulator tile where the
+    tile is in bounds and aligned, the bias repeats within N and the
+    residual is as large as O; else per lane.
+  - glu (no split, plain output, one subgroup per tile): W's rows come in
+    blocks of tN gate rows then tN up rows (linear-glu-rows, G = tN; host:
+    sgN % (2 tN) == 0). Tiles a (even) and a + 1 hold one block's gate and
+    up. O[m, n / 2] = activation(gate) * up, row stride N / 2, stored
+    directly or staged and masked at the M edge.
 
  Split-K: workgroup z owns the K span [z * splitSize, min(K, (z + 1) *
  splitSize)) and writes its partials to P[z, M, N] on binding 0;
- linear-reduce.comp folds the partials and applies bias / activation.
+ linear-reduce.comp folds them.
 
- Dispatch (host): (ceil(N / wgN), ceil(M / wgM), ceil(K / splitSize))
+ Dispatch (host): (ceil(N / wgN), ceil(M / wgM), split count)
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -64,6 +60,7 @@
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_shader_subgroup_basic : require
 #include "common/spec_constants.h"
+#include "common/activation.h"
 
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;   // = wgSize (same SpecId)
 
@@ -79,6 +76,12 @@ layout(constant_id = 8)  const uint tN       = 16;              // coopmat tile 
 layout(constant_id = 9)  const uint tK       = 16;              // coopmat tile along K (= device coopmat K)
 layout(constant_id = 11) const uint accType  = 0;               // accumulator dtype (0: fp32, 1: fp16)
 layout(constant_id = 12) const uint robustBufferAccess  = 0;    // robust buffer access (0: disabled, 1: enabled)
+layout(constant_id = 13) const uint glu      = 0;               // 1: O[m, n / 2] = activation(gate) * up (see the header)
+layout(constant_id = 14) const uint rowMajor = 0;               // 0: N-first tile order; else M-first over gl_NumWorkGroups.y M tiles
+layout(constant_id = 15) const uint prefetch = 0;               // 0: one stage, 1: two stages, 2: two stages with interleaved rows, 3: one stage, block k + 1 held
+layout(constant_id = 16) const uint singleKBlock = 0;           // 1: one full k-block in each split
+layout(constant_id = 17) const uint groupM = 0;                 // > 1: bands of this many M tiles (see the header)
+layout(constant_id = 18) const uint accClamp = 0;               // 1: fp32 accumulators stand in for fp16 ones and keep their range
 
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
 layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
@@ -88,6 +91,21 @@ layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 1;  // load width cod
 const uint LOAD_VEC       = (aligned == 1u) ? 8u : (aligned == 2u) ? 4u : (aligned == 3u) ? 2u : 1u;   // elements per load
 const uint LOAD_VEC_BATCH = (aligned != 0u) ? 1u : 2u;   // the scalar path loads 2 values per call
 const uint SHMEM_STRIDE = wgK / 2 + 4;    // f16vec2 slots per shmem row; +4 keeps coopMatLoad off bank conflicts
+
+// Prefetching loops only (prefetch != 0). A k-block's loads per thread: W loads first, then I, split into one
+// fetch group per A fragment of a tK slice (sgN / tN groups).
+const uint STAGES       = (prefetch == 1u || prefetch == 2u) ? 2u : 1u;  // shared k-block stages
+const uint LOAD_SLOTS   = LOAD_VEC * LOAD_VEC_BATCH / 2;                  // f16vec2 shmem slots one load fills
+const uint LOAD_ROWS    = wgSize * LOAD_VEC * LOAD_VEC_BATCH / wgK;       // rows one workgroup pass loads
+const uint W_LOADS      = wgN / LOAD_ROWS;                                // (host: wgN % LOAD_ROWS == 0)
+const uint I_LOADS      = wgM / LOAD_ROWS;                                // (host: wgM % LOAD_ROWS == 0)
+const uint LOADS        = W_LOADS + I_LOADS;
+const uint FETCH_GROUPS = sgN / tN;
+const uint GROUP_LOADS  = (LOADS + FETCH_GROUPS - 1u) / FETCH_GROUPS;
+
+// Subgroups per sgM x sgN tile of the workgroup tile: past one (prefetch == 3) they share the tile's k-block.
+const uint SG_TILES = (wgM / sgM) * (wgN / sgN);
+const uint K_LANES  = (wgSize / sgSize) / SG_TILES;
 
 const float16_t FP16_MAX = 65504.0hf;     // largest finite fp16 value
 
@@ -117,6 +135,16 @@ layout(set = 0, binding = 2) readonly buffer W_BUF_4F32 { vec4 bW_4f32[]; };
 layout(set = 0, binding = 2) readonly buffer W_BUF_4F16 { f16vec4 bW_4f16[]; };
 layout(set = 0, binding = 2) readonly buffer W_BUF_2F32 { vec2 bW_2f32[]; };
 layout(set = 0, binding = 2) readonly buffer W_BUF_2F16 { f16vec2 bW_2f16[]; };
+//////////////////////////////////////////////////////////////////////////////
+// The prefetching loops read I and W as raw bits (see Piece), at the widths of the typed views above.
+layout(set = 0, binding = 1) readonly buffer I_BUF_U16  { uint16_t bI_u16[]; };
+layout(set = 0, binding = 1) readonly buffer I_BUF_U32  { uint bI_u32[]; };
+layout(set = 0, binding = 1) readonly buffer I_BUF_2U32 { uvec2 bI_2u32[]; };
+layout(set = 0, binding = 1) readonly buffer I_BUF_4U32 { uvec4 bI_4u32[]; };
+layout(set = 0, binding = 2) readonly buffer W_BUF_U16  { uint16_t bW_u16[]; };
+layout(set = 0, binding = 2) readonly buffer W_BUF_U32  { uint bW_u32[]; };
+layout(set = 0, binding = 2) readonly buffer W_BUF_2U32 { uvec2 bW_2u32[]; };
+layout(set = 0, binding = 2) readonly buffer W_BUF_4U32 { uvec4 bW_4u32[]; };
 
 layout(push_constant) uniform PushConstants {
     uint M;
@@ -135,9 +163,15 @@ float16_t readI(uint i)   { return (typeI == DTYPE_F32) ? float16_t(bI_f32[i]) :
 float16_t readW(uint i)   { return (typeW == DTYPE_F32) ? float16_t(bW_f32[i]) : bW_f16[i]; }
 void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
-// One k-block of W (tileA) and I (tileB) rows, staged as f16vec2 slots.
-shared f16vec2 tileA[wgN * SHMEM_STRIDE];
-shared f16vec2 tileB[wgM * SHMEM_STRIDE];
+// The epilogue (bias / activation / scale / residual) when K is not split and the host left it to the store.
+#define LINEAR_STORE_BIAS_BINDING 3
+#define LINEAR_STORE_RESIDUAL_BINDING 4
+#include "common/linear-store.h"
+
+// One k-block of W (tileA) and I (tileB) rows per stage, staged as f16vec2 slots; stage s starts at slot
+// s * wgN * SHMEM_STRIDE of tileA and s * wgM * SHMEM_STRIDE of tileB.
+shared f16vec2 tileA[STAGES * wgN * SHMEM_STRIDE];
+shared f16vec2 tileB[STAGES * wgM * SHMEM_STRIDE];
 
 // Per-subgroup fp32 scratch for the staged store paths.
 shared float cmStage[(wgSize / sgSize) * tN * tM];
@@ -237,10 +271,268 @@ void I_to_tileB_scalar(const uint pos_b, const uint row, const uint col, const u
         tileB[buf_idx] = f16vec2(0.0hf);
 }
 
+// Two-stage loop: the same loaders split into a load to registers and a shared store.
+//
+// One load of a k-block, held in registers as raw 32-bit words until its shared store: a select or a phi
+// on fp16 lanes makes the compiler repack halves right after the loads, waiting on them before the MMA.
+// Words are grouped per f16vec2 shmem slot: an fp16 vector piece fills .x with the packed pair, an fp32
+// piece .xy with the two values, the scalar fp16 path .xy with the two halves zero-extended. An fp32
+// source converts to fp16 at the store.
+struct Piece { uvec2 slot[4]; };
+
+const Piece PIECE_ZERO = Piece(uvec2[4](uvec2(0u), uvec2(0u), uvec2(0u), uvec2(0u)));
+
+// Vector piece of LOAD_VEC values at piece index idx; `ok` = row guard (folded under robustness), plus
+// the K mask in the tail block.
+Piece W_load(const uint idx, const bool ok)
+{
+    Piece p = PIECE_ZERO;
+    if (typeW == DTYPE_F32 && LOAD_VEC >= 4u)
+    {
+        [[unroll]] for (uint h = 0; h < LOAD_VEC / 4u; h++)
+        {
+            const uvec4 v = ok ? bW_4u32[idx * (LOAD_VEC / 4u) + h] : uvec4(0u);
+            p.slot[2 * h] = v.xy;
+            p.slot[2 * h + 1] = v.zw;
+        }
+    }
+    else if (typeW == DTYPE_F32)
+        p.slot[0] = ok ? bW_2u32[idx] : uvec2(0u);
+    else if (LOAD_VEC >= 4u)
+    {
+        [[unroll]] for (uint h = 0; h < LOAD_VEC / 4u; h++)
+        {
+            const uvec2 v = ok ? bW_2u32[idx * (LOAD_VEC / 4u) + h] : uvec2(0u);
+            p.slot[2 * h].x = v.x;
+            p.slot[2 * h + 1].x = v.y;
+        }
+    }
+    else
+        p.slot[0].x = ok ? bW_u32[idx] : 0u;
+    return p;
+}
+Piece I_load(const uint idx, const bool ok)
+{
+    Piece p = PIECE_ZERO;
+    if (typeI == DTYPE_F32 && LOAD_VEC >= 4u)
+    {
+        [[unroll]] for (uint h = 0; h < LOAD_VEC / 4u; h++)
+        {
+            const uvec4 v = ok ? bI_4u32[idx * (LOAD_VEC / 4u) + h] : uvec4(0u);
+            p.slot[2 * h] = v.xy;
+            p.slot[2 * h + 1] = v.zw;
+        }
+    }
+    else if (typeI == DTYPE_F32)
+        p.slot[0] = ok ? bI_2u32[idx] : uvec2(0u);
+    else if (LOAD_VEC >= 4u)
+    {
+        [[unroll]] for (uint h = 0; h < LOAD_VEC / 4u; h++)
+        {
+            const uvec2 v = ok ? bI_2u32[idx * (LOAD_VEC / 4u) + h] : uvec2(0u);
+            p.slot[2 * h].x = v.x;
+            p.slot[2 * h + 1].x = v.y;
+        }
+    }
+    else
+        p.slot[0].x = ok ? bI_u32[idx] : 0u;
+    return p;
+}
+
+// Full, tail and scalar loads: the conditions of W_to_tileA_* / I_to_tileB_* above.
+Piece W_load_full(const uint pos_a, const uint row, const uint col, const uint idx_n)
+{
+    return W_load(pos_a + col * (K / LOAD_VEC) + row, robustBufferAccess != 0 || idx_n < N);
+}
+Piece I_load_full(const uint pos_b, const uint row, const uint col, const uint idx_m)
+{
+    return I_load(pos_b + col * (K / LOAD_VEC) + row, robustBufferAccess != 0 || idx_m < M);
+}
+Piece W_load_tail(const uint pos_a, const uint row, const uint col, const uint idx_n,
+                  const uint block, const uint endK)
+{
+    return W_load(pos_a + col * (K / LOAD_VEC) + row,
+                  (robustBufferAccess != 0 || idx_n < N) && block + row * LOAD_VEC < endK);
+}
+Piece I_load_tail(const uint pos_b, const uint row, const uint col, const uint idx_m,
+                  const uint block, const uint endK)
+{
+    return I_load(pos_b + col * (K / LOAD_VEC) + row,
+                  (robustBufferAccess != 0 || idx_m < M) && block + row * LOAD_VEC < endK);
+}
+uint W_word(const uint i) { return (typeW == DTYPE_F32) ? bW_u32[i] : uint(bW_u16[i]); }
+uint I_word(const uint i) { return (typeI == DTYPE_F32) ? bI_u32[i] : uint(bI_u16[i]); }
+Piece W_load_scalar(const uint pos_a, const uint row, const uint col, const uint idx_n,
+                    const uint block, const uint endK)
+{
+    const uint idx = pos_a + col * K + row * 2;
+    const bool ok  = robustBufferAccess != 0 || idx_n < N;
+    Piece p = PIECE_ZERO;
+    p.slot[0] = uvec2(ok && block + row * 2 < endK ? W_word(idx) : 0u,
+                      ok && block + row * 2 + 1 < endK ? W_word(idx + 1) : 0u);
+    return p;
+}
+Piece I_load_scalar(const uint pos_b, const uint row, const uint col, const uint idx_m,
+                    const uint block, const uint endK)
+{
+    const uint idx = pos_b + col * K + row * 2;
+    const bool ok  = robustBufferAccess != 0 || idx_m < M;
+    Piece p = PIECE_ZERO;
+    p.slot[0] = uvec2(ok && block + row * 2 < endK ? I_word(idx) : 0u,
+                      ok && block + row * 2 + 1 < endK ? I_word(idx + 1) : 0u);
+    return p;
+}
+
+// One piece into its LOAD_SLOTS f16vec2 slots of tileA / tileB.
+f16vec2 slotValue(const uvec2 s, const uint dtype)
+{
+    if (dtype == DTYPE_F32)
+        return f16vec2(uintBitsToFloat(s));
+    return unpackFloat2x16(aligned == 0u ? s.x | (s.y << 16) : s.x);
+}
+void W_storePiece(const uint buf_idx, const Piece p)
+{
+    [[unroll]] for (uint s = 0; s < LOAD_SLOTS; s++)
+        tileA[buf_idx + s] = slotValue(p.slot[s], typeW);
+}
+void I_storePiece(const uint buf_idx, const Piece p)
+{
+    [[unroll]] for (uint s = 0; s < LOAD_SLOTS; s++)
+        tileB[buf_idx + s] = slotValue(p.slot[s], typeI);
+}
+
+// Fetch group g of k-block `block`: loads [g * GROUP_LOADS, (g + 1) * GROUP_LOADS) of the block, by the
+// loader the block needs (uniform branch). Past endK the tail and scalar loaders mask every load off, so
+// the fetch after a span's last block reads nothing.
+// (row, col) = this thread's first load; idx_n / idx_m = that row's global W / I row.
+void fetchGroup(const uint g, const uint block, const uint endK, const uint pos_a, const uint pos_b, const uint row,
+                const uint col, const uint idx_n, const uint idx_m, inout Piece w[W_LOADS], inout Piece x[I_LOADS])
+{
+    const uint first = g * GROUP_LOADS;
+    const uint last  = min(first + GROUP_LOADS, LOADS);
+    if (aligned == 0u)
+    {
+        [[unroll]] for (uint l = first; l < last; l++)
+        {
+            const uint j = l < W_LOADS ? l : l - W_LOADS;
+            if (l < W_LOADS)
+                w[j] = W_load_scalar(pos_a, row, col + j * LOAD_ROWS, idx_n + j * LOAD_ROWS, block, endK);
+            else
+                x[j] = I_load_scalar(pos_b, row, col + j * LOAD_ROWS, idx_m + j * LOAD_ROWS, block, endK);
+        }
+    }
+    else if (block + wgK <= endK)
+    {
+        [[unroll]] for (uint l = first; l < last; l++)
+        {
+            const uint j = l < W_LOADS ? l : l - W_LOADS;
+            if (l < W_LOADS)
+                w[j] = W_load_full(pos_a, row, col + j * LOAD_ROWS, idx_n + j * LOAD_ROWS);
+            else
+                x[j] = I_load_full(pos_b, row, col + j * LOAD_ROWS, idx_m + j * LOAD_ROWS);
+        }
+    }
+    else
+    {
+        [[unroll]] for (uint l = first; l < last; l++)
+        {
+            const uint j = l < W_LOADS ? l : l - W_LOADS;
+            if (l < W_LOADS)
+                w[j] = W_load_tail(pos_a, row, col + j * LOAD_ROWS, idx_n + j * LOAD_ROWS, block, endK);
+            else
+                x[j] = I_load_tail(pos_b, row, col + j * LOAD_ROWS, idx_m + j * LOAD_ROWS, block, endK);
+        }
+    }
+}
+
+// A fetched k-block into stage `stage` of tileA / tileB.
+void storePieces(const uint stage, const uint row, const uint col, const Piece w[W_LOADS], const Piece x[I_LOADS])
+{
+    [[unroll]] for (uint j = 0; j < W_LOADS; j++)
+        W_storePiece(stage * wgN * SHMEM_STRIDE + (col + j * LOAD_ROWS) * SHMEM_STRIDE + row * LOAD_SLOTS, w[j]);
+    [[unroll]] for (uint j = 0; j < I_LOADS; j++)
+        I_storePiece(stage * wgM * SHMEM_STRIDE + (col + j * LOAD_ROWS) * SHMEM_STRIDE + row * LOAD_SLOTS, x[j]);
+}
+
+// prefetch == 3: a k-block held as raw 16-byte pieces, W's then I's, one piece per load.
+//
+// Fetch group g of the k-block whose first piece is `at` pieces into the split span. A row past the tile's
+// last valid one reads that row again and a piece past the span reads the span's last piece, so no load
+// leaves the buffers, robust or not, and neither costs a new cache line. What they hold is never used:
+// the stores zero the pieces past the span and the output stores skip the rows past M and N.
+// wTile / iTile = the piece index of the tile's first row at the span's first k.
+void fetchHeld(const uint g, const uint at, const uint lastPiece, const uint wTile, const uint iTile, const uint wLast,
+               const uint iLast, const uint row, const uint col, inout uvec4 w[W_LOADS], inout uvec4 x[I_LOADS])
+{
+    const uint first = g * GROUP_LOADS;
+    const uint last  = min(first + GROUP_LOADS, LOADS);
+    const uint piece = min(at + row, lastPiece);
+    [[unroll]] for (uint l = first; l < last; l++)
+    {
+        const uint j = l < W_LOADS ? l : l - W_LOADS;
+        if (l < W_LOADS)
+            w[j] = bW_4u32[wTile + min(col + j * LOAD_ROWS, wLast) * (K / 8u) + piece];
+        else
+            x[j] = bI_4u32[iTile + min(col + j * LOAD_ROWS, iLast) * (K / 8u) + piece];
+    }
+}
+
+// One held piece into its four slots.
+void storePieceW(const uint slot, const uvec4 v)
+{
+    tileA[slot     ] = unpackFloat2x16(v.x);
+    tileA[slot + 1u] = unpackFloat2x16(v.y);
+    tileA[slot + 2u] = unpackFloat2x16(v.z);
+    tileA[slot + 3u] = unpackFloat2x16(v.w);
+}
+void storePieceI(const uint slot, const uvec4 v)
+{
+    tileB[slot     ] = unpackFloat2x16(v.x);
+    tileB[slot + 1u] = unpackFloat2x16(v.y);
+    tileB[slot + 2u] = unpackFloat2x16(v.z);
+    tileB[slot + 3u] = unpackFloat2x16(v.w);
+}
+
+// The held k-block into the shared stage. `tail` (uniform): the block runs past the span, and a thread
+// whose piece is not `live` stores zeros. A whole block takes the other branch, whose stores carry no
+// select: one on a held word would let the compiler wait on that load ahead of the MulAdds.
+void storeHeld(const uint row, const uint col, const bool tail, const bool live, const uvec4 w[W_LOADS],
+               const uvec4 x[I_LOADS])
+{
+    if (tail)
+    {
+        [[unroll]] for (uint j = 0; j < W_LOADS; j++)
+            storePieceW((col + j * LOAD_ROWS) * SHMEM_STRIDE + row * 4u, live ? w[j] : uvec4(0u));
+        [[unroll]] for (uint j = 0; j < I_LOADS; j++)
+            storePieceI((col + j * LOAD_ROWS) * SHMEM_STRIDE + row * 4u, live ? x[j] : uvec4(0u));
+    }
+    else
+    {
+        [[unroll]] for (uint j = 0; j < W_LOADS; j++)
+            storePieceW((col + j * LOAD_ROWS) * SHMEM_STRIDE + row * 4u, w[j]);
+        [[unroll]] for (uint j = 0; j < I_LOADS; j++)
+            storePieceI((col + j * LOAD_ROWS) * SHMEM_STRIDE + row * 4u, x[j]);
+    }
+}
+
 void main()
 {
-    const uint nTile = gl_WorkGroupID.x;   // which wgN-wide slice of N this workgroup owns
-    const uint mTile = gl_WorkGroupID.y;   // which wgM-wide slice of M this workgroup owns
+    uint nTile = gl_WorkGroupID.x;   // which wgN-wide slice of N this workgroup owns
+    uint mTile = gl_WorkGroupID.y;   // which wgM-wide slice of M this workgroup owns
+    if (rowMajor != 0u)              // M-first: walk the M tiles of one N tile, so they share its W tile
+    {
+        const uint id = mTile * gl_NumWorkGroups.x + nTile;
+        mTile = id % gl_NumWorkGroups.y;
+        nTile = id / gl_NumWorkGroups.y;
+    }
+    else if (groupM > 1u)            // bands of groupM M tiles, the last one as tall as what is left
+    {
+        const uint firstM = (mTile / groupM) * groupM;
+        const uint bandRows = min(groupM, gl_NumWorkGroups.y - firstM);
+        const uint id = (mTile - firstM) * gl_NumWorkGroups.x + nTile;
+        mTile = firstM + id % bandRows;
+        nTile = id / bandRows;
+    }
 
     // Split-K: this workgroup's K span.
     const uint startK = gl_WorkGroupID.z * splitSize;
@@ -248,7 +540,9 @@ void main()
 
     // Cooperative loading (as linear-tile.comp).
     const uint loadr      = gl_LocalInvocationID.x % (wgK / LOAD_VEC / LOAD_VEC_BATCH);
-    const uint loadc      = gl_LocalInvocationID.x / (wgK / LOAD_VEC / LOAD_VEC_BATCH);
+    const uint loadcBase  = gl_LocalInvocationID.x / (wgK / LOAD_VEC / LOAD_VEC_BATCH);
+    // Pair rows four apart to use disjoint banks in each eight-lane store wavefront.
+    const uint loadc      = prefetch == 2u ? (loadcBase & ~7u) | ((loadcBase & 1u) << 2u) | ((loadcBase & 6u) >> 1u) : loadcBase;
     const uint loadstride = wgSize * LOAD_VEC * LOAD_VEC_BATCH / wgK;
 
     uint pos_a = nTile * wgN * (K / LOAD_VEC) + startK / LOAD_VEC;   // read cursor into W (LOAD_VEC units)
@@ -256,8 +550,10 @@ void main()
 
     // Subgroup placement by gl_SubgroupID (full subgroups of the device size).
     const uint warpIdx = gl_SubgroupID;
-    const uint sg_n = warpIdx % (wgN / sgN);   // subgroup position in the workgroup tile, along N
-    const uint sg_m = warpIdx / (wgN / sgN);   // subgroup position in the workgroup tile, along M
+    const uint sgTile = K_LANES == 1u ? warpIdx : warpIdx % SG_TILES;   // which sgM x sgN tile
+    const uint kLane  = K_LANES == 1u ? 0u : warpIdx / SG_TILES;        // which of the tile's subgroups
+    const uint sg_n = sgTile % (wgN / sgN);   // subgroup position in the workgroup tile, along N
+    const uint sg_m = sgTile / (wgN / sgN);   // subgroup position in the workgroup tile, along M
 
     const uint cmsN = sgN / tN;   // coopmat tiles per subgroup tile, along N (ggml cms_per_row)
     const uint cmsM = sgM / tM;   // coopmat tiles per subgroup tile, along M (ggml cms_per_col)
@@ -272,66 +568,192 @@ void main()
         else               sums_f16[i] = accT16(0.0hf);
     }
 
-    // Per k-block: stage W and I, accumulate.
-    for (uint block = startK; block < endK; block += wgK)
+    if (prefetch == 0u)
     {
-        if (aligned == 0u)
+        // Per k-block: stage W and I, accumulate.
+        for (uint block = startK; singleKBlock != 0u || block < endK; block += wgK)
         {
-            [[unroll]] for (uint l = 0; l < wgN; l += loadstride)
-                W_to_tileA_scalar(pos_a, loadr, loadc + l, nTile * wgN + loadc + l, block, endK);
-            [[unroll]] for (uint l = 0; l < wgM; l += loadstride)
-                I_to_tileB_scalar(pos_b, loadr, loadc + l, mTile * wgM + loadc + l, block, endK);
-        }
-        else if (block + wgK <= endK)   // uniform: a full k-block keeps the plain vector loads
-        {
-            [[unroll]] for (uint l = 0; l < wgN; l += loadstride)
-                W_to_tileA_full(pos_a, loadr, loadc + l, nTile * wgN + loadc + l);
-            [[unroll]] for (uint l = 0; l < wgM; l += loadstride)
-                I_to_tileB_full(pos_b, loadr, loadc + l, mTile * wgM + loadc + l);
-        }
-        else                            // the tail k-block: vectors past endK read zeros
-        {
-            [[unroll]] for (uint l = 0; l < wgN; l += loadstride)
-                W_to_tileA_tail(pos_a, loadr, loadc + l, nTile * wgN + loadc + l, block, endK);
-            [[unroll]] for (uint l = 0; l < wgM; l += loadstride)
-                I_to_tileB_tail(pos_b, loadr, loadc + l, mTile * wgM + loadc + l, block, endK);
-        }
+            if (aligned == 0u)
+            {
+                [[unroll]] for (uint l = 0; l < wgN; l += loadstride)
+                    W_to_tileA_scalar(pos_a, loadr, loadc + l, nTile * wgN + loadc + l, block, endK);
+                [[unroll]] for (uint l = 0; l < wgM; l += loadstride)
+                    I_to_tileB_scalar(pos_b, loadr, loadc + l, mTile * wgM + loadc + l, block, endK);
+            }
+            else if (singleKBlock != 0u || block + wgK <= endK)   // uniform: a full k-block keeps the plain vector loads
+            {
+                [[unroll]] for (uint l = 0; l < wgN; l += loadstride)
+                    W_to_tileA_full(pos_a, loadr, loadc + l, nTile * wgN + loadc + l);
+                [[unroll]] for (uint l = 0; l < wgM; l += loadstride)
+                    I_to_tileB_full(pos_b, loadr, loadc + l, mTile * wgM + loadc + l);
+            }
+            else                            // the tail k-block: vectors past endK read zeros
+            {
+                [[unroll]] for (uint l = 0; l < wgN; l += loadstride)
+                    W_to_tileA_tail(pos_a, loadr, loadc + l, nTile * wgN + loadc + l, block, endK);
+                [[unroll]] for (uint l = 0; l < wgM; l += loadstride)
+                    I_to_tileB_tail(pos_b, loadr, loadc + l, mTile * wgM + loadc + l, block, endK);
+            }
 
+            barrier();
+
+            pos_a += wgK / LOAD_VEC;
+            pos_b += wgK / LOAD_VEC;
+
+            // tK-deep slices; staged offsets are f16vec2 slots (i / 2, tK even).
+            [[unroll]] for (uint i = 0; i < wgK; i += tK)
+            {
+                [[unroll]] for (uint a = 0; a < cmsN; a++)
+                {
+                    matA ca;
+                    coopMatLoad(ca, tileA, (sg_n * sgN + a * tN) * SHMEM_STRIDE + i / 2,
+                                SHMEM_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+
+                    [[unroll]] for (uint b = 0; b < cmsM; b++)
+                    {
+                        matB cb;
+                        coopMatLoad(cb, tileB, (sg_m * sgM + b * tM) * SHMEM_STRIDE + i / 2,
+                                    SHMEM_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+
+                        if (accType == DTYPE_F32) sums_f32[b * cmsN + a] = coopMatMulAdd(ca, cb, sums_f32[b * cmsN + a]);
+                        else               sums_f16[b * cmsN + a] = coopMatMulAdd(ca, cb, sums_f16[b * cmsN + a]);
+                    }
+                }
+            }
+
+            if (singleKBlock != 0u)
+                break;
+            barrier();
+        }
+    }
+    else if (prefetch == 3u)
+    {
+        // One shared stage. Block k + 1's loads go out during block k's first tK slice, one group per A
+        // fragment after that fragment's load, as in the two-stage loop below, and wait in registers.
+        // After block k's last MulAdd one barrier frees the stage, the stores refill it and a second
+        // barrier publishes it.
+        const uint wTile = nTile * wgN * (K / 8u) + startK / 8u;
+        const uint iTile = mTile * wgM * (K / 8u) + startK / 8u;
+        const uint wLast = min(wgN, N - nTile * wgN) - 1u;   // the tile's last valid row
+        const uint iLast = min(wgM, M - mTile * wgM) - 1u;
+        const uint lastPiece = (endK - startK) / 8u - 1u;    // the span's last piece
+        uvec4 w[W_LOADS], x[I_LOADS];
+        [[unroll]] for (uint g = 0; g < FETCH_GROUPS; g++)
+            fetchHeld(g, 0u, lastPiece, wTile, iTile, wLast, iLast, loadr, loadc, w, x);
+        storeHeld(loadr, loadc, wgK / 8u - 1u > lastPiece, loadr <= lastPiece, w, x);
         barrier();
 
+        for (uint block = startK; block < endK; block += wgK)
+        {
+            const uint next = (block + wgK - startK) / 8u;   // block k + 1's first piece
+            const bool more = block + wgK < endK;
+            // This subgroup's tK slices: all of them, or every K_LANES-th from its lane on.
+            [[unroll]] for (uint s = 0; s < wgK / (K_LANES * tK); s++)
+            {
+                const uint i = (s * K_LANES + kLane) * tK;
+                [[unroll]] for (uint a = 0; a < cmsN; a++)
+                {
+                    matA ca;
+                    coopMatLoad(ca, tileA, (sg_n * sgN + a * tN) * SHMEM_STRIDE + i / 2,
+                                SHMEM_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+
+                    if (s == 0u && more)
+                        fetchHeld(a, next, lastPiece, wTile, iTile, wLast, iLast, loadr, loadc, w, x);
+
+                    [[unroll]] for (uint b = 0; b < cmsM; b++)
+                    {
+                        matB cb;
+                        coopMatLoad(cb, tileB, (sg_m * sgM + b * tM) * SHMEM_STRIDE + i / 2,
+                                    SHMEM_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+
+                        if (accType == DTYPE_F32) sums_f32[b * cmsN + a] = coopMatMulAdd(ca, cb, sums_f32[b * cmsN + a]);
+                        else               sums_f16[b * cmsN + a] = coopMatMulAdd(ca, cb, sums_f16[b * cmsN + a]);
+                    }
+                }
+            }
+
+            barrier();
+            if (more)
+                storeHeld(loadr, loadc, next + wgK / 8u - 1u > lastPiece, next + loadr <= lastPiece, w, x);
+            barrier();
+        }
+    }
+    else
+    {
+        // Two stages. Step k reads stage k & 1 and stores block k + 1 into the other stage; its one barrier
+        // ends both. The prologue stages the first block.
+        const uint idx_n = nTile * wgN + loadc;   // this thread's first W row
+        const uint idx_m = mTile * wgM + loadc;   // this thread's first I row
+        {
+            Piece w[W_LOADS], x[I_LOADS];
+            [[unroll]] for (uint g = 0; g < FETCH_GROUPS; g++)
+                fetchGroup(g, startK, endK, pos_a, pos_b, loadr, loadc, idx_n, idx_m, w, x);
+            storePieces(0u, loadr, loadc, w, x);
+        }
+        barrier();
         pos_a += wgK / LOAD_VEC;
         pos_b += wgK / LOAD_VEC;
 
-        // tK-deep slices; staged offsets are f16vec2 slots (i / 2, tK even).
-        [[unroll]] for (uint i = 0; i < wgK; i += tK)
+        uint stage = 0u;
+        for (uint block = startK; block < endK; block += wgK)
         {
-            [[unroll]] for (uint a = 0; a < cmsN; a++)
+            // Block + wgK, fetched during this block's first tK slice: one group per A fragment, after that
+            // fragment's load. Issued straight after the barrier, loads delayed the block's first coopmat
+            // loads (h1). Stored after the block's last MulAdd, where a load still in flight holds up only
+            // the barrier, not the MMA (issue is in order).
+            Piece w[W_LOADS], x[I_LOADS];
+            [[unroll]] for (uint i = 0; i < wgK; i += tK)
             {
-                matA ca;
-                coopMatLoad(ca, tileA, (sg_n * sgN + a * tN) * SHMEM_STRIDE + i / 2,
-                            SHMEM_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
-
-                [[unroll]] for (uint b = 0; b < cmsM; b++)
+                [[unroll]] for (uint a = 0; a < cmsN; a++)
                 {
-                    matB cb;
-                    coopMatLoad(cb, tileB, (sg_m * sgM + b * tM) * SHMEM_STRIDE + i / 2,
-                                SHMEM_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+                    matA ca;
+                    coopMatLoad(ca, tileA, (stage * wgN + sg_n * sgN + a * tN) * SHMEM_STRIDE + i / 2,
+                                SHMEM_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
 
-                    if (accType == DTYPE_F32) sums_f32[b * cmsN + a] = coopMatMulAdd(ca, cb, sums_f32[b * cmsN + a]);
-                    else               sums_f16[b * cmsN + a] = coopMatMulAdd(ca, cb, sums_f16[b * cmsN + a]);
+                    if (i == 0u)
+                        fetchGroup(a, block + wgK, endK, pos_a, pos_b, loadr, loadc, idx_n, idx_m, w, x);
+
+                    [[unroll]] for (uint b = 0; b < cmsM; b++)
+                    {
+                        matB cb;
+                        coopMatLoad(cb, tileB, (stage * wgM + sg_m * sgM + b * tM) * SHMEM_STRIDE + i / 2,
+                                    SHMEM_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+
+                        if (accType == DTYPE_F32) sums_f32[b * cmsN + a] = coopMatMulAdd(ca, cb, sums_f32[b * cmsN + a]);
+                        else               sums_f16[b * cmsN + a] = coopMatMulAdd(ca, cb, sums_f16[b * cmsN + a]);
+                    }
                 }
             }
-        }
 
-        barrier();
+            // Without this subgroup barrier the compiler raises the stores into the last slice, where the
+            // first one waits on the loads with MulAdds still behind it (measured slower on fp16 I/O). An
+            // fp32 source takes that wait at its conversion, which the compiler raises past the barrier
+            // anyway, so there the barrier would only delay the stores (measured slower on 128 x 128).
+            if (typeI != DTYPE_F32 && typeW != DTYPE_F32)
+                controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared,
+                               gl_SemanticsAcquireRelease);
+            storePieces(stage ^ 1u, loadr, loadc, w, x);
+            barrier();
+
+            stage ^= 1u;
+            pos_a += wgK / LOAD_VEC;
+            pos_b += wgK / LOAD_VEC;
+        }
     }
 
-    // Clamp fp16 accumulators so inf never reaches the output.
+    // Clamp fp16 accumulators so inf never reaches the output. fp32 accumulators that stand in for fp16
+    // ones (accClamp: PipeParamsTile::accF32) keep that range for an fp16 O.
     if (accType == DTYPE_F16)
     {
         [[unroll]] for (uint i = 0; i < cmsN * cmsM; i++)
             [[unroll]] for (uint e = 0; e < sums_f16[i].length(); e++)
                 sums_f16[i][e] = clamp(sums_f16[i][e], -FP16_MAX, FP16_MAX);
+    }
+    else if (accClamp != 0u && typeO == DTYPE_F16 && K_LANES == 1u)
+    {
+        [[unroll]] for (uint i = 0; i < cmsN * cmsM; i++)
+            [[unroll]] for (uint e = 0; e < sums_f32[i].length(); e++)
+                sums_f32[i][e] = clamp(sums_f32[i][e], -float(FP16_MAX), float(FP16_MAX));
     }
 
     // Store to O[m * N + n], or to the split's partial P[z].
@@ -349,15 +771,149 @@ void main()
     const uint storeC = gl_SubgroupInvocationID / tN;  // this lane's m offset within a pass
     const uint stageBase = warpIdx * tN * tM;          // this subgroup's cmStage slice
 
+    if (glu != 0u)
+    {
+        // Tiles a and a + 1: one block's gate and up rows (see the header). No split, so no zOff.
+        const uint H = N / 2u;   // O's row length
+        const bool hAligned = (typeO == DTYPE_F32) ? (H % 4u == 0u) : (H % 8u == 0u);
+        [[unroll]] for (uint a = 0; a < cmsN; a += 2u)
+        {
+            [[unroll]] for (uint b = 0; b < cmsM; b++)
+            {
+                const uint n = n0 + a * tN;   // the block's first gate row (N is a multiple of 2 tN)
+                const uint c = n / 2u;        // its first output column
+                const uint m = m0 + b * tM;
+                if (n >= N || m >= M)
+                    continue;
+
+                accT32 v, up;
+                if (accType == DTYPE_F32)
+                {
+                    v  = sums_f32[b * cmsN + a];
+                    up = sums_f32[b * cmsN + a + 1u];
+                }
+                else
+                {
+                    v  = accT32(sums_f16[b * cmsN + a]);
+                    up = accT32(sums_f16[b * cmsN + a + 1u]);
+                }
+                [[unroll]] for (uint e = 0; e < v.length(); e++)
+                    v[e] = applyActivation(v[e]) * up[e];
+
+                if (hAligned && m + tM <= M)
+                {
+                    if (typeO == DTYPE_F32)
+                        coopMatStore(v, bO_f32, m * H + c, H, gl_CooperativeMatrixLayoutColumnMajor);
+                    else
+                        coopMatStore(accT16(v), bO_f16, m * H + c, H, gl_CooperativeMatrixLayoutColumnMajor);
+                }
+                else
+                {
+                    // Staged and masked at the M edge (the columns are whole: c + tN <= H).
+                    coopMatStore(v, cmStage, stageBase, tN, gl_CooperativeMatrixLayoutColumnMajor);
+                    controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+                    [[unroll]] for (uint r = 0; r < tM; r += storeStride)
+                        if (m + r + storeC < M)
+                            writeO((m + r + storeC) * H + c + storeR, cmStage[stageBase + (r + storeC) * tN + storeR]);
+                    controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+                }
+            }
+        }
+        return;
+    }
+
+    if (K_LANES > 1u)
+    {
+        // A tile's subgroups each hold a part of its sums. Per accumulator tile: every subgroup stages
+        // its part in its cmStage slice, and the tile's first subgroup adds them up per lane and stores,
+        // masked at the M / N edge, with the epilogue where the store has one.
+        [[unroll]] for (uint a = 0; a < cmsN; a++)
+        {
+            [[unroll]] for (uint b = 0; b < cmsM; b++)
+            {
+                if (accType == DTYPE_F32)
+                    coopMatStore(sums_f32[b * cmsN + a], cmStage, stageBase, tN, gl_CooperativeMatrixLayoutColumnMajor);
+                else
+                    coopMatStore(accT32(sums_f16[b * cmsN + a]), cmStage, stageBase, tN, gl_CooperativeMatrixLayoutColumnMajor);
+                barrier();
+
+                const uint n = n0 + a * tN;
+                const uint m = m0 + b * tM;
+                if (kLane == 0u)
+                {
+                    [[unroll]] for (uint c = 0; c < tM; c += storeStride)
+                        if (m + c + storeC < M && n + storeR < N)
+                        {
+                            float x = 0.0;
+                            [[unroll]] for (uint l = 0; l < K_LANES; l++)
+                                x += cmStage[(l * SG_TILES + sgTile) * tN * tM + (c + storeC) * tN + storeR];
+                            if (typeO == DTYPE_F16 && (accType == DTYPE_F16 || accClamp != 0u))
+                                x = clamp(x, -float(FP16_MAX), float(FP16_MAX));   // as the accumulators above
+                            const uint o = (m + c + storeC) * N + n + storeR;
+                            writeO(zOff + (m + c + storeC) * N + n + storeR, linearStoreIdentity ? x : linearStore(o, x));
+                        }
+                }
+                barrier();
+            }
+        }
+        return;
+    }
+
+    // The epilogue on the accumulator tile: the bias depends on the column alone (none, or rows that
+    // repeat within N) and the residual, if any, is as large as O.
+    const bool tileEpilogue = !linearStoreIdentity && oAligned &&
+                              (storeHasBias == 0u || (storeBiasElems != 0u && N % storeBiasElems == 0u)) &&
+                              (storeHasResidual == 0u || storeResidualElems == 0u);
+    const float storeScale = uintBitsToFloat(storeScaleBits);
+
     [[unroll]] for (uint a = 0; a < cmsN; a++)
     {
+        // This fragment's bias as a tile, every column of M the same tN values: each lane writes its
+        // column's bias down its rows of cmStage, and the tile is loaded back whole.
+        accT32 biasTile = accT32(0.0);
+        if (tileEpilogue && storeHasBias != 0u && n0 + a * tN + tN <= N)
+        {
+            const float bias = linearStoreBias(n0 + a * tN + storeR);
+            [[unroll]] for (uint c = 0; c < tM; c += storeStride)
+                cmStage[stageBase + (c + storeC) * tN + storeR] = bias;
+            controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+            coopMatLoad(biasTile, cmStage, stageBase, tN, gl_CooperativeMatrixLayoutColumnMajor);
+            controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+        }
+
         [[unroll]] for (uint b = 0; b < cmsM; b++)
         {
             const uint n = n0 + a * tN;
             const uint m = m0 + b * tM;
             const bool inBounds = n + tN <= N && m + tM <= M;
 
-            if (oAligned && inBounds)
+            if (tileEpilogue && inBounds)
+            {
+                // s * activation(C + B) + R: linearStore() on the whole tile.
+                accT32 v;
+                if (accType == DTYPE_F32) v = sums_f32[b * cmsN + a];
+                else               v = accT32(sums_f16[b * cmsN + a]);
+                v = v + biasTile;
+                accT32 r = accT32(0.0);
+                if (storeHasResidual != 0u)
+                {
+                    if (typeO == DTYPE_F32)
+                        coopMatLoad(r, storeR_f32, m * N + n, N, gl_CooperativeMatrixLayoutColumnMajor);
+                    else
+                    {
+                        accT16 r16;
+                        coopMatLoad(r16, storeR_f16, m * N + n, N, gl_CooperativeMatrixLayoutColumnMajor);
+                        r = accT32(r16);
+                    }
+                }
+                [[unroll]] for (uint e = 0; e < v.length(); e++)
+                    v[e] = storeScale * applyActivation(v[e]) + r[e];
+                if (typeO == DTYPE_F32)
+                    coopMatStore(v, bO_f32, m * N + n, N, gl_CooperativeMatrixLayoutColumnMajor);
+                else
+                    coopMatStore(accT16(v), bO_f16, m * N + n, N, gl_CooperativeMatrixLayoutColumnMajor);
+            }
+            else if (oAligned && inBounds && linearStoreIdentity)
             {
                 // In bounds and aligned: straight from the accumulator (column-major, stride N).
                 if (typeO == DTYPE_F32)
@@ -386,18 +942,25 @@ void main()
 
                 controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
 
+                // The epilogue is in the store only without a split (zOff 0), so O's index is the operand's.
                 if (inBounds)
                 {
                     [[unroll]] for (uint c = 0; c < tM; c += storeStride)
-                        writeO(zOff + (m + c + storeC) * N + n + storeR,
-                               cmStage[stageBase + (c + storeC) * tN + storeR]);
+                    {
+                        const uint o = (m + c + storeC) * N + n + storeR;
+                        const float x = cmStage[stageBase + (c + storeC) * tN + storeR];
+                        writeO(zOff + (m + c + storeC) * N + n + storeR, linearStoreIdentity ? x : linearStore(o, x));
+                    }
                 }
                 else
                 {
                     [[unroll]] for (uint c = 0; c < tM; c += storeStride)
                         if (m + c + storeC < M && n + storeR < N)
-                            writeO(zOff + (m + c + storeC) * N + n + storeR,
-                                   cmStage[stageBase + (c + storeC) * tN + storeR]);
+                        {
+                            const uint o = (m + c + storeC) * N + n + storeR;
+                            const float x = cmStage[stageBase + (c + storeC) * tN + storeR];
+                            writeO(zOff + (m + c + storeC) * N + n + storeR, linearStoreIdentity ? x : linearStore(o, x));
+                        }
                 }
 
                 controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);

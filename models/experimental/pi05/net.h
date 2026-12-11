@@ -9,6 +9,7 @@
 #ifndef EXPERIMENTAL_PI05_NET_H
 #define EXPERIMENTAL_PI05_NET_H
 
+#include "groups/action-decoder.h"
 #include "models/production/pi05/net.h"
 #include <memory>
 
@@ -16,11 +17,10 @@
 namespace model::experimental::pi05 {
 
 
-using production::pi05::LanguageEncoder;
+using LanguageEncoder = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 using production::pi05::ModelConfig;
 using production::pi05::RuntimeConfig;
-using production::pi05::VisionEncoder;
-namespace group = production::pi05::group;
+using VisionEncoder = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
 
 
 struct PrefillNet : public vai::NeuralNet
