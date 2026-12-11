@@ -76,7 +76,7 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-The final projection in each sublayer accepts the residual through `acceptResidual` and adds it within the kernel, without a separate `Add`.
+The final projection in each sublayer takes the residual through its `residual` slot and adds it within the kernel, without a separate `Add`.
 `lastRow` and `gate` are `optional` members created by the configuration, and an absent one drops out of the connection. Llama 3 creates `lastRow` only in the last block, so only the last row, which determines the next token, reaches the FFN. `gate` is created in the last block when `prefillChunk` is set; it closes for a chunk that produces no token and skips the computation from the FFN on.
 
 #### MultiHeadAttention
@@ -84,14 +84,14 @@ The final projection in each sublayer accepts the residual through `acceptResidu
 With GQA, K and V are projected into fewer heads than the queries (`H == 32`, `Hkv == 8`). RoPE applies only to Q and K; V passes through unchanged.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
-input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 `normQ` and `normK` are `optional` members created only for models with QK normalization, so Llama 3 does not create them.
 
-With `acceptResidual = true`, `projOut` receives the block's residual through `residual` and adds it to the projection result.
+`projOut` receives the block's residual through `residual` and adds it to the projection result.
 
 The model supplies the position of the first input token through `Rope::setStartPos()`. RoPE adds the index of each token within the input to that starting position.
 
@@ -103,7 +103,7 @@ Since `gate` and `value` read the same input and differ only in their weights, a
 gateValue - gatedMul - out;   // 2048 -> 16384 -> 8192 -> 2048
 ```
 
-`out` also sets `acceptResidual = true` and receives the block's residual through `residual`.
+`out` also receives the block's residual through `residual`.
 
 ### Nodes used
 
@@ -111,7 +111,6 @@ gateValue - gatedMul - out;   // 2048 -> 16384 -> 8192 -> 2048
 [`RmsNorm`](../06-nodes.md#rmsnorm),
 [`Linear`](../06-nodes.md#linear),
 [`Reshape`](../06-nodes.md#reshape),
-[`Permute`](../06-nodes.md#permute),
 [`Rope`](../06-nodes.md#rope),
 [`Attention`](../06-nodes.md#attention),
 [`GatedMul`](../06-nodes.md#gatedmul),

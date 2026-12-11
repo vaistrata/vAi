@@ -6,9 +6,12 @@
      kvRows rows of K / V, or with hasKeyCount the first keyCount.
      Vp [G, rows, ldv]:   Vp[g, r, d] = V[r, d], 0 from keys on
                           (linear-cm-xe3's W for P V: whole 16-row steps, a 32 pitch)
-     padQ (Dh not whole 16s), with zeros from Dh to Dh16:
-     Qp [G * R, Dh16] = Q's rows,  Kp [G, rows, Dh16] = the key rows of K.
+     copyQ, with zeros from Dh to Dh16:
+     Qp [G * R, Dh16]     the group's R query rows packed, row r = (token
+                          r / groupSize, head r % groupSize)
+     copyK, likewise:     Kp [G, rows, Dh16] = the key rows of K
 
+ Q is token-major, its token rows qStride apart; K / V lie as attention.comp's.
  The sizes are K / V's rows (rows = kvRows up to whole 16s), so a recording
  holds while the count moves. Dh is whole 4s; one invocation per (4 head
  dims, r, g).
@@ -20,7 +23,9 @@
 layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
 
 layout(constant_id = 0) const uint hasKeyCount = 0;   // 1: the keys are the first keyCount rows
-layout(constant_id = 1) const uint padQ = 0;          // 1: Q and K are copied into Qp and Kp
+layout(constant_id = 1) const uint copyQ = 0;         // 1: Q is copied into Qp
+layout(constant_id = 2) const uint copyK = 0;         // 1: K is copied into Kp
+layout(constant_id = 11) const uint kvHeadFirst = 1;  // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 
 layout(set = 0, binding = 0) writeonly buffer KP_BUF { f16vec4 bKp[]; };
 layout(set = 0, binding = 1) writeonly buffer VP_BUF { f16vec4 bVp[]; };
@@ -38,26 +43,40 @@ layout(push_constant) uniform PushConstants {
     uint rows;     // key rows laid out
     uint ldv4;    // pitch of Vp's rows / 4
     uint R;       // query rows of a group
+    uint Tq;
+    uint groupSize;   // query heads of a group
+    uint Hkv;         // KV heads of a sequence
+    uint qStride4;    // Q's token rows apart
+    uint kvStride4;   // K / V's token rows apart (kvHeadFirst == 0)
+    uint kOffset4;    // K's first head in a token row (kvHeadFirst == 0)
+    uint vOffset4;    // V's first head in a token row (kvHeadFirst == 0)
 };
 
 void main()
 {
     const uint d = gl_GlobalInvocationID.x, r = gl_GlobalInvocationID.y, g = gl_GlobalInvocationID.z;
     if (d >= Dh16q) return;
+    const uint seq = g / Hkv, kvh = g % Hkv;
 
-    if (padQ != 0u && r < R)
-        bQp[(g * R + r) * Dh16q + d] = (d < Dh4) ? bQ[(g * R + r) * Dh4 + d] : f16vec4(0.0);
+    if (copyQ != 0u && r < R)
+    {
+        const uint q = (seq * Tq + r / groupSize) * qStride4 + (kvh * groupSize + r % groupSize) * Dh4 + d;
+        bQp[(g * R + r) * Dh16q + d] = (d < Dh4) ? bQ[q] : f16vec4(0.0);
+    }
     if (r >= rows) return;
 
+    // The key row r of K and V.
+    const uint kRow = (kvHeadFirst != 0u) ? (g * kvRows + r) * Dh4 : (seq * kvRows + r) * kvStride4 + kOffset4 + kvh * Dh4;
+    const uint vRow = (kvHeadFirst != 0u) ? kRow : (seq * kvRows + r) * kvStride4 + vOffset4 + kvh * Dh4;
     const uint keys = (hasKeyCount != 0u) ? keyCountValue : kvRows;
     f16vec4 k = f16vec4(0.0), v = f16vec4(0.0);
     if (d < Dh4 && r < keys)
     {
-        if (padQ != 0u)
-            k = bK[(g * kvRows + r) * Dh4 + d];
-        v = bV[(g * kvRows + r) * Dh4 + d];
+        if (copyK != 0u)
+            k = bK[kRow + d];
+        v = bV[vRow + d];
     }
-    if (padQ != 0u)
+    if (copyK != 0u)
         bKp[(g * rows + r) * Dh16q + d] = k;
     bVp[(g * rows + r) * ldv4 + d] = v;
 }

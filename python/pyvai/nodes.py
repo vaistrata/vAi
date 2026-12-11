@@ -20,6 +20,7 @@ from ._pyvai import (
     SliceNode,
     RowSliceScatterNode,
     IndexCopyNode,
+    IndexSelectNode,
     TypeCastNode,
     # element-wise
     AddNode,
@@ -60,6 +61,7 @@ __all__ = [
     "SliceNode",
     "RowSliceScatterNode",
     "IndexCopyNode",
+    "IndexSelectNode",
     "TypeCastNode",
     "AddNode",
     "MulNode",

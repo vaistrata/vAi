@@ -110,7 +110,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         }
 
         // Final vision LayerNorm
-        loadLayerNorm(vision.encoder.finalNorm, visionRoot + "post_layernorm");
+        if (auto& norm = vision.encoder.finalNorm)
+            loadLayerNorm(*norm, visionRoot + "post_layernorm");
 
         // Multimodal projector input norm
         loadRMSNorm(vision.connector.tokenNorm, "multi_modal_projector.mm_soft_emb_norm.weight");

@@ -39,7 +39,7 @@ struct Transformer : public vai::NodeGroup
     };
 
     Transformer(Config config)
-    : finalNorm({ .eps = config.base.normEps })
+    : finalNorm({ .eps = config.base.normEps, .inPlace = true })
     {
         const vai::TransformerConfig& base = config.base;
         VAI_ASSERT(config.deepstackCount < base.nBlocks);
@@ -71,7 +71,7 @@ struct Transformer : public vai::NodeGroup
         defineSlot("in0", blocks[0].slot("in0"));
         defineSlot("out0", finalNorm.slot("out0"));
         for (size_t j = 0; j < deepAdds.size(); ++j)
-            defineSlot("deep" + std::to_string(j), deepAdds[j].slot("in1"));
+            defineSlot("deep" + std::to_string(j), deepAdds[j].slot("src"));
     }
 
     void setCausalMask(eva::Buffer buffer)

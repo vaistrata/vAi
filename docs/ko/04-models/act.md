@@ -132,19 +132,21 @@ input -            mhAttn - norm1 -            ffn - norm2;
 input - "residual"/mhAttn;  norm1 - "residual"/ffn;
 ```
 
-별도 `Add`를 두지 않고 `mhAttn`과 `ffn`의 마지막 투영이 `acceptResidual`로 잔차를 받아 더한 뒤, `norm1`과 `norm2`가 정규화합니다.
+별도 `Add`를 두지 않고 `mhAttn`과 `ffn`의 마지막 투영이 `residual` 슬롯으로 잔차를 받아 더한 뒤, `norm1`과 `norm2`가 정규화합니다.
 
 #### MultiHeadAttention
 
-`EncoderBlock`의 `mhAttn`은 `MultiHeadAttention<Fused>`입니다. Q, K, V를 가중치가 `[3D, D]`인 투영 하나로 계산한 뒤 헤드 축에서 세 조각으로 잘라냅니다.
+`EncoderBlock`의 `mhAttn`은 `MultiHeadAttention<Fused>`입니다. Q, K, V를 가중치가 `[3D, D]`인 투영 하나로 계산합니다. `attn`은 Q를, `cacheMgr`는 K와 V를 투영 결과의 토큰 행에서 각자 놓인 자리 그대로 읽습니다.
 
 ```cpp
-projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/attn;
-                       perQKV - sliceK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-                       perQKV - sliceV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-ACT는 QK 정규화, RoPE, KV 캐시를 쓰지 않으므로 `normQ`, `normK`, `cacheMgr`는 생기지 않습니다.
+ACT는 QK 정규화, RoPE, KV 캐시를 쓰지 않으므로 `normQK`는 생기지 않고, `cacheMgr`는 K와 V를 `attn`이 읽는 레이아웃으로 놓기만 합니다.
 
 DETR는 Q와 K에만 위치를 더해 `x + pos`를 읽고, V는 `x`를 읽습니다. `(x + pos)Wᵀ + b = xWᵀ + (b + pos·Wᵀ)`이므로, 로더가 `projQKV`의 bias를 `[T, 3D]`의 토큰별 행으로 만들어 Q와 K 부분에 `pos·Wᵀ`를 미리 더해 둡니다. 그래서 투영 하나가 `x`만 읽고 세 값을 모두 만듭니다. KV 캐시와 마스크가 없어 모든 토큰이 서로를 봅니다.
 
@@ -163,13 +165,14 @@ ACT 디코더 블록 하나에서 cross-attention과 FFN 부분만 그래프로 
 ```cpp
 query                                      - "Q"/attn;
 memory - projKV - splitKV - perKV - sliceK - "K"/attn;
-perKV - sliceV - "V"/attn - mergeOut - projOut - norm1 -            ffn - norm2;
-                                                 norm1 - "residual"/ffn;
-// projKV [Tk, 2D] -> splitKV [Tk, 16, 64] -> perKV [16, Tk, 64] -> sliceK/V [8, Tk, 64]
+                            perKV - sliceV - "V"/attn - mergeOut - projOut;
+projOut - norm1 -            ffn - norm2;
+          norm1 - "residual"/ffn;
+// projKV [Tk, 2D] -> splitKV [Tk, 16, 64] -> perKV [16, Tk, 64] -> sliceK / sliceV [8, Tk, 64]
 // attn [C, 8, 64] -> mergeOut [C, D]
 ```
 
-- `projKV`는 K와 V를 한 번에 투영합니다. 인코더와 같은 방식으로 K 절반의 bias에 위치를 미리 더해 둡니다.
+- `projKV`는 K와 V를 한 번에 투영합니다. 인코더와 같은 방식으로 K 절반의 bias에 위치를 미리 더해 둡니다. `perKV`가 둘을 head-major로 놓고, `sliceK`와 `sliceV`가 복사 없이 K와 V의 헤드를 나눕니다.
 - 디코더의 입력은 0이므로, 그 앞의 self-attention과 정규화는 가중치만으로 정해집니다. 로더가 이 결과 `x1`을 미리 계산해, `x1`에 쿼리 위치를 더해 투영한 값을 `query`로 넣고, `x1`(cross-attention의 잔차)은 `projOut`의 bias에 더해 둡니다.
 
 ### 사용 노드
@@ -181,6 +184,7 @@ perKV - sliceV - "V"/attn - mergeOut - projOut - norm1 -            ffn - norm2;
 [`Linear`](../06-nodes.md#linear),
 [`Concat`](../06-nodes.md#concat),
 [`Slice`](../06-nodes.md#slice),
+[`CacheManager`](../06-nodes.md#cachemanager),
 [`Attention`](../06-nodes.md#attention),
 [`LayerNorm`](../06-nodes.md#layernorm),
 [`Identity`](../06-nodes.md#identity)

@@ -154,7 +154,8 @@ void setProfileTags(whisper::Net& model)
         b.ffn.fc1.setProfileTag(lin(D, 4 * D));
         b.ffn.fc2.setProfileTag(lin(4 * D, D));
     }
-    enc.transformer.finalNorm.setProfileTag("LayerNorm");
+    if (auto& norm = enc.transformer.finalNorm)
+        norm->setProfileTag("LayerNorm");
     for (size_t i = 0; i < enc.crossK.size(); ++i)
     {
         enc.crossK[i].setProfileTag("CrossKV " + lin(D, D));
@@ -202,6 +203,7 @@ int main(int argc, char** argv)
 
     // Load model
     printf("Loading Whisper-%s model...\n", modelCfg.variant);
+
     whisper::Net model(
         {
             .device = device,

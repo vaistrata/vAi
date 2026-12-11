@@ -20,13 +20,10 @@ namespace model::production::llama3 {
 using Transformer = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Separate>;
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - Llama 3 (3.2-1B / 3.2-3B)
-/////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
     const char* variant;                   // checkpoint folder under data/ckpts/llama3/meta/
-    uint32_t vocabSize = 128256;           // tokenizer vocabulary
+    uint32_t vocabSize = 128256;
     uint32_t maxTrainedContext = 131072;   // the trained context, which caps the KV cache
 
     vai::TransformerConfig trf;   // the decoder
@@ -147,7 +144,7 @@ struct Net : public vai::NeuralNet
     }
 
 private:
-    // The caches advance their counts on the GPU, one forward after another.
+    // Each call continues after the cached tokens: the caches advance their counts on the GPU.
     void step(const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
         decoder.setGateOpen(nextTokenId != nullptr);

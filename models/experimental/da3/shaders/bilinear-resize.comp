@@ -1,0 +1,71 @@
+/*=============================================================================
+ bilinear-resize.comp:
+     O[p, y, x] = bilinear(I[p], y * scaleY, x * scaleX)
+     scaleY = (Hi - 1) / (Ho - 1), scaleX = (Wi - 1) / (Wo - 1)
+
+ - Bilinear resampling in which corner pixels map to corner pixels, as
+   torch.nn.functional.interpolate(mode="bilinear", align_corners=True).
+ - p sweeps the planes: every axis ahead of H and W, flattened.
+ - O (typeO) and I (typeI) are fp32 or fp16, accessed through same-binding
+   buffer aliases. The interpolation itself is always fp32.
+ - The scales come from the host as fp32, the precision PyTorch derives the
+   source coordinate in.
+
+ Dispatch (host): dispatch2(Wo, Ho, planes) -- one thread per output element.
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "common/spec_constants.h"
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;   // O (output) dtype
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;   // I (input) dtype
+
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float bO_f32[]; };   // O [planes, Ho, Wo]
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
+layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F32 { float bI_f32[]; };   // I [planes, Hi, Wi]
+layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F16 { float16_t bI_f16[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint planes;    // the axes ahead of H and W, flattened
+    uint Hi;        // input rows
+    uint Wi;        // input columns
+    uint Ho;        // output rows
+    uint Wo;        // output columns
+    float scaleY;   // (Hi - 1) / (Ho - 1)
+    float scaleX;   // (Wi - 1) / (Wo - 1)
+};
+
+float readI(uint i)          { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    const uint p = gl_GlobalInvocationID.z;
+
+    if (x >= Wo || y >= Ho || p >= planes) return;
+
+    const float sy = scaleY * float(y);
+    const float sx = scaleX * float(x);
+    const uint y0 = min(uint(sy), Hi - 1u);
+    const uint x0 = min(uint(sx), Wi - 1u);
+    const uint y1 = min(y0 + 1u, Hi - 1u);
+    const uint x1 = min(x0 + 1u, Wi - 1u);
+    const float wy = clamp(sy - float(y0), 0.0, 1.0);
+    const float wx = clamp(sx - float(x0), 0.0, 1.0);
+
+    const uint base = p * Hi * Wi;
+    const float v00 = readI(base + y0 * Wi + x0);
+    const float v01 = readI(base + y0 * Wi + x1);
+    const float v10 = readI(base + y1 * Wi + x0);
+    const float v11 = readI(base + y1 * Wi + x1);
+
+    const float top = (1.0 - wx) * v00 + wx * v01;
+    const float bottom = (1.0 - wx) * v10 + wx * v11;
+
+    writeO((p * Ho + y) * Wo + x, (1.0 - wy) * top + wy * bottom);
+}

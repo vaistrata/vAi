@@ -1,5 +1,5 @@
 /*=============================================================================
-  Written by   oneway@vaistrata.com,
+  Written by   oneway@vaistrata.com
                qkrtmddn0507@vaistrata.com
   Model        Gemma 3 (270M / 1B / 4B(VLM) / 12B(VLM))
 =============================================================================*/
@@ -25,23 +25,20 @@
 namespace model::production::gemma3 {
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - Gemma 3 (270M / 1B: text only, 4B / 12B: image + text)
-/////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
     const char* variant;              // checkpoint folder under data/ckpts/gemma3/google/
     uint32_t imageSize = 896;         // the square image's side, fixed by the position table
-    uint32_t patchSize = 14;          // pixels per patch side
+    uint32_t patchSize = 14;
     uint32_t mergeSize = 4;           // patches per image token side
-    uint32_t vocabSize;               // tokenizer vocabulary
+    uint32_t vocabSize;
     uint32_t imageTokenId = 262144;   // <image_soft_token>, one placeholder per image token
     uint32_t maxTrainedContext;       // the trained context, which caps the KV cache
     uint32_t slidingWindow;           // a local block's attention window
     float globalRopeFactor;           // a global block's linear RoPE scale; 1.0 is plain RoPE
 
-    std::optional<vai::TransformerConfig> vision;   // the vision tower; only the 4B and 12B have one
-    vai::TransformerConfig language;                // the language decoder
+    std::optional<vai::TransformerConfig> vision;
+    vai::TransformerConfig language;
 
     constexpr uint32_t patchesPerSide() const { return imageSize / patchSize; }
     constexpr uint32_t tokensPerImage() const
@@ -177,12 +174,11 @@ struct Net : public vai::NeuralNet
                 .outDim = modelCfg.language.embedDim,
             });
 
-        // A chunk holds its images whole.
         VAI_ASSERT(!visionEncoder || prefillChunk >= visionEncoder->tokensPerImage);
 
         // clang-format off
         input("inTokenIds") - embedding -   "in0"/imageCopy;
-        input("inImages") - visionEncoder - "in1"/imageCopy;
+        input("inImages") - visionEncoder - "src"/imageCopy;
         imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
 
@@ -195,12 +191,14 @@ struct Net : public vai::NeuralNet
             imageIndex = device().createBuffer({
                 .size = MAX_CAUSAL_BLOCKS * visionEncoder->tokensPerImage * sizeof(uint32_t),
                 .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-                .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT,
+                .reqMemProps =
+                    eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+                    eva::MEMORY_PROPERTY::HOST_COHERENT,
             });
             imageCopy.setIndex(imageIndex);
         }
 
-        // The residual stream outgrows the fp16 range, which turned it to inf and every token to -1.
+        // The residual stream outgrows the fp16 range.
         // So its nodes and the branch outputs the post-norms add to it write fp32, whatever oDefaultDtype is.
         embedding.setODtype(vai::Dtype::Fp32, dtypeKey());
         for (auto& block : decoder.blocks)
@@ -287,7 +285,6 @@ struct Net : public vai::NeuralNet
 
         for (uint32_t off = 0, image = 0; off < total;)
         {
-            // The chunk ends before an image it would split.
             uint32_t end = std::min(off + chunk, total);
             for (uint32_t start : imageStarts)
                 if (start < end && end < start + tokensPerImage)
@@ -368,7 +365,7 @@ struct Net : public vai::NeuralNet
     }
 
 private:
-    // The caches advance their counts on the GPU, one forward after another.
+    // Each call continues after the cached tokens: the caches advance their counts on the GPU.
     void step(const vai::Tensor& inImages, const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
         decoder.setGateOpen(nextTokenId != nullptr);

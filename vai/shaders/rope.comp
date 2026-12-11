@@ -4,6 +4,8 @@
 
  - O (typeO) / I (typeI) [H, Tq, Dh] are fp32 or fp16, accessed through
    same-binding buffer aliases. The rotation itself is always fp32.
+ - tokenMajor: the H heads are seqHeads per sequence, I's token rows iStride
+   apart (Attention's Q) and O packed token-major [.., Tq, seqHeads, Dh].
  - freqs [Dh/2] is always fp32: it is tiny and the angles are precision
    critical, so it does not follow the parameter dtype.
  - freqs[d] already carries whatever frequency scaling the model wants; the
@@ -34,6 +36,7 @@ layout(local_size_x = 32) in;
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
 layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
 layout(constant_id = 0) const uint hasPosBase = 1u;        // ROPE_SEQUENTIAL: 0 = posOffset alone, binding 2 null
+layout(constant_id = 1) const uint tokenMajor = 0u;        // 1: token-major I / O (see the header)
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -49,6 +52,8 @@ layout(push_constant) uniform PushConstants {
     uint Dh;        // head dimension (even)
     uint gridW;     // ROPE_GRID2D: tokens per grid row
     int posOffset;  // ROPE_SEQUENTIAL: added to posBase
+    uint seqHeads;  // tokenMajor: heads of one sequence
+    uint iStride;   // tokenMajor: elements from one I token row to the next
 };
 
 float readI(uint i)          { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
@@ -68,9 +73,14 @@ void main()
     uint halfDh = Dh / 2;
     if (d >= halfDh || tq >= Tq || h >= H) return;
 
-    uint idx1 = (h * Tq + tq) * Dh + d;
-    uint idx2 = idx1 + halfDh;
-    vec2 y = ropeTurn(vec2(readI(idx1), readI(idx2)), tq, d, halfDh, gridW);
-    writeO(idx1, y.x);
-    writeO(idx2, y.y);
+    uint in1 = (h * Tq + tq) * Dh + d, out1 = in1;
+    if (tokenMajor != 0u)
+    {
+        uint b = h / seqHeads, hh = h % seqHeads;
+        in1 = (b * Tq + tq) * iStride + hh * Dh + d;
+        out1 = ((b * Tq + tq) * seqHeads + hh) * Dh + d;
+    }
+    vec2 y = ropeTurn(vec2(readI(in1), readI(in1 + halfDh)), tq, d, halfDh, gridW);
+    writeO(out1, y.x);
+    writeO(out1 + halfDh, y.y);
 }

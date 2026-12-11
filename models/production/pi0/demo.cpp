@@ -55,7 +55,8 @@ void setProfileTags(pi0::Net& net)
     }
     net.patchEmbed.perPatches.setProfileTag("Vision.Permute");
     net.patchEmbed.project.setProfileTag(lin("Vision", net.patchEmbed.K, Dv));
-    net.visionEncoder.finalNorm.setProfileTag("Vision.LayerNorm");
+    if (auto& norm = net.visionEncoder.finalNorm)
+        norm->setProfileTag("Vision.LayerNorm");
     net.projector.setProfileTag(lin("Vision", Dv, modelCfg.language.embedDim));
 
     // The two Gemma stacks — same tag scheme, and their widths tell them apart.
@@ -79,7 +80,8 @@ void setProfileTags(pi0::Net& net)
             b.ffn.gatedMul.setProfileTag(std::string(tower) + ".GatedMul");
             b.ffn.out.setProfileTag(lin(tower, Dff, D));
         }
-        gemma.finalNorm.setProfileTag(std::string(tower) + ".RmsNorm");
+        if (auto& norm = gemma.finalNorm)
+            norm->setProfileTag(std::string(tower) + ".RmsNorm");
     };
 
     tagGemma(net.languageEncoder, "Language", langCfg.embedDim, langCfg.ffnHiddenDim);
@@ -95,18 +97,24 @@ void setProfileTags(pi0::Net& net)
 }
 
 
+const char* gCameraPaths[] = {
+    VAI_DATA_DIR "/images/cam_high.jpg",
+    VAI_DATA_DIR "/images/cam_left_wrist.jpg",
+    VAI_DATA_DIR "/images/cam_right_wrist.jpg",
+};
+
+
 int main()
 {
-    const uint32_t nCameras = 3;
-
     // Construct model
     auto modelCfg = pi0::ModelConfig::get();
     printf("Loading pi0-%s model...\n", modelCfg.variant);
+
     // clang-format off
     pi0::Net net({
         .wDefaultDtype = Dtype::Fp16,
     }, modelCfg, {
-        .numCameras = nCameras,
+        .numCameras = sizeof(gCameraPaths) / sizeof(gCameraPaths[0]),
     });
     // clang-format on
 
@@ -123,12 +131,7 @@ int main()
     // Load tokenizer
     utils::Tokenizer tokenizer(VAI_DATA_DIR "/tokenizers/paligemma/tokenizer.json");
 
-    const char* imagePaths[nCameras] = {
-        VAI_DATA_DIR "/images/cam_high.jpg",
-        VAI_DATA_DIR "/images/cam_left_wrist.jpg",
-        VAI_DATA_DIR "/images/cam_right_wrist.jpg",
-    };
-    const uint32_t B = nCameras;
+    const uint32_t B = net.runtimeCfg.numCameras;
     const uint32_t C = 3;
     const uint32_t S = modelCfg.imageSize;
 
@@ -137,9 +140,9 @@ int main()
     pixels.reserve(size_t(B) * C * S * S);
     for (uint32_t k = 0; k < B; ++k)
     {
-        printf("Loading image %u: %s\n", k, imagePaths[k]);
+        printf("Loading image %u: %s\n", k, gCameraPaths[k]);
         // clang-format off
-        std::vector<float> chw = utils::ImageProcessor(imagePaths[k])
+        std::vector<float> chw = utils::ImageProcessor(gCameraPaths[k])
             .letterbox(S)  // LeRobot resize_with_pad_torch: no antialias, unlike openpi's JAX
             .normalize(-1.0f, 1.0f)
             .chw();

@@ -12,7 +12,7 @@ Llama의 각 Transformer 블록에는 `ffn`이라는 [GatedFeedForward](../../..
 |---|---|---|
 | `in0` | `gateValue.in0` | FFN에 넣을 값 |
 | `out0` | `out.out0` | FFN의 결과 |
-| `residual` | `out.residual` | 결과에 더할 값. `acceptResidual`일 때 공개 |
+| `residual` | `out.residual` | 결과에 더할 값. 연결했을 때만 적용 |
 
 밖에서 `ffn`의 `in0`에 연결하면 실제로는 `gateValue` 노드의 `in0`에 연결됩니다.
 

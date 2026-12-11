@@ -138,16 +138,18 @@ inline TopKSampling::TopKSampling() : TopKSampling(Config()) {}
 inline TopKSampling::TopKSampling(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0",  NodeSlot::input);
-    addSlot("cands", NodeSlot::temporary);   // pass-1 partial top-k, assigned when numGroups > 1
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("cands", NodeSlot::Temporary);   // pass-1 partial top-k, assigned when numGroups > 1
 
     VAI_ASSERT(config_.k >= 1 && config_.k <= maxK);
 
     randomState_ = device().createBuffer({
         .size = 2 * sizeof(uint32_t),
         .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-        .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT,
+        .reqMemProps =
+            eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+            eva::MEMORY_PROPERTY::HOST_COHERENT,
     });
     uint32_t* state = (uint32_t*)randomState_.map();
     state[0] = config_.seed;

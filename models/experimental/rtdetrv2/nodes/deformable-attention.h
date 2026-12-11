@@ -103,12 +103,12 @@ inline DeformableAttention::DeformableAttention(Config config)
     numPoints_ = uint32_t(points);
 
     for (auto name : { "values", "boxes", "offsets", "logits" })
-        addSlot(name, vai::NodeSlot::input);
-    addSlot("out0", vai::NodeSlot::output);
-    addSlot("locations", vai::NodeSlot::temporary);
-    addSlot("weights", vai::NodeSlot::temporary);
-    addSlot("paramsMetadata", vai::NodeSlot::persistent);
-    addSlot("sampleMetadata", vai::NodeSlot::persistent);
+        addSlot(name, vai::NodeSlot::Input);
+    addSlot("out0", vai::NodeSlot::Output);
+    addSlot("locations", vai::NodeSlot::Temporary);
+    addSlot("weights", vai::NodeSlot::Temporary);
+    addSlot("paramsMetadata", vai::NodeSlot::Persistent);
+    addSlot("sampleMetadata", vai::NodeSlot::Persistent);
     (*this)["paramsMetadata"] = vai::Tensor({ uint32_t(levels), 3 }, vai::Dtype::Fp32).setData(paramsMetadata.data());
     (*this)["sampleMetadata"] = vai::Tensor({ uint32_t(levels), 5 }, vai::Dtype::Fp32).setData(sampleMetadata.data());
     paramsPipe_ =

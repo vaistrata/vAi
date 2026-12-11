@@ -3183,7 +3183,7 @@ inline const K7S2ExactRule* findK7S2ExactRule(const eva::Device& device, const W
   The "scale" and "bias" slots always exist; each applies only when the weight
   loader filled it. Odd kernels use symmetric same-padding, so each spatial
   output size is ceil(inputSize / stride).
-  acceptResidual opens the "residual" input (input dtype), added after the activation
+  The "residual" input (input dtype) applies when wired, added after the activation
   or, with ResidualOrder::BeforeActivation, before it.
   The axes ahead of Ci are a batch of images. The plan is one image's; every
   dispatch stacks the images on its z axis, and each kernel offsets its buffers
@@ -3198,7 +3198,6 @@ public:
         uint32_t kernelSize;
         uint32_t stride;
 
-        bool acceptResidual = false;   // input "residual"
         vai::ResidualOrder residualOrder = vai::ResidualOrder::AfterActivation;
         vai::ActType actType = vai::ActType::None;
     };
@@ -3210,6 +3209,8 @@ public:
     // The weight loader filled "bias" / "scale"; fixed once the weights are up.
     bool hasBias() const { return (*this)["bias"].validShape(); }
     bool hasScale() const { return (*this)["scale"].validShape(); }
+    // The graph wires "residual"; fixed once the net is built.
+    bool hasResidual() const { return (*this)["residual"].validShape(); }
 
 private:
     Workload makeWorkload();
@@ -3255,7 +3256,7 @@ private:
             workload.iDtype, workload.oDtype, workload.wDtype, hasScale ? 1u : 0u, (uint32_t)config_.actType,
         };
     }
-    ResidualFusion residualFusion() const { return { config_.acceptResidual, (uint32_t)config_.residualOrder }; }
+    ResidualFusion residualFusion() const { return { hasResidual(), (uint32_t)config_.residualOrder }; }
 
     struct ImplicitResources
     {
@@ -4901,20 +4902,19 @@ inline Convolution::Convolution(Config config)
     VAI_ASSERT(config_.kernelSize != 0u && config_.kernelSize % 2u != 0u);
     VAI_ASSERT(config_.stride != 0u);
     VAI_ASSERT(config_.actType < vai::ActType::Max);
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("weight", NodeSlot::persistent);
-    addSlot("bias", NodeSlot::persistent);
-    addSlot("scale", NodeSlot::persistent);
-    if (config_.acceptResidual)
-        addSlot("residual", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("weight", NodeSlot::Persistent);
+    addSlot("bias", NodeSlot::Persistent);
+    addSlot("scale", NodeSlot::Persistent);
+    addSlot("residual", NodeSlot::Input);
 
     // Path-specific scratch tensors are assigned only when the selected plan
     // needs them. Registering the slots here keeps slot ownership in the
     // constructor without allocating inactive storage.
-    addSlot("winV", NodeSlot::temporary);
-    addSlot("winM", NodeSlot::temporary);
-    addSlot("split", NodeSlot::temporary);
+    addSlot("winV", NodeSlot::Temporary);
+    addSlot("winM", NodeSlot::Temporary);
+    addSlot("split", NodeSlot::Temporary);
 }
 
 inline Workload Convolution::makeWorkload()
@@ -4949,7 +4949,7 @@ inline Workload Convolution::makeWorkload()
         .oDtype = oDtype,
         .wDtype = (*this)["weight"].dtype(),
         .fusion = hasScale() ? ConvolutionFusion::Scale : ConvolutionFusion::Bias,
-        .residual = config_.acceptResidual,
+        .residual = hasResidual(),
     };
 }
 
@@ -6868,7 +6868,7 @@ inline void Convolution::prepareTensorStorage(const Workload& workload)
     std::vector<uint32_t> outputShape(inputShape.begin(), inputShape.end() - 3);
     outputShape.insert(outputShape.end(), { Co, Ho, Wo });
     (*this)["out0"] = Tensor(outputShape, workload.oDtype);
-    if (config_.acceptResidual)
+    if (workload.residual)
     {
         const Tensor& residual = (*this)["residual"];
         VAI_ASSERT(residual.shape() == (*this)["out0"].shape());

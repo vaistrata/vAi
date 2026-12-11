@@ -57,7 +57,7 @@ vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다.
 
 ```cpp
 input("inTokenIds") - embedding -                           "in0"/imageCopy;
-input("inImages") - visionEncoder - projector - imageRows - "in1"/imageCopy;
+input("inImages") - visionEncoder - projector - imageRows - "src"/imageCopy;
 imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
@@ -88,7 +88,7 @@ input - norm1 - mhAttn - norm2 - lastRow - gate/"then" - norm3 - ffn - norm4;
 input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
 ```
 
-각 서브층은 입력(`norm1`, `norm3`)과 출력(`norm2`, `norm4`) 양쪽에서 정규화합니다. 출력 쪽 norm이 `acceptResidual`로 잔차를 받아, 별도 `Add` 없이 커널 안에서 정규화한 뒤에 더합니다.
+각 서브층은 입력(`norm1`, `norm3`)과 출력(`norm2`, `norm4`) 양쪽에서 정규화합니다. 출력 쪽 norm이 `residual` 슬롯으로 잔차를 받아, 별도 `Add` 없이 커널 안에서 정규화한 뒤에 더합니다.
 `lastRow`와 `gate`는 마지막 블록에만 있습니다. `lastRow`는 다음 토큰을 정하는 마지막 행만 FFN으로 보내고, `gate`는 토큰을 내지 않는 조각에서 닫혀서 `norm3` 이후의 계산을 건너뜁니다.
 
 #### MultiHeadAttention
@@ -96,9 +96,9 @@ input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
 GQA를 쓰기 때문에 K와 V는 쿼리보다 적은 수의 헤드로 투영됩니다(4B는 `H == 8`, `Hkv == 4`). RoPE는 Q와 K에만 적용되고 V는 그대로 통과합니다.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
-input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 Gemma 3에서는 `normQ`와 `normK`가 생겨 RoPE 전에 Q와 K를 헤드별로 RMS 정규화합니다. `projOut`은 잔차를 받지 않고, `norm2`가 더합니다.

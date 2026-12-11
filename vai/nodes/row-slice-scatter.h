@@ -37,9 +37,9 @@ public:
 inline RowSliceScatter::RowSliceScatter(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0",  NodeSlot::input);
-    addSlot("in1",  NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("in1", NodeSlot::Input);
     flags_ |= partialInputs;
 }
 

@@ -72,7 +72,6 @@ def test_convolution_residual(k, order):
             out_channels=c,
             kernel_size=k,
             stride=1,
-            accept_residual=True,
             residual_order=getattr(pyvai.ResidualOrder, order),
             act_type=pyvai.ActType.RELU,
         ),

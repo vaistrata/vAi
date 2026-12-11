@@ -77,7 +77,7 @@ net({{"inTokenIds", tokenIds}}, {{"nextTokenId", &nextTokenId}});
 - 입력과 출력의 키는 등록한 모델 입출력 이름과 같아야 합니다.
 - 출력 포인터는 null일 수 없습니다.
 - 요청한 출력까지 실행 경로가 닿지 못하면 빈 `Tensor`를 받습니다.
-- 중간 노드의 `input`, `output`, `temporary` 슬롯 값은 기록 뒤 비워집니다. 결과는 모델 출력으로 받습니다.
+- 중간 노드의 슬롯 값은 `Persistent`를 제외하고 기록 뒤 비워집니다. 결과는 모델 출력으로 받습니다.
 
 이 예제의 출력은 `lmHead`가 만든 어휘별 점수를 `TopKSampling`이 처리한 다음 토큰 ID입니다.
 

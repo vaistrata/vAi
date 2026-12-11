@@ -3,8 +3,7 @@
 //     The epilogue of the Linear tile kernels: what linear-reduce.comp
 //     does after a split, done by the kernel's own store when K is not split.
 //
-//   O[m, n] = s * activation(C[m, n] + B[m, n]) + R[m, n]     residualOrder 0
-//   O[m, n] = s * activation(C[m, n] + B[m, n] + R[m, n])     residualOrder 1
+//   O[m, n] = s * activation(C[m, n] + B[m, n]) + R[m, n]
 //   GLU (C's N = 2H columns hold gate and up, O is [M, H]; no residual / scale):
 //   O[m, c] = activation(gate + B[m, c]) * (up + B[m, H + c])
 //
@@ -33,7 +32,6 @@ layout(constant_id = SPEC_ID_BIAS_ELEMS)     const uint storeBiasElems     = 0; 
 layout(constant_id = SPEC_ID_TYPE_B)         const uint storeTypeB         = 0;            // B's dtype
 layout(constant_id = SPEC_ID_HAS_RESIDUAL)   const uint storeHasResidual   = 0;            // 1: R
 layout(constant_id = SPEC_ID_RESIDUAL_ELEMS) const uint storeResidualElems = 0;            // 0: R covers O; else it repeats
-layout(constant_id = SPEC_ID_RESIDUAL_ORDER) const uint storeResidualOrder = 0;            // 0: after the activation, 1: before
 layout(constant_id = SPEC_ID_SCALE_BITS)     const uint storeScaleBits     = 0x3F800000u;  // s as float bits (1.0)
 
 layout(set = 0, binding = LINEAR_STORE_BIAS_BINDING)     readonly buffer STORE_BIAS_F32 { float     storeBias_f32[]; };
@@ -64,7 +62,7 @@ float linearStoreResidual(uint i)
 float linearStore(uint i, float c)
 {
     const float s = uintBitsToFloat(storeScaleBits), v = c + linearStoreBias(i), r = linearStoreResidual(i);
-    return (storeResidualOrder == 1u) ? s * applyActivation(v + r) : s * applyActivation(v) + r;
+    return s * applyActivation(v) + r;
 }
 
 // The GLU's O[m, c] from its gate and up (C's N = 2H).

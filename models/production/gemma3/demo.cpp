@@ -63,7 +63,8 @@ void setProfileTags(gemma3::Net& net)
 
         vision.patchEmbed.project.setProfileTag(towerLin("Vision", vision.patchEmbed.K, v.embedDim));
 
-        vision.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
+        if (auto& norm = vision.encoder.finalNorm)
+            norm->setProfileTag("Vision.LayerNorm");
 
         vision.connector.pool.setProfileTag("Vision.Pool");
         vision.connector.tokenNorm.setProfileTag("Vision.RmsNorm");
@@ -117,6 +118,7 @@ int main()
     // Load model
     auto modelCfg = gemma3::ModelConfig::_4B();
     printf("Loading Gemma-%s model...\n", modelCfg.variant);
+
     // clang-format off
     gemma3::Net net({
         .wDefaultDtype = Dtype::Fp16,

@@ -55,7 +55,6 @@ struct ResNetVdBlock : public vai::NodeGroup
                 .outChannels = outChannels,
                 .kernelSize = 1,
                 .stride = 1,
-                .acceptResidual = true,
                 .residualOrder = vai::ResidualOrder::BeforeActivation,
                 .actType = vai::ActType::Relu });
         }
@@ -74,7 +73,6 @@ struct ResNetVdBlock : public vai::NodeGroup
                 .outChannels = outChannels,
                 .kernelSize = 3,
                 .stride = 1,
-                .acceptResidual = true,
                 .residualOrder = vai::ResidualOrder::BeforeActivation,
                 .actType = vai::ActType::Relu });
         }

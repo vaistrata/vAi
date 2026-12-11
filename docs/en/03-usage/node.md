@@ -20,12 +20,12 @@ Each node defines its slots in its constructor. The two node types in the diagra
 Linear::Linear(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("weight", NodeSlot::persistent);
-    addSlot("partial", NodeSlot::temporary);   // Allocated only when using the reduce pass
-    addSlot("bias", NodeSlot::persistent);
-    if (config_.acceptResidual) addSlot("residual", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("weight", NodeSlot::Persistent);
+    addSlot("partial", NodeSlot::Temporary);   // Allocated only when using the reduce pass
+    addSlot("bias", NodeSlot::PersistentOrInput);
+    addSlot("residual", NodeSlot::Input);
 }
 ```
 
@@ -33,45 +33,46 @@ Linear::Linear(Config config)
 Attention::Attention(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("Q", NodeSlot::input);
-    addSlot("K", NodeSlot::input);
-    addSlot("V", NodeSlot::input);
-    addSlot("partialO", NodeSlot::temporary);    // Split-K partial sums, allocated only when kCount > 1
-    addSlot("partialML", NodeSlot::temporary);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("Q", NodeSlot::Input);
+    addSlot("K", NodeSlot::Input);
+    addSlot("V", NodeSlot::Input);
+    addSlot("partialO", NodeSlot::Temporary);    // Split-K partial sums, allocated only when kCount > 1
+    addSlot("partialML", NodeSlot::Temporary);
 
     // ... Compute Hkv
     if (config_.kvCacheSize > 0)
     {
-        addSlot("K_cache", NodeSlot::persistent);
-        addSlot("V_cache", NodeSlot::persistent);
+        addSlot("K_cache", NodeSlot::Persistent);
+        addSlot("V_cache", NodeSlot::Persistent);
         // ... Create cache tensors
     }
 }
 ```
 
-The slot configuration can depend on the options. `Linear` has `residual` only when `acceptResidual` is set. Its `bias` slot always exists and applies only when the weights fill it. Attention's cache slots exist only when `kvCacheSize > 0`. The `partial` slot, omitted from the diagram, is an internal buffer for the operation. It is not used for graph input or output connections.
+The slot configuration can depend on the options. Attention's cache slots exist only when `kvCacheSize > 0`. `Linear`'s `bias` and `residual` slots always exist: the bias applies only when the weights fill it, and the residual only when it is connected. The `partial` slot, omitted from the diagram, is an internal buffer for the operation. It is not used for graph input or output connections.
 
 ## 1. Slots
 
-Slots are ports through which `Tensor` values pass. There are four types, each with a different source of values.
+Slots are ports through which `Tensor` values pass. There are five types, each with a different source of values.
 
 | Type | Source of the value (tensor) | Value lifetime |
 |---|---|---|
-| `input` | Output of a preceding node or external input | Updated on each execution |
-| `output` | The node itself (created in `prepare()` and filled by `run()`) | Updated on each execution |
-| `persistent` | The user (weights) or the node (caches and constant tables) | Retained across network executions |
-| `temporary` | The node itself | Valid only during `run()` |
+| `Input` | Output of a preceding node or external input | Updated on each execution |
+| `Output` | The node itself (created in `prepare()` and filled by `run()`) | Updated on each execution |
+| `Persistent` | The user (weights) or the node (caches and constant tables) | Retained across network executions |
+| `Temporary` | The node itself | Valid only during `run()` |
+| `PersistentOrInput` | As `Persistent`, or a preceding node once connected | As `Persistent`, or as `Input` once connected |
 
-### 1.1 `input`
+### 1.1 `Input`
 
 Receives the output of a preceding node connected with `-`. At the start of the graph, `NeuralNet` connects it to an external input.
 
-### 1.2 `output`
+### 1.2 `Output`
 
 In `prepare()`, the node chooses the dtype, computes the result shape, and creates a tensor. `run()` records GPU commands to fill that buffer, which holds the result when execution finishes.
 
-### 1.3 `persistent`
+### 1.3 `Persistent`
 
 These slots retain values between executions. There are two cases.
 
@@ -91,11 +92,15 @@ linear["bias"]   = vai::Tensor(ckpt["fc.bias"], wDt);
 (*this)["K_cache"] = Tensor({Hkv, config_.kvCacheSize, config_.headDim}, config_.kvCacheDtype);
 ```
 
-Whether the value is fixed, as with weights, or accumulates at each step, as with a KV cache, `persistent` buffers remain alive between executions. `input` and `output` buffers are updated on each execution and reused through the buffer pool.
+Whether the value is fixed, as with weights, or accumulates at each step, as with a KV cache, `Persistent` buffers remain alive between executions. `Input` and `Output` buffers are updated on each execution and reused through the buffer pool.
 
-### 1.4 `temporary`
+### 1.4 `Temporary`
 
 These are workspace buffers used only inside an operation. They may be needed only on a particular execution path, as with `Linear`'s `partial`; no buffer is allocated when that path is not used.
+
+### 1.5 `PersistentOrInput`
+
+A `Persistent` slot that becomes an `Input` once connected, such as `Linear`'s `bias` or a norm's `scale` / `shift`: the weight loader fills it, or a preceding node supplies it (e.g. a per-step row added ahead of the activation, or adaLN's modulation). The loader must leave a connected one empty.
 
 ## 2. Working with slots
 
@@ -123,7 +128,7 @@ The `-` operator calls `slot()` internally. Use `[]` for values and `slot()` for
 
 ## 3. Connections
 
-The `-` operator connects an `output` slot of the node on the left to an `input` slot of the node on the right. Use `/` with a name to choose the slot.
+The `-` operator connects an `Output` slot of the node on the left to an `Input` slot of the node on the right. Use `/` with a name to choose the slot.
 
 ```cpp
 conv/"out0" - "in0"/flatten/"out0" - "in0"/linear;
@@ -131,7 +136,7 @@ conv/"out0" - "in0"/flatten/"out0" - "in0"/linear;
 
 ### 3.1 Selecting slots
 
-The `/` slot selection operator chooses an `input` slot on the left side of a node and an `output` slot on its right. This follows the left-to-right direction of data flow.
+The `/` slot selection operator chooses an `Input` slot on the left side of a node and an `Output` slot on its right. This follows the left-to-right direction of data flow.
 
 ```
           "in1" / add1 / "out0"
@@ -141,7 +146,7 @@ The `/` slot selection operator chooses an `input` slot on the left side of a no
 
 When `/` is omitted, the slot before the node defaults to `in0`, and the slot after the node defaults to `out0`.
 
-| Notation | `input` slot | `output` slot |
+| Notation | `Input` slot | `Output` slot |
 |---|---|---|
 | `node` | `in0` | `out0` |
 | `"X"/node` | **`X`** | `out0` |
@@ -154,7 +159,7 @@ The connection above can therefore be shortened to:
 conv - flatten - linear;
 ```
 
-Only `input` slots can appear with `/` before a node, and only `output` slots can appear after it. `persistent` and `temporary` slots are not used for graph connections.
+Only `Input` and `PersistentOrInput` slots can appear with `/` before a node, and only `Output` slots can appear after it. `Persistent` and `Temporary` slots are not used for graph connections.
 
 ### 3.2 Nodes with multiple slots
 
@@ -177,9 +182,9 @@ gate/"else" - passthrough - "in0"/merge;
 Some nodes use entirely different slot names. `Attention` receives `Q`, `K`, and `V`, so all three must be specified.
 
 ```cpp
-input - projQ - splitQ - perQ - "Q"/attn - mergeOut - projOut;
-input - projK - splitK - perK - "K"/attn;
-input - projV - splitV - perV - "V"/attn;
+input - projQ - splitQ                       - "Q"/attn - mergeOut - projOut;
+input - projK - splitK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV - "V"/cacheMgr/"outV" - "V"/attn;
 ```
 
 ## 4. Node lifecycle

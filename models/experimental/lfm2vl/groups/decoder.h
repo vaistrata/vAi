@@ -50,7 +50,7 @@ struct ShortConvMixer : public vai::NodeGroup
     ShortConvMixer(uint32_t embedDim, uint32_t convLen)
     : inProj({ .inDim = embedDim, .outDim = 3 * embedDim })
     , shortConv({ .channels = embedDim, .convLen = convLen })
-    , outProj({ .inDim = embedDim, .outDim = embedDim, .acceptResidual = true })
+    , outProj({ .inDim = embedDim, .outDim = embedDim })
     {
         inProj - shortConv - outProj;
 
@@ -91,7 +91,6 @@ struct ShortConvBlock : public vai::NodeGroup
           .hiddenDim = base.ffnHiddenDim,
           .outDim = base.embedDim,
           .actType = base.ffnActType,
-          .acceptResidual = true,
           .fuseGlu = base.ffnFuseGlu,
       })
     {
@@ -142,7 +141,7 @@ struct Decoder : public vai::NodeGroup
     vai::node::RmsNorm finalNorm;
 
     Decoder(const Config& config)
-    : finalNorm({ .eps = config.base.normEps })
+    : finalNorm({ .eps = config.base.normEps, .inPlace = true })
     {
         const uint32_t L = config.base.nBlocks;
         if (L < 1 || L > 64)   // attentionBlocks holds one bit per block

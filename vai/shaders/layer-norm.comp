@@ -15,6 +15,7 @@
    subgroup size) or shared-memory tree fallback.
  - aligned == 1 (F % 4 == 0): four features a load and a store -- vec4 for fp32,
    f16vec4 for fp16 -- for I, O, R and scale / shift alike.
+ - inPlace == 1: O is I, read through binding 0 (binding 1 unbound).
  - Dispatch (host): one workgroup per row, rows folded over grid x/y as
    .dispatch(gridX, ceil(batchSize / gridX)) -- grid x alone caps at 65535
    on some devices (Intel), below a long prefill's row count.
@@ -30,6 +31,7 @@ layout(constant_id = 0) const uint wgSize   = 256;             // threads per wo
 layout(constant_id = 1) const uint sgReduce = 0;               // 1: subgroupAdd reduction, 0: shared tree
 layout(constant_id = 2) const uint hasShift  = 1;               // 0: no shift, 1: shift[F]
 layout(constant_id = 3) const uint hasResidual = 0;            // 1: residual R of in0's shape and dtype
+layout(constant_id = 4) const uint inPlace = 0;                // 1: O is I (binding 1 unbound)
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;     // O (output) dtype
 layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;     // I (input) dtype
 layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0;     // scale / shift dtype
@@ -37,10 +39,10 @@ layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 0;  // 1: vec4 I/O lo
 
 layout(local_size_x_id = 0) in;
 
-layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float bO_f32[]; };
-layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
-layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_4F32  { vec4 bO_4f32[]; };
-layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_4F16  { f16vec4 bO_4f16[]; };
+layout(set = 0, binding = 0) restrict buffer O_BUF_F32 { float bO_f32[]; };   // read too with inPlace
+layout(set = 0, binding = 0) restrict buffer O_BUF_F16 { float16_t bO_f16[]; };
+layout(set = 0, binding = 0) restrict buffer O_BUF_4F32  { vec4 bO_4f32[]; };
+layout(set = 0, binding = 0) restrict buffer O_BUF_4F16  { f16vec4 bO_4f16[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F32 { float bI_f32[]; };
 layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F16 { float16_t bI_f16[]; };
@@ -68,12 +70,20 @@ layout(push_constant) uniform PushConstants {
     uint gridX;     // dispatch width -- row = y * gridX + x
 };
 
-float readI(uint i)     { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+float readI(uint i)
+{
+    if (inPlace != 0u) return (typeI == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]);
+    return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]);
+}
 float readScale(uint j) { return (typeW == DTYPE_F32) ? bScale_f32[j] : float(bScale_f16[j]); }
 float readShift(uint j)  { return (hasShift == 0u) ? 0.0 : ((typeW == DTYPE_F32) ? bShift_f32[j] : float(bShift_f16[j])); }
 float readResidual(uint i) { return (hasResidual == 0u) ? 0.0 : ((typeI == DTYPE_F32) ? bRes_f32[i] : float(bRes_f16[i])); }
 // aligned: four features at once, index i4 = element / 4
-vec4 readI4(uint i4)        { return (typeI == DTYPE_F32) ? bI_4f32[i4] : vec4(bI_4f16[i4]); }
+vec4 readI4(uint i4)
+{
+    if (inPlace != 0u) return (typeI == DTYPE_F32) ? bO_4f32[i4] : vec4(bO_4f16[i4]);
+    return (typeI == DTYPE_F32) ? bI_4f32[i4] : vec4(bI_4f16[i4]);
+}
 vec4 readScale4(uint j4)    { return (typeW == DTYPE_F32) ? bScale_4f32[j4] : vec4(bScale_4f16[j4]); }
 vec4 readShift4(uint j4)    { return (hasShift == 0u) ? vec4(0.0) : ((typeW == DTYPE_F32) ? bShift_4f32[j4] : vec4(bShift_4f16[j4])); }
 vec4 readResidual4(uint i4) { return (hasResidual == 0u) ? vec4(0.0) : ((typeI == DTYPE_F32) ? bRes_4f32[i4] : vec4(bRes_4f16[i4])); }

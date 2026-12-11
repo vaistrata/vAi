@@ -86,7 +86,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadBiasedLin(block.ffn.fc2, prefix + "mlp.fc2");
         }
 
-        loadLayerNorm(vision.encoder.finalNorm, root + "post_layernorm");
+        if (auto& norm = vision.encoder.finalNorm)
+            loadLayerNorm(*norm, root + "post_layernorm");
 
         loadBiasedLin(vision.connector.linear1, "model.multi_modal_projector.linear_1");
         loadBiasedLin(vision.connector.linear2, "model.multi_modal_projector.linear_2");

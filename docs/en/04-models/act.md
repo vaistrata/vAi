@@ -133,19 +133,21 @@ input -            mhAttn - norm1 -            ffn - norm2;
 input - "residual"/mhAttn;  norm1 - "residual"/ffn;
 ```
 
-Instead of a separate `Add`, the last projections of `mhAttn` and `ffn` accept the residual through `acceptResidual` and add it, and `norm1` and `norm2` normalize the sums.
+Instead of a separate `Add`, the last projections of `mhAttn` and `ffn` take the residual through their `residual` slot and add it, and `norm1` and `norm2` normalize the sums.
 
 #### MultiHeadAttention
 
-`EncoderBlock`'s `mhAttn` is `MultiHeadAttention<Fused>`. It computes Q, K and V with a single projection whose weight is `[3D, D]`, then cuts them into three pieces along the head axis.
+`EncoderBlock`'s `mhAttn` is `MultiHeadAttention<Fused>`. It computes Q, K and V with a single projection whose weight is `[3D, D]`. `attn` reads Q, and `cacheMgr` K and V, where each sits in the projection's token rows.
 
 ```cpp
-projQKV - splitHeads - perQKV - sliceQ - normQ                         - "Q"/attn;
-                       perQKV - sliceK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-                       perQKV - sliceV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-ACT uses neither QK normalization, RoPE nor a KV cache, so `normQ`, `normK` and `cacheMgr` are not created.
+ACT uses neither QK normalization, RoPE nor a KV cache, so `normQK` is not created, and `cacheMgr` only lays K and V out for `attn`.
 
 DETR adds the position to Q and K only, which read `x + pos`, while V reads `x`. Since `(x + pos)Wᵀ + b = xWᵀ + (b + pos·Wᵀ)`, the loader makes `projQKV`'s bias a `[T, 3D]` matrix of per-token rows with `pos·Wᵀ` already added to the Q and K parts. One projection then reads `x` alone and produces all three. There is no KV cache and no mask, so every token attends to every other.
 
@@ -164,13 +166,14 @@ Of ACT's one decoder block, only the cross-attention and the FFN are in the grap
 ```cpp
 query                                      - "Q"/attn;
 memory - projKV - splitKV - perKV - sliceK - "K"/attn;
-perKV - sliceV - "V"/attn - mergeOut - projOut - norm1 -            ffn - norm2;
-                                                 norm1 - "residual"/ffn;
-// projKV [Tk, 2D] -> splitKV [Tk, 16, 64] -> perKV [16, Tk, 64] -> sliceK/V [8, Tk, 64]
+                            perKV - sliceV - "V"/attn - mergeOut - projOut;
+projOut - norm1 -            ffn - norm2;
+          norm1 - "residual"/ffn;
+// projKV [Tk, 2D] -> splitKV [Tk, 16, 64] -> perKV [16, Tk, 64] -> sliceK / sliceV [8, Tk, 64]
 // attn [C, 8, 64] -> mergeOut [C, D]
 ```
 
-- `projKV` projects K and V at once. As in the encoder, the position is already added to the bias of its K half.
+- `projKV` projects K and V at once. As in the encoder, the position is already added to the bias of its K half. `perKV` lays both out head-major, and `sliceK` and `sliceV` take K's and V's heads apart without a copy.
 - The decoder's input is zeros, so the self-attention and the norm ahead of the cross-attention depend on the weights alone. The loader computes their output `x1` once, projects `x1` plus the query positions into `query`, and adds `x1` (the cross-attention's residual) into `projOut`'s bias.
 
 ### Nodes used
@@ -182,6 +185,7 @@ perKV - sliceV - "V"/attn - mergeOut - projOut - norm1 -            ffn - norm2;
 [`Linear`](../06-nodes.md#linear),
 [`Concat`](../06-nodes.md#concat),
 [`Slice`](../06-nodes.md#slice),
+[`CacheManager`](../06-nodes.md#cachemanager),
 [`Attention`](../06-nodes.md#attention),
 [`LayerNorm`](../06-nodes.md#layernorm),
 [`Identity`](../06-nodes.md#identity)

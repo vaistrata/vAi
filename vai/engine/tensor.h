@@ -45,12 +45,17 @@ inline Dtype dtypeFromString(const std::string& s)
 // Handles all fp32 / fp16 combinations; same-dtype is a memcpy.
 void convertDtype(const void* src, Dtype srcDtype, void* dst, Dtype dstDtype, size_t count);
 
+// [rows, cols] of 2- or 4-byte elements to [cols, rows] (host-side), in cache
+// tiles split across cores.
+void transpose2d(const void* src, void* dst, size_t rows, size_t cols, size_t elemSize);
+
 
 class Tensor;
 
 // Checkpoint tensors stacked along the leading axis, the inverse of split().
 // Each is read into its own part of one buffer, so the bytes are written once.
 // Every ref must share a dtype and its trailing dimensions.
+Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype);
 Tensor concat(std::initializer_list<SafetensorRef> refs, Dtype targetDtype);
 
 
@@ -83,7 +88,7 @@ class TensorData
 {
     friend class Tensor;
     friend class NeuralNet;
-    friend Tensor concat(std::initializer_list<SafetensorRef> refs, Dtype targetDtype);
+    friend Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype);
     friend Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targetDtype);
     friend Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype);
 
@@ -111,7 +116,7 @@ public:
 class Tensor
 {
     friend class NeuralNet;
-    friend Tensor concat(std::initializer_list<SafetensorRef> refs, Dtype targetDtype);
+    friend Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype);
     friend Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targetDtype);
     friend Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype);
 
@@ -119,7 +124,6 @@ class Tensor
     std::vector<uint32_t> shape_;
     uint32_t baseOffset_ = 0;   // in elements, not bytes; != 0 means this is a slice()
 
-    bool hostUploaded() const { return data_ && data_->hostUploaded_; }
     void markHostUploaded() { VAI_ASSERT(data_); data_->hostUploaded_ = true; }
 
     void clearHostData(bool shrink = false)
@@ -290,6 +294,9 @@ public:
         return data_ && !data_->hostData_.empty();
     }
 
+    // The host data is already on the device: a graph input skips its upload until a setter makes it new.
+    bool hostUploaded() const { return data_ && data_->hostUploaded_; }
+
     const void* hostData() const
     {
         if (!data_ || data_->hostData_.empty()) return nullptr;
@@ -366,6 +373,15 @@ inline Tensor Tensor::permute(Ts... Perms) const
     const size_t elemSize = bytesPerElement(data_->dtype_);
     const char* srcData = data_->hostData_.data();
     HostBuffer dstData(n * elemSize);
+
+    // A matrix transpose (e.g. a checkpoint's [in, out] linear) takes the tiled path.
+    if (rank == 2 && permutation[0] == 1 && (elemSize == 2 || elemSize == 4))
+    {
+        transpose2d(srcData, dstData.data(), shape_[0], shape_[1], elemSize);
+        Tensor out(dstShape, data_->dtype_);
+        out.data_->hostData_ = std::move(dstData);
+        return out;
+    }
     std::vector<uint32_t> srcIndices(rank);
     std::vector<uint32_t> dstIndices(rank);
     for (size_t linear = 0; linear < n; ++linear)

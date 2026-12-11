@@ -42,7 +42,8 @@ void setProfileTags(gpt2::Net& net)
         b.ffn.fc1.setProfileTag(lin(D, 4 * D));
         b.ffn.fc2.setProfileTag(lin(4 * D, D));
     }
-    net.decoder.finalNorm.setProfileTag("LayerNorm");
+    if (auto& norm = net.decoder.finalNorm)
+        norm->setProfileTag("LayerNorm");
     net.lmHead.setProfileTag(lin(D, V));
     net.topkSampling.setProfileTag("Sampling");
 }
@@ -53,6 +54,7 @@ int main()
     // Load model
     auto modelCfg = gpt2::ModelConfig::_124M();
     printf("Loading GPT-2-%s model...\n", modelCfg.variant);
+
     // clang-format off
     gpt2::Net net({
         .wDefaultDtype = Dtype::Fp16,

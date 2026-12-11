@@ -51,7 +51,8 @@ void setProfileTags(llama3::Net& net)
         b.ffn.gatedMul.setProfileTag("GatedMul");
         b.ffn.out.setProfileTag(lin(Dff, D));
     }
-    net.decoder.finalNorm.setProfileTag("RmsNorm");
+    if (auto& norm = net.decoder.finalNorm)
+        norm->setProfileTag("RmsNorm");
     net.lmHead.setProfileTag(lin(D, V));
     net.topkSampling.setProfileTag("Sampling");
 }
@@ -62,6 +63,7 @@ int main()
     // Load model
     auto modelCfg = llama3::ModelConfig::_3_2_1B();
     printf("Loading Llama-%s model...\n", modelCfg.variant);
+
     // clang-format off
     llama3::Net net({
         .wDefaultDtype = Dtype::Fp16,

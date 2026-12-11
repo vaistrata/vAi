@@ -42,9 +42,9 @@ public:
 inline Mul::Mul(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::output);
-    addSlot("in0", vai::NodeSlot::input);
-    addSlot("in1", config_.constantIn1 ? vai::NodeSlot::persistent : vai::NodeSlot::input);
+    addSlot("out0", vai::NodeSlot::Output);
+    addSlot("in0", vai::NodeSlot::Input);
+    addSlot("in1", config_.constantIn1 ? vai::NodeSlot::Persistent : vai::NodeSlot::Input);
 }
 
 inline void Mul::prepare()
@@ -99,7 +99,9 @@ inline void Mul::prepare()
             strideBuffer_ = device().createBuffer(
                 { .size = bytes,
                   .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-                  .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT });
+                  .reqMemProps =
+                      eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+                      eva::MEMORY_PROPERTY::HOST_COHERENT });
         }
         std::memcpy(strideBuffer_.map(), strideData.data(), bytes);
         cachedStrides_ = std::move(strideData);

@@ -104,21 +104,21 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `acceptResidual`로 받아 커널 안에서 더합니다.
+별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `residual` 슬롯으로 받아 커널 안에서 더합니다.
 `lastRow`와 `gate`는 설정에 따라 생기는 `optional` 멤버이고, 없으면 연결에서 빠집니다. PaliGemma는 `decoder`의 마지막 블록에만 `lastRow`를 두어, 다음 토큰을 정하는 마지막 행만 FFN으로 보냅니다. `gate`는 쓰지 않습니다.
 
 #### MultiHeadAttention
 
 ```cpp
-input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
-input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 - **`encoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE도 KV 캐시도 없어 `cacheMgr`가 생기지 않습니다.
 - **`decoder`**: GQA로 쿼리 8개 헤드가 K/V 1개 헤드를 공유합니다. RoPE(base 10,000)는 Q와 K에만 적용됩니다.
 
-두 경우 모두 QK 정규화를 쓰지 않으므로 `normQ`, `normK`는 생기지 않습니다. `projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
+두 경우 모두 QK 정규화를 쓰지 않으므로 `normQ`, `normK`는 생기지 않습니다. `projOut`이 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
 
 `Rope`는 KV 캐시 토큰 카운터를 공유해서, decode 스텝에서도 이번 forward 안의 오프셋이 아니라 누적 절대 위치로 회전합니다.
 
@@ -130,7 +130,7 @@ input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOu
 fc1 - fc2;   // 1152 -> 4304 -> 1152
 ```
 
-`fc2`는 `acceptResidual = true`로 블록의 잔차를 `residual`로 받습니다.
+`fc2`는 블록의 잔차를 `residual`로 받습니다.
 
 #### GatedFeedForward
 
@@ -140,7 +140,7 @@ fc1 - fc2;   // 1152 -> 4304 -> 1152
 gateValue - gatedMul - out;   // 2048 -> 32768 -> 16384 -> 2048
 ```
 
-`out`도 `acceptResidual = true`로 블록의 잔차를 `residual`로 받습니다.
+`out`도 블록의 잔차를 `residual`로 받습니다.
 
 ### 사용 노드
 

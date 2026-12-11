@@ -1,10 +1,10 @@
 #include "python/bindings/nodes/bind-node.h"
-#include "models/experimental/gr00t17/nodes/interp-pos-embed.h"
+#include "models/production/gr00t17/nodes/interp-pos-embed.h"
 #include <cstdint>
 
 namespace pyvai {
 
-using model::experimental::gr00t17::node::InterpPosEmbed;
+using model::production::gr00t17::node::InterpPosEmbed;
 
 
 static void bindInterpPosEmbed(nb::module_& m)

@@ -327,7 +327,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                 x1[r] = float((x1[r] - mean) * inv * gamma1[r] + beta1[r]);
         }
 
-        // query = (x1 + its position) W_q + b_q, written per head as [H, actionChunk, Dh].
+        // query = (x1 + its position) W_q + b_q, split per head as [actionChunk, H, Dh].
         const uint32_t Dh = D / cfg.numHeads;
         const auto crossW = floats(path + "multihead_attn.in_proj_weight");
         const auto crossB = floats(path + "multihead_attn.in_proj_bias");
@@ -344,10 +344,10 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                 double acc = crossB[r];
                 for (uint32_t c = 0; c < D; ++c)
                     acc += double(crossW[size_t(r) * D + c]) * in[c];
-                query[(size_t(r / Dh) * cfg.actionChunk + t) * Dh + r % Dh] = float(acc);
+                query[size_t(t) * D + r] = float(acc);
             }
         }
-        net.decoderQuery = tensor({ cfg.numHeads, cfg.actionChunk, Dh }, net.config().oDefaultDtype, std::move(query));
+        net.decoderQuery = tensor({ cfg.actionChunk, cfg.numHeads, Dh }, net.config().oDefaultDtype, std::move(query));
 
         loadInProj(decoder.projKV, crossW, crossB, 1, 2, 1);   // K with pos; V
 

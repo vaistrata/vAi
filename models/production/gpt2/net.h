@@ -20,13 +20,10 @@ namespace model::production::gpt2 {
 using Transformer = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - GPT-2 (124M / 355M / 774M / 1.5B)
-/////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
     const char* variant;                 // checkpoint folder under data/ckpts/gpt2/openai/
-    uint32_t vocabSize = 50257;          // tokenizer vocabulary
+    uint32_t vocabSize = 50257;
     uint32_t maxTrainedContext = 1024;   // the trained context, which caps the KV cache
 
     vai::TransformerConfig trf;   // the decoder
@@ -96,8 +93,8 @@ struct Net : public vai::NeuralNet
         input("inTokenIds") - embedding - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
 
-        // The position table reads the keys before this forward: the first block's count, which its
-        // cacheMgr advances only after the table has run.
+        // The position table offsets by the tokens ahead of this forward: the first block's count,
+        // which its cacheMgr advances only after the table has run.
         embedding.setKvCacheCounter(decoder.kvCacheCounter());
 
         causalMask = vai::createCausalMask(device(), 1);
@@ -126,7 +123,7 @@ struct Net : public vai::NeuralNet
     }
 
 private:
-    // The caches advance their counts on the GPU, one forward after another.
+    // Each call continues after the cached tokens: the caches advance their counts on the GPU.
     void step(const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
         (*this)({ { "inTokenIds", inTokenIds } }, { { "nextTokenId", nextTokenId } }, false);

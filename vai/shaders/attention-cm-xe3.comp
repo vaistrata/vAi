@@ -13,12 +13,14 @@
      A row of O is rescaled when its running maximum moves and divided by its
      running sum at the store. Nothing leaves the registers in between.
 
- Q [B, Hq, Tq, Dh] fp16, row m = (group g, head, token); a group is one KV head
- of one sequence with the groupSize query heads that share it, and its rows go
- 8 to a subgroup. Keys: the group's rows of K / V, [kvRows, Dh] each, all of
- them or with hasKeyCount the first keyCount. The key range of a row is
- attention.comp's: the keys up to the mask's end, a span from below.
- O [B, Tq, Hq, Dh].
+ Q [B, Tq, Hq, Dh] fp16, token rows qStride apart; a group is one KV head of
+ one sequence with the groupSize query heads that share it, its row m is
+ (token m / groupSize, head m % groupSize), and its rows go 8 to a subgroup.
+ 8 rows load at one stride: qStride with one head a group, Dh with one KV head
+ and Q's rows packed (the host routes nothing else here). Keys: the group's
+ rows of K / V, laid out as attention.comp's, all of them or with hasKeyCount
+ the first keyCount. The key range of a row is attention.comp's: the keys up
+ to the mask's end, a span from below. O [B, Tq, Hq, Dh].
 
  Edges: a head dim that is not whole 16s zeroes the columns of Q past it; key
  tiles past the keys feed only masked columns of S and zero columns of P (K /
@@ -56,6 +58,7 @@ layout(constant_id = 1) const uint DT = 16;          // Dh / 16 up: dh steps of 
 layout(constant_id = 2) const uint BKT = 3;          // 16-key tiles a block
 layout(constant_id = 3) const uint hasKeyCount = 0;  // 1: the keys are the first keyCount rows
 layout(constant_id = 4) const uint kSpans = 1;       // > 1: the workgroup's subgroups split one tile's keys (wgSize = 16 * kSpans)
+layout(constant_id = 11) const uint kvHeadFirst = 1; // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { float bO_f32[]; };
@@ -74,6 +77,10 @@ layout(push_constant) uniform PushConstants {
     uint groups;      // sequences x KV heads
     float scale;
     uint gridX;       // workgroups along x, so the y fold can be undone
+    uint qStride;     // elements from one Q token row to the next
+    uint kvStride;    // elements from one K / V token row to the next (kvHeadFirst == 0)
+    uint kOffset;     // elements to K's first head in a token row (kvHeadFirst == 0)
+    uint vOffset;     // elements to V's first head in a token row (kvHeadFirst == 0)
 };
 
 #define CAUSAL_MASK_BINDING 5
@@ -103,7 +110,15 @@ void main()
     const uint tile = (kSpans > 1u) ? wg : wg * (wgSize / 16u) + gl_SubgroupID;
     const uint g = tile / groupTiles, row0 = (tile % groupTiles) * TM;   // rows row0 .. of group g
     if (g >= groups) return;
-    const uint m0 = g * groupRows + row0, key0 = g * kvRows;
+    // O [sequence, token, head]: group g is (sequence g / Hkv, KV head g % Hkv), Hkv = Hq / groupSize.
+    const uint Hkv = Hq / groupSize, seq = g / Hkv, kvHead = g % Hkv;
+    // Q's 8 rows: one head's tokens qStride apart, or one KV head's packed (token, head) rows Dh apart.
+    const uint qStep = (groupSize == 1u) ? qStride : Dh;
+    const uint q0 = (groupSize == 1u) ? (seq * Tq + row0) * qStride + kvHead * Dh : (g * groupRows + row0) * Dh;
+    // K / V: one key row to the next, and this group's row 0 of each.
+    const uint kvStep = (kvHeadFirst != 0u) ? Dh : kvStride;
+    const uint kHead = (kvHeadFirst != 0u) ? g * kvRows * Dh : seq * kvRows * kvStride + kOffset + kvHead * Dh;
+    const uint vHead = (kvHeadFirst != 0u) ? kHead : seq * kvRows * kvStride + vOffset + kvHead * Dh;
 
     // attention.comp's key range of every row: [first, last), queries and keys aligned at their ends.
     const uint keys = keyCount();
@@ -111,7 +126,7 @@ void main()
     uint kBegin = 0xFFFFFFFFu, kEnd = 0u;
     [[unroll]] for (uint r = 0; r < TM; r++)
     {
-        const uint t = (row0 + r) % Tq;
+        const uint t = (row0 + r) / groupSize;
         first[r] = keyStart(uint(max(int(keys) - int(Tq) + int(t), 0)));
         last[r] = (row0 + r < groupRows) ? uint(max(int(keys) - int(Tq) + int(newTokenEnd(t)), 0)) : 0u;
         if (last[r] > first[r])
@@ -147,14 +162,14 @@ void main()
         [[unroll]] for (uint d = 0; d < DT; d++)
         {
             MAT_A q;
-            coopMatLoad(q, bQ, m0 * Dh + d * TK, Dh, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(q, bQ, q0 + d * TK, qStep, gl_CooperativeMatrixLayoutRowMajor);
             if (d == DT - 1u && dhTail)
                 [[unroll]] for (uint i = 0; i < TM; i++)
                     q[i] = float16_t(0.0);
             [[unroll]] for (uint j = 0; j < BKT; j++)
             {
                 MAT_B k;
-                coopMatLoad(k, bK, (key0 + kb + j * TN) * Dh + d * TK, Dh, gl_CooperativeMatrixLayoutColumnMajor);
+                coopMatLoad(k, bK, kHead + (kb + j * TN) * kvStep + d * TK, kvStep, gl_CooperativeMatrixLayoutColumnMajor);
                 s[j] = coopMatMulAdd(q, k, s[j]);
             }
         }
@@ -216,14 +231,11 @@ void main()
             [[unroll]] for (uint t = 0; t < DT; t++)
             {
                 MAT_B vb;
-                coopMatLoad(vb, bV, (key0 + kb + j * TK) * Dh + t * TN, Dh, gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoad(vb, bV, vHead + (kb + j * TK) * kvStep + t * TN, kvStep, gl_CooperativeMatrixLayoutRowMajor);
                 acc[t] = coopMatMulAdd(pa, vb, acc[t]);
             }
         }
     }
-
-    // O [sequence, token, head]: group g is (sequence g / Hkv, KV head g % Hkv), Hkv = Hq / groupSize.
-    const uint Hkv = Hq / groupSize, seq = g / Hkv, kvHead = g % Hkv;
 
     if (kSpans > 1u)
     {
@@ -274,7 +286,7 @@ void main()
             [[unroll]] for (uint r = 0; r < TM; r++)
             {
                 if (row0 + r >= groupRows || n >= Dh) continue;
-                const uint head = kvHead * groupSize + (row0 + r) / Tq, tok = (row0 + r) % Tq;
+                const uint head = kvHead * groupSize + (row0 + r) % groupSize, tok = (row0 + r) / groupSize;
                 writeO(((seq * Tq + tok) * Hq + head) * Dh + n, r < 4u ? lo[r] : hi[r - 4u]);
             }
         }
@@ -284,7 +296,7 @@ void main()
     [[unroll]] for (uint r = 0; r < TM; r++)
     {
         if (row0 + r >= groupRows) continue;
-        const uint head = kvHead * groupSize + (row0 + r) / Tq, t = (row0 + r) % Tq;
+        const uint head = kvHead * groupSize + (row0 + r) % groupSize, t = (row0 + r) / groupSize;
         const uint oRow = (seq * Tq + t) * Hq + head;
         const float inv = (lRun[r] > 0.0) ? 1.0 / lRun[r] : 0.0;
         [[unroll]] for (uint tt = 0; tt < DT; tt++)

@@ -32,8 +32,8 @@ inline Reshape::Reshape(std::vector<int64_t> dims, uint32_t trailingAxes)
 : dims_(std::move(dims))
 , trailingAxes_(trailingAxes)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
 }
 
 inline void Reshape::prepare()

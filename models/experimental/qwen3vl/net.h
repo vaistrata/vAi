@@ -23,22 +23,19 @@
 namespace model::experimental::qwen3vl {
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - Qwen3-VL (2B / 4B / 8B) - a ViT with DeepStack taps and the Qwen3 decoder
-/////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
     const char* variant;                   // checkpoint folder under data/ckpts/qwen3vl/qwen/
-    uint32_t patchSize = 16;               // pixels per patch side
+    uint32_t patchSize = 16;
     uint32_t mergeSize = 2;                // patches per image token side
-    uint32_t vocabSize = 151936;           // tokenizer vocabulary
+    uint32_t vocabSize = 151936;
     uint32_t imageTokenId = 151655;        // <|image_pad|>, one placeholder per image token
     uint32_t maxTrainedContext = 262144;   // the trained context, which caps the KV cache
     std::array<uint32_t, 3> deepstack;     // the vision blocks feeding decoder blocks 0, 1 and 2
     bool tiedHead;                         // lmHead shares the token embedding's weights
 
-    vai::TransformerConfig vision;     // the vision tower
-    vai::TransformerConfig language;   // the language decoder
+    vai::TransformerConfig vision;
+    vai::TransformerConfig language;
 
     static constexpr ModelConfig _2B()
     {
@@ -72,8 +69,8 @@ struct ModelConfig
     }
 
 private:
-    // A ViT with 16 heads and the axial 2D RoPE over mergeSize x mergeSize tiles. The
-    // image size is the run's, so the weights pin none.
+    // The axial 2D RoPE's tiles are mergeSize x mergeSize. The image size is the run's,
+    // so the weights pin none.
     static constexpr vai::TransformerConfig vm(uint32_t nBlocks, uint32_t embedDim, uint32_t ffnHiddenDim)
     {
         return {
@@ -92,8 +89,6 @@ private:
         };
     }
 
-    // Qwen3's decoder: 128-wide heads over 8 KV heads, QK-normed, SwiGLU, and the
-    // interleaved MRoPE.
     static constexpr vai::TransformerConfig lm(
         uint32_t nBlocks, uint32_t embedDim, uint32_t numQHeads, uint32_t ffnHiddenDim)
     {
@@ -173,7 +168,7 @@ struct Net : public vai::NeuralNet
 
         // clang-format off
         input("inTokenIds") - embedding -   "in0"/imageCopy;
-        input("inImages") - visionEncoder - "in1"/imageCopy;
+        input("inImages") - visionEncoder - "src"/imageCopy;
         imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 
         for (size_t j = 0; j < modelCfg.deepstack.size(); ++j)
@@ -296,11 +291,13 @@ private:
         return device().createBuffer({
             .size = words * sizeof(uint32_t),
             .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-            .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT,
+            .reqMemProps =
+                eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
+                eva::MEMORY_PROPERTY::HOST_COHERENT,
         });
     }
 
-    // The caches advance their counts on the GPU, one forward after another.
+    // Each call continues after the cached tokens: the caches advance their counts on the GPU.
     void step(const vai::Tensor& inImages, const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
         tokensSoFar_ += inTokenIds.shape()[0];

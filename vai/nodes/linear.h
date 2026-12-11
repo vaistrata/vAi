@@ -54,15 +54,15 @@ namespace vai::node {
   residual live in that reduce pass, unless linear-cm-amd fuses them into an
   unsplit tile.
 
-  O = s · activation(I · Wᵀ + bias) + R      residualOrder AfterActivation
-  O = s · activation(I · Wᵀ + bias + R)      residualOrder BeforeActivation
+  O = s · activation(I · Wᵀ + bias) + R
 
   s is Config::scalarScale (e.g. dt of an Euler step x + dt · v), 1 by default.
 
-  "bias" (its own dtype) is a parameter and "residual" R (oDtype) an input. Each is
-  [M, N] or rows that repeat over M: [N], or one image's position table under
-  a batch. The "bias" slot always exists; the bias applies only when the
-  weight loader filled it.
+  "bias" (its own dtype) is a parameter the weight loader fills, or an input once
+  wired (e.g. a per-step row added ahead of the activation); "residual" R (oDtype)
+  is an input. Each is [M, N] or rows that repeat over M: [N], or one image's
+  position table under a batch. Both slots always exist and apply only when
+  filled or wired.
 =============================================================================*/
 class Linear : public vai::Node
 {
@@ -168,7 +168,6 @@ public:
         vai::Dtype accType = vai::Dtype::None;
         vai::Dtype biasDtype = vai::Dtype::None;
         vai::ActType actType = vai::ActType::None;
-        vai::ResidualOrder residualOrder = vai::ResidualOrder::AfterActivation;
 
         bool operator==(const StrixTile&) const = default;
     };
@@ -309,8 +308,6 @@ public:
         uint32_t inDim;
         uint32_t outDim;
 
-        bool acceptResidual = false;   // input "residual"
-        vai::ResidualOrder residualOrder = vai::ResidualOrder::AfterActivation;
         // The activation on the output, or under glu on the gate.
         vai::ActType actType = vai::ActType::None;
         float scalarScale = 1.0f;   // s, right after the activation
@@ -328,8 +325,10 @@ public:
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    // The weight loader filled "bias"; fixed once the weights are up.
+    // The weight loader filled "bias", or the graph wires it.
     bool hasBias() const { return (*this)["bias"].validShape(); }
+    // The graph wires "residual"; fixed once the net is built.
+    bool hasResidual() const { return (*this)["residual"].validShape(); }
 
     void setAccDtype(vai::Dtype dtype, vai::DtypeKey) { accDtype_ = dtype; }
 
@@ -363,7 +362,7 @@ private:
     // (A GLU's activation is on its gate, not on the output.)
     bool plainOutput() const
     {
-        return !hasBias() && !config_.acceptResidual && (config_.glu || config_.actType == vai::ActType::None) &&
+        return !hasBias() && !hasResidual() && (config_.glu || config_.actType == vai::ActType::None) &&
                config_.scalarScale == 1.0f;
     }
 
@@ -2620,14 +2619,14 @@ inline uint32_t selectLinearSlabWgSize(uint32_t K, uint32_t N, uint32_t sgSize, 
 inline Linear::Linear(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("weight", NodeSlot::persistent);
-    addSlot("partial", NodeSlot::temporary);   // assigned only when the reduce pass runs
-    addSlot("inputF16", NodeSlot::temporary);   // assigned only when Xe3 casts an fp32 I (xe3CastInput_)
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("weight", NodeSlot::Persistent);
+    addSlot("partial", NodeSlot::Temporary);    // assigned only when the reduce pass runs
+    addSlot("inputF16", NodeSlot::Temporary);   // assigned only when Xe3 casts an fp32 I (xe3CastInput_)
 
-    addSlot("bias", NodeSlot::persistent);
-    if (config_.acceptResidual) addSlot("residual", NodeSlot::input);
+    addSlot("bias", NodeSlot::PersistentOrInput);
+    addSlot("residual", NodeSlot::Input);
 }
 
 inline bool Linear::weightPackedIntel() const
@@ -2810,9 +2809,8 @@ inline void Linear::addStoreConstants(
     spec.addConstant(eva::constant_id<SPEC_ID_HAS_BIAS>(hasBias() ? 1u : 0u));
     spec.addConstant(eva::constant_id<SPEC_ID_BIAS_ELEMS>(biasElems));
     spec.addConstant(eva::constant_id<SPEC_ID_TYPE_B>(bDtype == Dtype::None ? Dtype::Fp32 : bDtype));
-    spec.addConstant(eva::constant_id<SPEC_ID_HAS_RESIDUAL>(config_.acceptResidual ? 1u : 0u));
+    spec.addConstant(eva::constant_id<SPEC_ID_HAS_RESIDUAL>(hasResidual() ? 1u : 0u));
     spec.addConstant(eva::constant_id<SPEC_ID_RESIDUAL_ELEMS>(residualElems));
-    spec.addConstant(eva::constant_id<SPEC_ID_RESIDUAL_ORDER>((uint32_t)config_.residualOrder));
     spec.addConstant(eva::constant_id<SPEC_ID_SCALE_BITS>(std::bit_cast<uint32_t>(config_.scalarScale)));
     spec.addConstant(eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t)config_.actType));
 }
@@ -2870,7 +2868,7 @@ inline void Linear::prepare()
     uint32_t N = config_.outDim;
     uint32_t K = config_.inDim;
     VAI_ASSERT(inTen.shape().back() == K);
-    VAI_ASSERT(!config_.glu || (N % 2u == 0u && !config_.acceptResidual && config_.scalarScale == 1.0f));
+    VAI_ASSERT(!config_.glu || (N % 2u == 0u && !hasResidual() && config_.scalarScale == 1.0f));
 
     const Dtype iDtype = inTen.dtype();
     const AmdLinearDevice chip = amdLinearDevice(device());
@@ -2915,7 +2913,7 @@ inline void Linear::prepare()
     }
 
     uint32_t residualElems = 0;
-    if (config_.acceptResidual)
+    if (hasResidual())
     {
         const Tensor& rTen = (*this)["residual"];
         VAI_ASSERT(rTen.dtype() == oDtype);
@@ -2954,9 +2952,8 @@ inline void Linear::prepare()
                 eva::constant_id<3>(wgN),                             // wgN
                 eva::constant_id<4>(hasBias() ? 1u : 0u),             // hasBias
                 eva::constant_id<5>(biasElems),                       // bias repeat (0: covers O)
-                eva::constant_id<6>(config_.acceptResidual ? 1u : 0u),   // hasResidual
+                eva::constant_id<6>(hasResidual() ? 1u : 0u),         // hasResidual
                 eva::constant_id<7>(residualElems),                   // residual repeat (0: covers O)
-                eva::constant_id<8>((uint32_t) config_.residualOrder),   // residualOrder
                 eva::constant_id<9>(bDtype),                          // typeB (bias)
                 eva::constant_id<10>(config_.glu ? 1u : 0u),          // glu
                 eva::constant_id<11>(layout),                         // weightLayout
@@ -3170,13 +3167,12 @@ inline void Linear::prepare()
                 a.fused =
                     !radv && splitCount == 1 && !plainOutput() && !config_.glu;   // the GLU goes to the reduce pass
                 a.hasBias = hasBias();
-                a.hasResidual = config_.acceptResidual;
+                a.hasResidual = hasResidual();
                 a.biasDtype = bDtype;
                 a.biasRepeat = biasElems;
                 a.residualRepeat = residualElems;
                 a.scaleBits = std::bit_cast<uint32_t>(config_.scalarScale);
                 a.actType = config_.actType;
-                a.residualOrder = config_.residualOrder;
                 a.loadWidth = amdStrixLoadWidth(K, t.wgK, splitSize);
                 // The schedule options need Fragments weights and whole k-blocks.
                 if (a.weights != WeightLayout::Fragments || a.loadWidth != 1)
@@ -3188,7 +3184,7 @@ inline void Linear::prepare()
             // The locked cooperative matrix shape may only support FP32 accumulation.
             const Dtype acc = t.tK && amd ? Dtype::Fp32 : cmAccDtype;
             const bool fullResidual =
-                splitCount == 1 && config_.acceptResidual && residualElems == 0 && !hasBias() &&
+                splitCount == 1 && hasResidual() && residualElems == 0 && !hasBias() &&
                 config_.actType == vai::ActType::None && config_.scalarScale == 1.0f;
             const bool laneGate =
                 amd && !strix && t.tM == 16 && t.tN == 16 && t.tK == 16 && !config_.splitSize && acc == Dtype::Fp32 &&
@@ -3298,7 +3294,6 @@ inline void Linear::prepare()
                         spec.addConstant(eva::constant_id<17>(a.biasRepeat));                // biasElems
                         spec.addConstant(eva::constant_id<18>(uint32_t(a.hasResidual)));     // hasResidual
                         spec.addConstant(eva::constant_id<19>(a.residualRepeat));            // residualElems
-                        spec.addConstant(eva::constant_id<20>(uint32_t(a.residualOrder)));   // residualOrder
                         spec.addConstant(eva::constant_id<21>(a.scaleBits));                 // scaleBits
                         spec.addConstant(eva::constant_id<22>(a.schedule));                  // schedule
                         // The KN schedule bakes N and K.
@@ -3411,9 +3406,8 @@ inline void Linear::prepare()
             pipeReduce = pipelinePool().request("linear-reduce", {
                 eva::constant_id<0>(hasBias() ? 1u : 0u),                // hasBias
                 eva::constant_id<1>(biasElems),                          // bias repeat (0: covers O)
-                eva::constant_id<2>(config_.acceptResidual ? 1u : 0u),   // hasResidual
+                eva::constant_id<2>(hasResidual() ? 1u : 0u),            // hasResidual
                 eva::constant_id<3>(residualElems),                      // residual repeat (0: covers O)
-                eva::constant_id<4>((uint32_t) config_.residualOrder),   // residualOrder
                 eva::constant_id<5>(bDtype),                             // typeB (bias)
                 eva::constant_id<6>(r.gluBlock),                         // gluBlock
                 eva::constant_id<SPEC_ID_TYPE_O>(oDtype),        // typeO (O, P & residual)
@@ -3449,7 +3443,7 @@ inline void Linear::run(eva::CommandBuffer cmdBuff)
     uint32_t N = config_.outDim;
     uint32_t K = config_.inDim;
 
-    auto rBuf = config_.acceptResidual ? (*this)["residual"].buffer() : eva::Buffer();
+    auto rBuf = hasResidual() ? (*this)["residual"].buffer() : eva::Buffer();
 
     // Slab path: bias / activation / the residual are fused in the kernel, so
     // neither the split-K partial buffer nor the reduce pass runs. M is baked
@@ -3532,13 +3526,11 @@ inline void Linear::run(eva::CommandBuffer cmdBuff)
                 .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / f16Buf / eva::SYNC_SCOPE::COMPUTE_READ);
             inBuf = f16Buf;
         }
-        set.write(
-            { dst, inBuf, wBuf, dst, hasBias() ? (*this)["bias"].buffer() : dst, config_.acceptResidual ? rBuf : dst });
+        set.write({ dst, inBuf, wBuf, dst, hasBias() ? (*this)["bias"].buffer() : dst, hasResidual() ? rBuf : dst });
     }
     // linear-cm-amd, linear-tile-intel, linear-tile, linear-cm: 3 / 4 the epilogue's bias / residual.
     else if (amdKernel || intel_ || !pipeParamsTile.kTailMasked)
-        set.write(
-            { dst, inBuf, wBuf, hasBias() ? (*this)["bias"].buffer() : dst, config_.acceptResidual ? rBuf : dst });
+        set.write({ dst, inBuf, wBuf, hasBias() ? (*this)["bias"].buffer() : dst, hasResidual() ? rBuf : dst });
     else   // linear-cm-nv
         set.write({ dst, inBuf, wBuf });
     cmdBuff.bindPipeline(pipeTile).bindDescSets({ set }).setPushConstants(0, constantsSize, constants);

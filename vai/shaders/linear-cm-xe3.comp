@@ -120,10 +120,10 @@ layout(push_constant) uniform PushConstants {
     uint ldkI;        // row pitch of I in elements (>= K)
     uint ldnW;        // pitch of W's k rows in elements (>= N)
     // oPerm: product g = oG0 + z is (sequence g / oHkv, KV head g % oHkv), and its row m is
-    // (head oH0 + m / oTq of that KV head's, token m % oTq): O is [sequence, token, head].
+    // (token oT0 + m / G, head m % G of that KV head's), G = oHq / oHkv: O is [sequence, token, head].
     uint oTq;
     uint oHq;
-    uint oH0;
+    uint oT0;
     uint oHkv;
     uint oG0;
     uint iBatch;      // batch: rows of I and of W from one product to the next
@@ -272,7 +272,7 @@ void main()
 
     // C[r][lane] = O[m + r][n + lane]; partials to P[z].
     const uint zOff = gl_WorkGroupID.z * M * N;
-    const uint oG = oG0 + gl_WorkGroupID.z;
+    const uint oG = oG0 + gl_WorkGroupID.z, oGs = oHq / oHkv;
     [[unroll]] for (uint i = 0; i < uM; i++)
         [[unroll]] for (uint j = 0; j < uN; j++)
         {
@@ -282,7 +282,7 @@ void main()
                 const uint m = m0 + i * TM + r;
                 if (m < M && n < N)
                     writeO((oPerm == 0u) ? zOff + m * N + n
-                                         : (((oG / oHkv) * oTq + m % oTq) * oHq + (oG % oHkv) * (oHq / oHkv) + oH0 + m / oTq) * N + n,
+                                         : (((oG / oHkv) * oTq + oT0 + m / oGs) * oHq + (oG % oHkv) * oGs + m % oGs) * N + n,
                            (oScale == 0u) ? linearStore(m * N + n, ACC(i * uN + j, r))   // the identity unless Linear's epilogue is on
                                           : ACC(i * uN + j, r) * bL[gl_WorkGroupID.z * M + m]);
             }

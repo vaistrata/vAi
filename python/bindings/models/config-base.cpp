@@ -28,6 +28,7 @@ void bindModelConfigs(nb::module_& m)
                uint32_t ffn_hidden_dim,
                vai::ActType ffn_act_type,
                float norm_eps,
+               bool final_norm,
                bool with_qk_norm,
                std::optional<vai::RopeConfig>
                    rope_cfg) {
@@ -43,6 +44,7 @@ void bindModelConfigs(nb::module_& m)
                     .ffnHiddenDim = ffn_hidden_dim,
                     .ffnActType = ffn_act_type,
                     .normEps = norm_eps,
+                    .finalNorm = final_norm,
                     .withQkNorm = with_qk_norm,
                     .ropeCfg = rope_cfg,
                 };
@@ -56,6 +58,7 @@ void bindModelConfigs(nb::module_& m)
             nb::arg("ffn_hidden_dim"),
             nb::arg("ffn_act_type"),
             nb::arg("norm_eps") = 1e-5f,
+            nb::arg("final_norm") = true,
             nb::arg("with_qk_norm") = false,
             nb::arg("rope_cfg") = nb::none(),
             "Keyword-only, the defaults the C++ struct has: num_q_heads None is "
@@ -72,6 +75,7 @@ void bindModelConfigs(nb::module_& m)
                 "The FFN's activation (its GLU variant when the FFN is gated).")
         .def_rw(
             "norm_eps", &vai::TransformerConfig::normEps, "Epsilon of every norm in the stack, the QK norm included.")
+        .def_rw("final_norm", &vai::TransformerConfig::finalNorm, "A norm closes the stack.")
         .def_rw("with_qk_norm", &vai::TransformerConfig::withQkNorm, "Per-head RMS norm on Q and K, before RoPE.")
         .def_rw(
             "rope_cfg",

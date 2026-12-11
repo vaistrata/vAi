@@ -48,8 +48,8 @@ inline Argmax::Argmax() : Argmax(Config()) {}
 inline Argmax::Argmax(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0",  NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
 }
 
 inline void Argmax::prepare()

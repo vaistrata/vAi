@@ -58,7 +58,7 @@ In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [N
 
 ```cpp
 input("inTokenIds") - embedding -                           "in0"/imageCopy;
-input("inImages") - visionEncoder - projector - imageRows - "in1"/imageCopy;
+input("inImages") - visionEncoder - projector - imageRows - "src"/imageCopy;
 imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
@@ -89,7 +89,7 @@ input - norm1 - mhAttn - norm2 - lastRow - gate/"then" - norm3 - ffn - norm4;
 input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
 ```
 
-Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output (`norm2`, `norm4`). The output norms accept the residual through `acceptResidual` and add it after normalizing, within the kernel and without a separate `Add`.
+Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output (`norm2`, `norm4`). The output norms take the residual through their `residual` slot and add it after normalizing, within the kernel and without a separate `Add`.
 `lastRow` and `gate` exist only in the last block. `lastRow` sends only the last row, which determines the next token, to the FFN. `gate` closes for a chunk that produces no token and skips the computation from `norm3` on.
 
 #### MultiHeadAttention
@@ -97,9 +97,9 @@ Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output 
 With GQA, K and V are projected into fewer heads than the queries (`H == 8`, `Hkv == 4` in 4B). RoPE applies only to Q and K; V passes through unchanged.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ                         - "Q"/attn;
-input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 Gemma 3 creates `normQ` and `normK`, which RMS-normalize Q and K per head before RoPE. `projOut` does not take the residual; `norm2` adds it.

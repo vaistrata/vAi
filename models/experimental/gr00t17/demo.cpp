@@ -1,11 +1,11 @@
 /*=============================================================================
   Written by   oneway@vaistrata.com
-  Task         GR00T N1.7 — turns two camera views at two moments, a task and the
-               robot's state into one action chunk, profiles the prefill and the
-               denoise.
+  Task         GR00T N1.7 on two nets — turns three camera views at two moments, a
+               task and the robot's state into one action chunk, then times
+               prefill - decode rounds: nothing re-records between them.
   Assets       data/tokenizers/qwen3vl/tokenizer.json
                  from  huggingface.co/Qwen/Qwen3-VL-2B-Instruct (Cosmos-Reason2-2B keeps it)
-               data/images/cam_high.jpg, cam_left_wrist.jpg
+               data/images/cam_high.jpg, cam_left_wrist.jpg, cam_right_wrist.jpg
                  from  huggingface.co/datasets/suz22/RoboTwin_clean
 =============================================================================*/
 
@@ -57,7 +57,8 @@ void setProfileTags(gr00t::Net& net)
     vision.patchEmbed.project.setProfileTag(lin("Vision", vision.patchEmbed.K, Dv));
     vision.posEmbed.setProfileTag("Vision.PosEmbed");
 
-    vision.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
+    if (auto& norm = vision.encoder.finalNorm)
+        norm->setProfileTag("Vision.LayerNorm");
     vision.connector.projector.fc1.setProfileTag(lin("Vision", 4 * Dv, 4 * Dv));
     vision.connector.projector.fc2.setProfileTag(lin("Vision", 4 * Dv, D));
     for (auto& c : vision.deepConnectors)
@@ -78,13 +79,9 @@ void setProfileTags(gr00t::Net& net)
     for (auto& b : net.languageEncoder.blocks)
     {
         b.norm1.setProfileTag("Language.RmsNorm");
-        b.mhAttn.projQ.setProfileTag(lin("Language", D, Dq));
-        b.mhAttn.projK.setProfileTag(lin("Language", D, Dkv));
-        b.mhAttn.projV.setProfileTag(lin("Language", D, Dkv));
-        if (b.mhAttn.normQ)
-            b.mhAttn.normQ->setProfileTag("Language.RmsNorm.QK");
-        if (b.mhAttn.normK)
-            b.mhAttn.normK->setProfileTag("Language.RmsNorm.QK");
+        b.mhAttn.projQKV.setProfileTag(lin("Language", D, Dq + 2 * Dkv));
+        if (b.mhAttn.normQK)
+            b.mhAttn.normQK->setProfileTag("Language.RmsNorm.QK");
         if (b.mhAttn.cacheMgr)
             b.mhAttn.cacheMgr->setProfileTag("Language.CacheManager");
         b.mhAttn.attn.setProfileTag("Language.Attn");
@@ -97,18 +94,17 @@ void setProfileTags(gr00t::Net& net)
     for (auto& add : net.languageEncoder.deepAdds)
         add.setProfileTag("Language.IndexAdd");
     net.embedding.setProfileTag("Language.Embedding");
-    net.languageEncoder.finalNorm.setProfileTag("Language.RmsNorm");
 
     // The action head's pass over the backbone tokens, and what the prefill leaves the steps
     const uint32_t Dvl = modelCfg.context.embedDim;
     const uint32_t Dvlff = modelCfg.context.ffnHiddenDim;
-    net.vlSelfAttention.norm.setProfileTag("VL.LayerNorm");
+    net.vlln.setProfileTag("VL.LayerNorm");
     for (auto& b : net.vlSelfAttention.blocks)
     {
         b.norm1.setProfileTag("VL.LayerNorm");
-        b.mhAttn.projQ.setProfileTag(lin("VL", Dvl, Dvl));
-        b.mhAttn.projK.setProfileTag(lin("VL", Dvl, Dvl));
-        b.mhAttn.projV.setProfileTag(lin("VL", Dvl, Dvl));
+        b.mhAttn.projQKV.setProfileTag(lin("VL", Dvl, 3 * Dvl));
+        if (b.mhAttn.cacheMgr)
+            b.mhAttn.cacheMgr->setProfileTag("VL.CacheManager");
         b.mhAttn.attn.setProfileTag("VL.Attn");
         b.mhAttn.projOut.setProfileTag(lin("VL", Dvl, Dvl));
         b.norm2.setProfileTag("VL.LayerNorm");
@@ -120,12 +116,10 @@ void setProfileTags(gr00t::Net& net)
 
     const uint32_t Da = modelCfg.action.embedDim;
     const uint32_t Daff = modelCfg.action.ffnHiddenDim;
-    for (auto& kv : net.crossKv)
+    for (auto* kv : { &net.textKv, &net.imageKv })
     {
-        kv.projK.setProfileTag(lin("VL", Dvl, Da));
-        kv.projV.setProfileTag(lin("VL", Dvl, Da));
-        kv.perK.setProfileTag("VL.Permute");
-        kv.perV.setProfileTag("VL.Permute");
+        kv->proj.setProfileTag(lin("VL", Dvl, kv->proj.config_.outDim));
+        kv->perKV.setProfileTag("VL.Permute");
     }
     net.stateEncoder.fc1.setProfileTag(lin("State", modelCfg.stateDim, modelCfg.hiddenDim));
     net.stateEncoder.fc2.setProfileTag(lin("State", modelCfg.hiddenDim, Da));
@@ -136,9 +130,9 @@ void setProfileTags(gr00t::Net& net)
         b.norm1.setProfileTag("Action.LayerNorm");
         if (b.selfAttn)
         {
-            b.selfAttn->projQ.setProfileTag(lin("Action", Da, Da));
-            b.selfAttn->projK.setProfileTag(lin("Action", Da, Da));
-            b.selfAttn->projV.setProfileTag(lin("Action", Da, Da));
+            b.selfAttn->projQKV.setProfileTag(lin("Action", Da, 3 * Da));
+            if (b.selfAttn->cacheMgr)
+                b.selfAttn->cacheMgr->setProfileTag("Action.CacheManager");
             b.selfAttn->attn.setProfileTag("Action.Attn");
             b.selfAttn->projOut.setProfileTag(lin("Action", Da, Da));
         }
@@ -154,23 +148,40 @@ void setProfileTags(gr00t::Net& net)
         b.ffn.fc2.setProfileTag(lin("Action", Daff, Da));
     }
     net.actionDiT.finalNorm.setProfileTag("Action.LayerNorm");
-    net.actionDiT.projOut.setProfileTag(lin("Action", Da, modelCfg.hiddenDim));
 
     net.stepTable.setProfileTag("Action.CyclicTableReader");
-    net.actionEncoder.w1.setProfileTag(lin("Action", modelCfg.actionDim, Da));
-    net.actionEncoder.w2.setProfileTag(lin("Action", Da, Da));
-    net.actionEncoder.w3.setProfileTag(lin("Action", Da, Da));
+    net.actionEncoder.fc1.setProfileTag(lin("Action", modelCfg.actionDim, Da));
+    net.actionEncoder.fc2.setProfileTag(lin("Action", Da, Da));
     net.catStateActions.setProfileTag("Action.Concat");
-    net.actionDecoder.setProfileTag(lin("Action", modelCfg.hiddenDim, modelCfg.hiddenDim));
-    net.velocityHead.setProfileTag("Action.VelocityHead");
+    net.actionDecoder.fc1.setProfileTag(lin("Action", Da, modelCfg.hiddenDim));
+    net.actionDecoder.fc2.setProfileTag("Action.VelocityHead");
 }
+
+
+// Earlier frames first, then the current ones; within a moment, cameras in Embodiment::cameras order.
+// clang-format off
+const char* gFramePaths[] = {
+    VAI_DATA_DIR "/images/cam_high.jpg",
+    VAI_DATA_DIR "/images/cam_left_wrist.jpg",
+    VAI_DATA_DIR "/images/cam_right_wrist.jpg",
+    VAI_DATA_DIR "/images/cam_high.jpg",
+    VAI_DATA_DIR "/images/cam_left_wrist.jpg",
+    VAI_DATA_DIR "/images/cam_right_wrist.jpg",
+};
+// clang-format on
 
 
 int main()
 {
     // Construct model
-    constexpr auto modelCfg = gr00t::ModelConfig::get("oxe_droid_relative_eef_relative_joint");
+    constexpr auto modelCfg = gr00t::ModelConfig::get("xdof_relative_eef_relative_joint");
     printf("Loading GR00T-N1.7-%s model...\n", modelCfg.variant);
+
+    constexpr gr00t::Embodiment emb = modelCfg.embodiment;
+    static_assert(
+        emb.frameCount() == sizeof(gFramePaths) / sizeof(gFramePaths[0]),
+        "gFramePaths must hold every frame of the embodiment");
+
     // clang-format off
     gr00t::Net net({
         .wDefaultDtype = Dtype::Fp16,
@@ -190,24 +201,14 @@ int main()
     // Load tokenizer
     utils::Tokenizer tokenizer(VAI_DATA_DIR "/tokenizers/qwen3vl/tokenizer.json");
 
-    // Frames in time order, the views of one moment together. The embodiment reads its
-    // two views 15 steps back and now; this demo has one moment, so both moments show it.
-    static_assert(modelCfg.embodiment.frameCount() == 4, "This demo expects 4 frames in the embodiment");
-    const gr00t::Embodiment& emb = modelCfg.embodiment;
-    const std::vector<std::string> imagePaths = {
-        VAI_DATA_DIR "/images/cam_high.jpg",
-        VAI_DATA_DIR "/images/cam_left_wrist.jpg",
-        VAI_DATA_DIR "/images/cam_high.jpg",
-        VAI_DATA_DIR "/images/cam_left_wrist.jpg",
-    };
-    const uint32_t B = (uint32_t)imagePaths.size();
+    const uint32_t B = emb.frameCount();
     const uint32_t C = 3;
 
     // Preprocess the frames and stack them into [B, C, H, W]
     for (uint32_t k = 0; k < B; ++k)
-        printf("Loading image %u: %s\n", k, imagePaths[k].c_str());
-    gr00t::Frames frames = gr00t::loadFrames(imagePaths, emb);
-    const uint32_t tokensPerImage = (frames.width / 32) * (frames.height / 32);
+        printf("Loading image %u: %s\n", k, gFramePaths[k]);
+    gr00t::Frames frames = gr00t::loadFrames({ std::begin(gFramePaths), std::end(gFramePaths) }, emb);
+    const uint32_t tokensPerImage = modelCfg.tokensPerImage();
 
     // The state is the robot's normalized state, padded to stateDim.
     std::vector<float> states(modelCfg.stateDim, 0.0f);
@@ -215,10 +216,10 @@ int main()
         states[i] = 0.1f * (i + 1);
 
     // Prepare prompt and encode it to token ids
-    std::string task = "Take the shoe with patterned bottom from the table and place it on the mat";
-    printf("\nEmbodiment: %s\nTask: \"%s\"\n", emb.name, task.c_str());
-    std::string prompt = gr00t::expandImagePlaceholders(
-        gr00t::chatPrompt(gr00t::formalizeLanguage(task), emb.frameCount()), tokensPerImage);
+    std::string prompt = "Take the shoe with patterned bottom from the table and place it on the mat";
+    printf("\nEmbodiment: %s\nTask: \"%s\"\n", emb.name, prompt.c_str());
+    prompt = gr00t::expandImagePlaceholders(
+        gr00t::chatPrompt(gr00t::formalizeLanguage(prompt), emb.frameCount()), tokensPerImage);
     std::vector<int> ids = tokenizer.encode(prompt);
     const uint32_t promptLength = (uint32_t)ids.size();
 
@@ -238,42 +239,22 @@ int main()
 
     net.resetProfileRecords();
 
-    // Prefill — every frame and the prompt in one forward pass, leaving the DiT its context.
+    // Rounds — prefill then denoise, as a control loop runs them. Each net keeps
+    // its recording, so a round costs its GPU time alone.
+    for (uint32_t round = 0; round < 3; ++round)
     {
-        utils::TimeChecker totalTimer(
-            "\n"
-            "────────────────────────────────────────\n"
-            "▶ Prefill {} image + {} text tokens in {}ms \n"
-            "────────────────────────────────────────",
-            B * tokensPerImage,
-            promptLength - B * tokensPerImage);
+        nextAction.setFloats(gr00t::sampleNoise(size_t(modelCfg.actionChunk) * modelCfg.actionDim, 0));
 
-        net.prefill(inImages, promptTokenIds, inState);
+        utils::TimeChecker roundTimer("▶ Round {}: prefill + denoise in {}ms", round);
 
-        net.sync();   // this sync is not necessary, but it is here to measure the prefill time.
+        net.predict(inImages, promptTokenIds, inState, &nextAction);
+
+        net.sync();
     }
 
-    net.printProfile();
-
-    // Denoise — Euler from noise at t = 0 up to the action chunk at t = 1.
-    nextAction.setFloats(gr00t::sampleNoise(size_t(modelCfg.actionChunk) * modelCfg.actionDim, 0));
-    {
-        const uint32_t steps = net.runtimeCfg.denoiseSteps;
-
-        utils::TimeChecker totalTimer(
-            "\n"
-            "────────────────────────────────────────\n"
-            "▶ Denoise {} steps over a {}-step chunk in {}ms \n"
-            "────────────────────────────────────────",
-            steps,
-            modelCfg.actionChunk);
-
-        net.decode(&nextAction);
-
-        net.sync();   // this sync is not necessary, but it is here to measure the denoise time.
-    }
-
-    net.printProfile();
+    // Per-node GPU time over the rounds: one prefill per iter, one denoise step per iter.
+    net.prefillNet.printProfile();
+    net.decodeNet.printProfile();
 
     // Print the chunk — the first few steps and dims, still normalized.
     printf("\n=== Action chunk (%u steps x %u dims) ===\n", modelCfg.actionChunk, modelCfg.actionDim);
@@ -293,3 +274,9 @@ int main()
 
     return 0;
 }
+
+
+/*
+  Reference chunk: models/production/gr00t17/demo.cpp. The two nets run the same
+  graph, so this demo prints the same chunk.
+*/

@@ -17,19 +17,16 @@
 namespace model::experimental::whisper {
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - Whisper (tiny / base / small / medium / large-v3 / large-v3-turbo)
-/////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
     const char* variant;            // checkpoint folder under data/ckpts/whisper/openai/
     uint32_t numMels;               // mel bins of the input spectrogram
-    uint32_t vocabSize;             // tokenizer vocabulary
+    uint32_t vocabSize;
     uint32_t audioContext = 1500;   // encoder positions: 30 s of 10 ms frames, halved by conv2
     uint32_t textContext = 448;     // decoder positions, the learned table's rows
 
-    vai::TransformerConfig encoder;   // the audio encoder
-    vai::TransformerConfig decoder;   // the text decoder
+    vai::TransformerConfig encoder;
+    vai::TransformerConfig decoder;
 
     constexpr uint32_t embedDim() const { return encoder.embedDim; }
     constexpr uint32_t numHeads() const { return encoder.numQHeads; }
@@ -97,7 +94,6 @@ struct ModelConfig
     }
 
 private:
-    // Pre-LayerNorm blocks with exact GELU; head dim is 64 at every size
     static constexpr vai::TransformerConfig lm(uint32_t nBlocks, uint32_t embedDim)
     {
         return {
@@ -117,13 +113,9 @@ struct RuntimeConfig
 };
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// Net - the encoder and the decoder in one graph
-//
 // The encoder runs once per 30 s window; the decoder once per token. Each call feeds
 // only one side's inputs, so only that side runs. The cross K / V are encoder outputs
 // handed to the decoder as inputs, so they stay on the GPU and keep their buffers.
-/////////////////////////////////////////////////////////////////////////////////////////
 struct Net : public vai::NeuralNet
 {
     ModelConfig modelCfg;

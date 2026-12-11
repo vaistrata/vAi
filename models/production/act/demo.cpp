@@ -60,7 +60,8 @@ void setProfileTags(act::Net& net)
     for (auto& b : net.encoder)
     {
         b.mhAttn.projQKV.setProfileTag(lin("Encoder", D, 3 * D));
-        b.mhAttn.perQKV.setProfileTag("Encoder.Permute");
+        if (b.mhAttn.cacheMgr)
+            b.mhAttn.cacheMgr->setProfileTag("Encoder.CacheManager");
         b.mhAttn.attn.setProfileTag("Encoder.Attn");
         b.mhAttn.projOut.setProfileTag(lin("Encoder", D, D));
         b.norm1.setProfileTag("Encoder.LayerNorm");
@@ -96,6 +97,7 @@ int main()
         .actionChunk = 50,
     });
     printf("Loading ACT %s model...\n", modelCfg.variant);
+
     // clang-format off
     act::Net net({
         .wDefaultDtype = Dtype::Fp16,

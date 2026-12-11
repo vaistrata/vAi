@@ -2,8 +2,8 @@
  attention-softmax-xe3.comp: the softmax between Q K^T and P V (Attention's
      Xe3 path), one row a workgroup of one subgroup
 
-     S [M, ld] fp32: row m = (head, token t = m % Tq) of Q K^T against every
-                     key row
+     S [M, ld] fp32: Q K^T against every key row, products of productRows
+                     rows; row m of a product holds token t0 + m / perToken
      P [M, ld] fp16: exp(scale * (S - row max)) over the keys the query may
                      read, [keyStart, keyEnd), 0 elsewhere
      L [M] fp32:     1 / the row's sum of P as stored, which the P V product
@@ -42,6 +42,9 @@ layout(push_constant) uniform PushConstants {
     uint ld;      // pitch of S and P in elements
     float scale;
     uint gridX;   // workgroups along x, so the y fold can be undone
+    uint productRows;   // rows of one product
+    uint perToken;      // a product's rows of one token
+    uint t0;            // the chunk's first token
 };
 
 #define CAUSAL_MASK_BINDING 3
@@ -57,7 +60,7 @@ void main()
     const uint row = gl_WorkGroupID.y * gridX + gl_WorkGroupID.x;
     if (row >= M) return;
     const uint lane = gl_LocalInvocationID.x;
-    const uint t = row % Tq;
+    const uint t = t0 + (row % productRows) / perToken;
     const uint keys = (hasKeyCount != 0u) ? keyCountValue : kvRows;
 
     // attention.comp's keyPos / keyStart / keyEnd: queries and keys align at their ends.

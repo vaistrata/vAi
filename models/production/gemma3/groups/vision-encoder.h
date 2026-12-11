@@ -41,7 +41,7 @@ struct Connector : public vai::NodeGroup
     : toGrid({ -1, config.patchesPerSide, config.patchesPerSide, config.base.embedDim })
     , pool({ .kernelSize = config.mergeSize, .stride = config.mergeSize, .channelsLast = true })
     , toTokens({ -1, config.base.embedDim })
-    , tokenNorm({ .eps = config.base.normEps })
+    , tokenNorm({ .eps = config.base.normEps, .inPlace = true })
     , projector({ .inDim = config.base.embedDim, .outDim = config.outDim })
     {
         // clang-format off

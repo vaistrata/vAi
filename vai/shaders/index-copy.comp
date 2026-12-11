@@ -1,7 +1,7 @@
 /*=============================================================================
  index-copy.comp:
-     O[o, index[n], i]  = S[o, n, i]   (accumulate == false: slices scattered along one axis)
-     O[o, index[n], i] += S[o, n, i]   (accumulate == true)
+     O[o, index[n], i]  = Src[o, n, i]   (accumulate == false: slices scattered along one axis)
+     O[o, index[n], i] += Src[o, n, i]   (accumulate == true)
 
  The axis splits both tensors into outer (the axes ahead of it), the axis, and
  inner (the axes behind it). Only the source rows move; the rest of O stays.
@@ -10,7 +10,7 @@
    are touched, and an index past axisSize skips its row.
  - vecElems elements per thread (vec4, vec2 or scalar aliases of each dtype),
    the widest that divides a row, converted when typeO != typeI.
- - Accumulating runs in O's dtype. Its indices must be distinct: two threads adding
+ - Accumulating runs in O's dtype. The index must hold no repeats: two threads adding
    to one element would race.
  - Dispatch (host): dispatch2(rowUnits, rows), x across a row, y one source row.
 =============================================================================*/
@@ -23,9 +23,9 @@
 layout(local_size_x = 64) in;
 
 layout(constant_id = 0) const uint vecElems = 4;            // elements per thread
-layout(constant_id = 1) const bool accumulate = false;      // add S into O instead of writing it
+layout(constant_id = 1) const bool accumulate = false;      // add Src into O instead of writing it
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (in place) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // S (source) dtype
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // Src dtype
 
 layout(set = 0, binding = 0) buffer O_BUF_F32_V4 { vec4  bO_f32_v4[]; };   // O [outer, axisSize, inner]
 layout(set = 0, binding = 0) buffer O_BUF_F32_V2 { vec2  bO_f32_v2[]; };
@@ -34,18 +34,18 @@ layout(set = 0, binding = 0) buffer O_BUF_F16_V4 { f16vec4   bO_f16_v4[]; };
 layout(set = 0, binding = 0) buffer O_BUF_F16_V2 { f16vec2   bO_f16_v2[]; };
 layout(set = 0, binding = 0) buffer O_BUF_F16_V1 { float16_t bO_f16_v1[]; };
 //////////////////////////////////////////////////////////////////////////////
-layout(set = 0, binding = 1) readonly buffer S_BUF_F32_V4 { vec4  bS_f32_v4[]; };   // source S [outer, count, inner]
-layout(set = 0, binding = 1) readonly buffer S_BUF_F32_V2 { vec2  bS_f32_v2[]; };
-layout(set = 0, binding = 1) readonly buffer S_BUF_F32_V1 { float bS_f32_v1[]; };
-layout(set = 0, binding = 1) readonly buffer S_BUF_F16_V4 { f16vec4   bS_f16_v4[]; };
-layout(set = 0, binding = 1) readonly buffer S_BUF_F16_V2 { f16vec2   bS_f16_v2[]; };
-layout(set = 0, binding = 1) readonly buffer S_BUF_F16_V1 { float16_t bS_f16_v1[]; };
+layout(set = 0, binding = 1) readonly buffer SRC_BUF_F32_V4 { vec4  bSrc_f32_v4[]; };   // Src [outer, count, inner]
+layout(set = 0, binding = 1) readonly buffer SRC_BUF_F32_V2 { vec2  bSrc_f32_v2[]; };
+layout(set = 0, binding = 1) readonly buffer SRC_BUF_F32_V1 { float bSrc_f32_v1[]; };
+layout(set = 0, binding = 1) readonly buffer SRC_BUF_F16_V4 { f16vec4   bSrc_f16_v4[]; };
+layout(set = 0, binding = 1) readonly buffer SRC_BUF_F16_V2 { f16vec2   bSrc_f16_v2[]; };
+layout(set = 0, binding = 1) readonly buffer SRC_BUF_F16_V1 { float16_t bSrc_f16_v1[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 2) readonly buffer INDEX_BUF { uint index[]; };       // [count]
 
 layout(push_constant) uniform PushConstants {
     uint rowUnits;   // a row (inner) in vecElems units
-    uint count;      // source indices along the axis
+    uint count;      // source slices along the axis, one index entry each
     uint axisSize;   // the axis as O has it
     uint rows;       // source rows: outer * count
 };
@@ -64,29 +64,29 @@ void main()
     uint s = row * rowUnits + w;
     uint d = (o * axisSize + target) * rowUnits + w;
 
-    bool sF32 = typeI == DTYPE_F32;
+    bool srcF32 = typeI == DTYPE_F32;
     if (typeO == DTYPE_F32 && accumulate)
     {
-        if (vecElems == 4)      bO_f32_v4[d] += sF32 ? bS_f32_v4[s] : vec4(bS_f16_v4[s]);
-        else if (vecElems == 2) bO_f32_v2[d] += sF32 ? bS_f32_v2[s] : vec2(bS_f16_v2[s]);
-        else                    bO_f32_v1[d] += sF32 ? bS_f32_v1[s] : float(bS_f16_v1[s]);
+        if (vecElems == 4)      bO_f32_v4[d] += srcF32 ? bSrc_f32_v4[s] : vec4(bSrc_f16_v4[s]);
+        else if (vecElems == 2) bO_f32_v2[d] += srcF32 ? bSrc_f32_v2[s] : vec2(bSrc_f16_v2[s]);
+        else                    bO_f32_v1[d] += srcF32 ? bSrc_f32_v1[s] : float(bSrc_f16_v1[s]);
     }
     else if (typeO == DTYPE_F32)
     {
-        if (vecElems == 4)      bO_f32_v4[d] = sF32 ? bS_f32_v4[s] : vec4(bS_f16_v4[s]);
-        else if (vecElems == 2) bO_f32_v2[d] = sF32 ? bS_f32_v2[s] : vec2(bS_f16_v2[s]);
-        else                    bO_f32_v1[d] = sF32 ? bS_f32_v1[s] : float(bS_f16_v1[s]);
+        if (vecElems == 4)      bO_f32_v4[d] = srcF32 ? bSrc_f32_v4[s] : vec4(bSrc_f16_v4[s]);
+        else if (vecElems == 2) bO_f32_v2[d] = srcF32 ? bSrc_f32_v2[s] : vec2(bSrc_f16_v2[s]);
+        else                    bO_f32_v1[d] = srcF32 ? bSrc_f32_v1[s] : float(bSrc_f16_v1[s]);
     }
     else if (accumulate)
     {
-        if (vecElems == 4)      bO_f16_v4[d] += sF32 ? f16vec4(bS_f32_v4[s]) : bS_f16_v4[s];
-        else if (vecElems == 2) bO_f16_v2[d] += sF32 ? f16vec2(bS_f32_v2[s]) : bS_f16_v2[s];
-        else                    bO_f16_v1[d] += sF32 ? float16_t(bS_f32_v1[s]) : bS_f16_v1[s];
+        if (vecElems == 4)      bO_f16_v4[d] += srcF32 ? f16vec4(bSrc_f32_v4[s]) : bSrc_f16_v4[s];
+        else if (vecElems == 2) bO_f16_v2[d] += srcF32 ? f16vec2(bSrc_f32_v2[s]) : bSrc_f16_v2[s];
+        else                    bO_f16_v1[d] += srcF32 ? float16_t(bSrc_f32_v1[s]) : bSrc_f16_v1[s];
     }
     else
     {
-        if (vecElems == 4)      bO_f16_v4[d] = sF32 ? f16vec4(bS_f32_v4[s]) : bS_f16_v4[s];
-        else if (vecElems == 2) bO_f16_v2[d] = sF32 ? f16vec2(bS_f32_v2[s]) : bS_f16_v2[s];
-        else                    bO_f16_v1[d] = sF32 ? float16_t(bS_f32_v1[s]) : bS_f16_v1[s];
+        if (vecElems == 4)      bO_f16_v4[d] = srcF32 ? f16vec4(bSrc_f32_v4[s]) : bSrc_f16_v4[s];
+        else if (vecElems == 2) bO_f16_v2[d] = srcF32 ? f16vec2(bSrc_f32_v2[s]) : bSrc_f16_v2[s];
+        else                    bO_f16_v1[d] = srcF32 ? float16_t(bSrc_f32_v1[s]) : bSrc_f16_v1[s];
     }
 }

@@ -39,10 +39,10 @@ enum class ActType : uint32_t {
     Max
 };
 
-// Where Linear and Convolution fold their "residual" in, relative to the activation.
+// Where Convolution and GroupNorm fold their "residual" in, relative to the activation.
 enum class ResidualOrder : uint32_t {
     AfterActivation = 0,    // a following Add (e.g. YOLO's bottleneck)
-    BeforeActivation = 1,   // an Add ahead of the activation (e.g. ResNet's block, pi0's time MLP)
+    BeforeActivation = 1,   // an Add ahead of the activation (e.g. ResNet's block)
 };
 
 // How each rotated pair gets its position; values match rope.comp's POS_*.

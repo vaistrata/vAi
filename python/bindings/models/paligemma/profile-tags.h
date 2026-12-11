@@ -46,7 +46,8 @@ void setProfileTags(paligemma::Net& net)
     }
     net.patchEmbed.perPatches.setProfileTag("Vision.Permute");
     net.patchEmbed.project.setProfileTag(lin("Vision", net.patchEmbed.K, Dv));
-    net.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
+    if (auto& norm = net.encoder.finalNorm)
+        norm->setProfileTag("Vision.LayerNorm");
     net.projector.setProfileTag(lin("Vision", Dv, modelCfg.language.embedDim));
 
     // Text tower — Gemma 2B.
@@ -76,7 +77,8 @@ void setProfileTags(paligemma::Net& net)
         b.ffn.out.setProfileTag(lin("Text", Dff, D));
     }
     net.embedding.setProfileTag("Text.Embedding");
-    net.decoder.finalNorm.setProfileTag("Text.RmsNorm");
+    if (auto& norm = net.decoder.finalNorm)
+        norm->setProfileTag("Text.RmsNorm");
     net.lmHead.setProfileTag(lin("Text", D, V));
     net.topkSampling.setProfileTag("Text.Sampling");
 }

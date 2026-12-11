@@ -24,19 +24,16 @@ using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic>
 using LanguageTransformer = vai::group::Transformer<vai::TransformerType::Default>;
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - PaliGemma (3B, 224 / 448) - SigLIP So400m/14 and the Gemma 2B decoder
-/////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
     const char* variant;                 // checkpoint folder under data/ckpts/paligemma/google/
     uint32_t imageSize;                  // the square image's side, fixed by the position table
-    uint32_t patchSize = 14;             // pixels per patch side
+    uint32_t patchSize = 14;
     uint32_t vocabSize = 257152;         // tokenizer vocabulary: 256000 text, 1024 <loc*> and 128 <seg*>
     uint32_t maxTrainedContext = 8192;   // the trained context, which caps the KV cache
 
-    vai::TransformerConfig vision = common::so400m();        // the vision tower
-    vai::TransformerConfig language = common::gemma("2B");   // the language decoder
+    vai::TransformerConfig vision = common::so400m();
+    vai::TransformerConfig language = common::gemma("2B");
 
     // Soft tokens one image adds to the context.
     constexpr uint32_t numPatches() const { return (imageSize / patchSize) * (imageSize / patchSize); }
@@ -123,7 +120,7 @@ struct Net : public vai::NeuralNet
     }
 
 private:
-    // The caches advance their counts on the GPU, one forward after another.
+    // Each call continues after the cached tokens: the caches advance their counts on the GPU.
     void step(const vai::Tensor& inImage, const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
         vai::TensorRefDict outputs = { { "nextTokenId", nextTokenId } };

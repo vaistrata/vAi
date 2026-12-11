@@ -28,7 +28,6 @@ def test_group_norm_activation_residual():
     check_node(
         lambda: nodes.GroupNormNode(
             groups=4,
-            accept_residual=True,
             residual_order=pyvai.ResidualOrder.BEFORE_ACTIVATION,
             act_type=pyvai.ActType.RELU,
         ),

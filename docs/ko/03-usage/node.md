@@ -25,35 +25,40 @@ lmHead - topkSampling;
 
 | 종류 | 값을 준비하는 주체 | 용도 |
 |---|---|---|
-| `input` | 앞 노드 또는 모델 입력 | 연산에 넣을 값 |
-| `output` | 노드 | 연산 결과 |
-| `persistent` | 사용자 또는 노드 | 가중치와 실행 사이에 유지할 상태 |
-| `temporary` | 노드 | 연산 내부의 작업 공간 |
+| `Input` | 앞 노드 또는 모델 입력 | 연산에 넣을 값 |
+| `Output` | 노드 | 연산 결과 |
+| `Persistent` | 사용자 또는 노드 | 가중치와 실행 사이에 유지할 상태 |
+| `Temporary` | 노드 | 연산 내부의 작업 공간 |
+| `PersistentOrInput` | 사용자 또는 앞 노드 | 가중치로 채우거나 연결로 받는 파라미터 |
 
-### 1.1 `input`
+### 1.1 `Input`
 
 앞 노드의 출력을 연결해 받습니다. 그래프의 시작점에서는 모델 입력으로 넘긴 텐서를 받습니다. Llama의 `lmHead`는 `decoder`의 출력을 `in0`으로 받습니다.
 
-### 1.2 `output`
+### 1.2 `Output`
 
 노드가 `prepare()`에서 결과의 형상(shape)과 dtype을 정하고 텐서를 준비합니다. `run()`은 그 버퍼를 채울 GPU 명령을 기록합니다. `lmHead`의 `out0`은 어휘별 점수이며, 다음 노드인 `topkSampling`의 `in0`으로 이어집니다.
 
-### 1.3 `persistent`
+### 1.3 `Persistent`
 
 가중치처럼 고정된 값이나 KV 캐시처럼 실행 중 바뀌는 상태를 보관합니다.
 
-- 사용자는 `Linear`의 `weight`처럼 연산에 필요한 가중치를 준비합니다. 필요한 가중치가 없으면 노드가 형상을 검증할 때 실패합니다. `bias`처럼 비워 둘 수 있는 슬롯도 있습니다.
+- 사용자는 `Linear`의 `weight`처럼 연산에 필요한 가중치를 준비합니다. 필요한 가중치가 없으면 노드가 형상을 검증할 때 실패합니다.
 - 노드는 자체 상태를 준비합니다. `CacheManager`의 `K_cache`, `V_cache`와 `Rope`의 `freqs`가 그 예입니다. KV 캐시는 이전 토큰의 키와 값을 보관하는 상태이며, `CacheManager`는 `kvCacheSize`가 0보다 크면 생성 시 캐시 텐서를 만듭니다.
 
-`persistent` 슬롯의 값은 명령 기록 뒤에도 남습니다. 다른 종류의 슬롯 값은 기록 뒤 비워지므로, 추론 결과는 [모델 출력](neural-net.md#1-모델-입력과-출력)으로 받습니다.
+`Persistent` 슬롯의 값은 명령 기록 뒤에도 남습니다. 다른 종류의 슬롯 값은 기록 뒤 비워지므로, 추론 결과는 [모델 출력](neural-net.md#1-모델-입력과-출력)으로 받습니다.
 
-### 1.4 `temporary`
+### 1.4 `Temporary`
 
 `Linear`의 `partial`처럼 연산 내부에서 사용하는 작업 공간입니다. 필요한 실행 경로에서만 할당할 수 있으며 그래프 연결에는 쓰지 않습니다.
 
+### 1.5 `PersistentOrInput`
+
+가중치 로더가 채우거나 앞 노드의 출력을 연결해 받는 파라미터입니다. 연결하지 않으면 `Persistent`, 연결하면 `Input`으로 동작합니다. `Linear`의 `bias`와 정규화 노드의 `scale`, `shift`가 이 종류입니다. 로더가 채우지 않고 연결도 하지 않으면 적용하지 않습니다. 연결한 슬롯을 로더도 채우면 그래프를 확정할 때 예외가 발생합니다.
+
 <a id="21-슬롯-이름"></a>
 
-### 1.5 슬롯 이름과 설정
+### 1.6 슬롯 이름과 설정
 
 슬롯 이름은 노드가 생성될 때 정해집니다. 없는 이름으로 접근하면 예외가 발생합니다.
 
@@ -62,7 +67,7 @@ lmHead.slot("weight");   // Linear에 있는 슬롯
 lmHead.slot("scale");    // Linear에 없는 슬롯: 예외
 ```
 
-노드 설정에 따라 슬롯이 달라지기도 합니다. `Linear`의 `residual` 입력은 `acceptResidual`이 켜져 있을 때 생깁니다. `bias` 슬롯은 항상 있지만 가중치가 채워졌을 때만 적용됩니다. Llama의 `lmHead`는 편향을 사용하지 않습니다.
+노드 설정에 따라 슬롯이 달라지기도 합니다. `CacheManager`의 `K_cache`, `V_cache`는 `kvCacheSize`가 0보다 클 때만 생깁니다. `Linear`의 `bias`와 `residual` 슬롯은 항상 있고, `bias`는 값이 있을 때, `residual`은 연결했을 때만 적용됩니다. Llama의 `lmHead`는 편향을 사용하지 않습니다.
 
 기본 제공 노드의 슬롯 구성은 [제공 노드들](../06-nodes.md)의 슬롯 표에 있습니다.
 
@@ -70,7 +75,7 @@ lmHead.slot("scale");    // Linear에 없는 슬롯: 예외
 
 ## 2. 노드의 슬롯 연결
 
-연결 연산자 `-`는 왼쪽의 `output` 슬롯을 오른쪽의 `input` 슬롯에 잇습니다.
+연결 연산자 `-`는 왼쪽의 `Output` 슬롯을 오른쪽의 `Input` 또는 `PersistentOrInput` 슬롯에 잇습니다.
 
 ```cpp
 lmHead/"out0" - "in0"/topkSampling;
@@ -89,7 +94,7 @@ lmHead/"out0" - "in0"/topkSampling;
 | `node/"Y"` | `in0` | `Y` |
 | `"X"/node/"Y"` | `X` | `Y` |
 
-그래서 위 연결은 `lmHead - topkSampling`으로 줄일 수 있습니다. 입력 쪽에는 `input` 슬롯, 출력 쪽에는 `output` 슬롯만 지정합니다.
+그래서 위 연결은 `lmHead - topkSampling`으로 줄일 수 있습니다. 입력 쪽에는 `Input`과 `PersistentOrInput` 슬롯, 출력 쪽에는 `Output` 슬롯만 지정합니다.
 
 <a id="32-슬롯이-여러-개인-경우"></a>
 
@@ -102,7 +107,7 @@ lmHead/"out0" - "in0"/topkSampling;
 실제 Llama의 어텐션에서는 변환과 캐시를 거친 값이 각 슬롯으로 들어갑니다. 다음은 [MultiHeadAttention](../../../vai/groups/multi-head-attention.h)의 연결 끝부분입니다.
 
 ```cpp
-perQ - "Q"/attn;
+splitQ - "Q"/attn;
 cacheMgr/"outK" - "K"/attn;
 cacheMgr/"outV" - "V"/attn;
 ```
