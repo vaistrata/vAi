@@ -434,4 +434,4 @@ See [`node_check.py`](../../../python/tests/node_check.py) for tolerance types a
 
 ### 7.4 Node documentation
 
-Regenerate the documentation as described in [4.4 of Contribution workflow and automated checks](README.md#44-node-documentation), and commit both generated files with the `Node`.
+Regenerate the documentation as described in [4.4 of Contribution workflow and automated checks](../contributing/README.md#44-node-documentation), and commit both generated files with the `Node`.

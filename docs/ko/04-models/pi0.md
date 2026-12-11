@@ -21,7 +21,6 @@ pi0::Net net({
 ### NeuralNetConfig
 
 π0는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터와 스텝별 시간 테이블(`stepTimeBias`)만 fp32로 읽습니다. 행동 출력(`velocityHead`)은 `oDefaultDtype`과 상관없이 fp32로 고정합니다.
-세부사항은 [신경망](../03-usage/neural-net.md) 참조.
 
 ### ModelConfig
 
@@ -58,7 +57,7 @@ pi0::Net net({
 
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은 [노드](../03-usage/node.md)와 [노드그룹](../03-usage/node-group.md) 문서를 참조.
+vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다.
 
 *`B`: 카메라 수, `T` 지시문 토큰 수, `D` 언어 임베딩 차원(2048), `Da` 행동 임베딩 차원(1024), `A` 행동 차원(32), `C` 청크 길이(50).*
 
@@ -112,7 +111,7 @@ blocks.back() - finalNorm;
 체크포인트의 `action_time_mlp_in`은 `[행동 임베딩, 시간 임베딩]`을 이어 받는 `[Da, 2Da]` 투영입니다. 로더가 이를 입력 방향으로 둘로 나눕니다.
 
 - 행동 절반은 `actionTimeIn`의 가중치 `[Da, Da]`가 됩니다.
-- 시간 절반과 bias는 스텝 `k`마다 `W_t · emb(t_k) + b`(`t_k = 1 - k / denoiseSteps`)를 미리 계산해 `stepTimeBias`([`CyclicTableReader`](../06-nodes.md#cyclictablereader))의 테이블 `[denoiseSteps, 1, Da]`에 넣습니다.
+- 시간 절반과 bias는 스텝 `k`마다 `W_t · emb(t_k) + b`(`t_k = 1 - k / denoiseSteps`)를 미리 계산해 `stepTimeBias`(`CyclicTableReader`)의 테이블 `[denoiseSteps, 1, Da]`에 넣습니다.
 
 `stepTimeBias`는 실행될 때마다 다음 행을 내보내므로, decode 루프가 호스트에서 시간 값을 쓰지 않아도 스텝마다 맞는 시간 항이 들어갑니다.
 
@@ -127,10 +126,10 @@ blocks.back() - finalNorm;
 
 ### NodeGroup
 
-π0가 사용하는 [노드그룹](../03-usage/node-group.md)입니다. 모두 [공통 그룹](../../../vai/groups/)에 있습니다.
-`Transformer`가 `TransformerBlock`를 쌓고, `TransformerBlock`가 `MultiHeadAttention`과 `FeedForward`(비전) 또는 `GatedFeedForward`(언어, 행동)를 담는 중첩 구조입니다.
+π0가 사용하는 노드그룹입니다. 모두 [공통 그룹](../../../vai/groups/)에 있습니다.
+`Transformer`가 `TransformerBlock`을 쌓고, `TransformerBlock`이 `MultiHeadAttention`과 `FeedForward`(비전) 또는 `GatedFeedForward`(언어, 행동)를 담는 중첩 구조입니다.
 
-비전 인코더와 언어 인코더는 PaliGemma 3B와 같은 구조입니다([PaliGemma](paligemma.md)).
+비전 인코더와 언어 인코더는 PaliGemma 3B와 같은 구조입니다.
 
 #### PatchEmbedding
 
@@ -181,7 +180,7 @@ fc1 - fc2;   // 1152 -> 4304 -> 1152
 
 #### GatedFeedForward
 
-`languageEncoder`와 `actionDecoder`의 FFN입니다. `gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`가 앞 절반에 GELU(tanh 근사)를 걸어 뒤 절반과 곱합니다(GeGLU).
+`languageEncoder`와 `actionDecoder`의 FFN입니다. `gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`이 앞 절반에 GELU(tanh 근사)를 걸어 뒤 절반과 곱합니다(GeGLU).
 
 ```cpp
 gateValue - gatedMul - out;   // languageEncoder: 2048 -> 32768 -> 16384 -> 2048
@@ -192,19 +191,19 @@ gateValue - gatedMul - out;   // languageEncoder: 2048 -> 32768 -> 16384 -> 2048
 
 ### 사용 노드
 
-[`TokenEmbedding`](../06-nodes.md#tokenembedding) ·
-[`LayerNorm`](../06-nodes.md#layernorm) ·
-[`RmsNorm`](../06-nodes.md#rmsnorm) ·
-[`Linear`](../06-nodes.md#linear) ·
-[`Reshape`](../06-nodes.md#reshape) ·
-[`Permute`](../06-nodes.md#permute) ·
-[`Slice`](../06-nodes.md#slice) ·
-[`Concat`](../06-nodes.md#concat) ·
-[`Rope`](../06-nodes.md#rope) ·
-[`Attention`](../06-nodes.md#attention) ·
-[`GatedMul`](../06-nodes.md#gatedmul) ·
-[`Identity`](../06-nodes.md#identity) ·
-[`Gate`](../06-nodes.md#gate) ·
+[`TokenEmbedding`](../06-nodes.md#tokenembedding),
+[`LayerNorm`](../06-nodes.md#layernorm),
+[`RmsNorm`](../06-nodes.md#rmsnorm),
+[`Linear`](../06-nodes.md#linear),
+[`Reshape`](../06-nodes.md#reshape),
+[`Permute`](../06-nodes.md#permute),
+[`Slice`](../06-nodes.md#slice),
+[`Concat`](../06-nodes.md#concat),
+[`Rope`](../06-nodes.md#rope),
+[`Attention`](../06-nodes.md#attention),
+[`GatedMul`](../06-nodes.md#gatedmul),
+[`Identity`](../06-nodes.md#identity),
+[`Gate`](../06-nodes.md#gate),
 [`CyclicTableReader`](../06-nodes.md#cyclictablereader)
 
 ## 체크포인트
@@ -220,7 +219,7 @@ data/
     └── tokenizer.json
 ```
 
-LeRobot이 옮긴 [`lerobot/pi0_base`](https://huggingface.co/lerobot/pi0_base)에서 받아 별도 변환 없이 그대로 씁니다. 가중치는 [Gemma Terms of Use](https://ai.google.dev/gemma/terms)를 따릅니다.
+LeRobot이 옮긴 `lerobot/pi0_base`에서 받아 별도 변환 없이 그대로 씁니다. 가중치는 [Gemma Terms of Use](https://ai.google.dev/gemma/terms)를 따릅니다.
 
 `lerobot/pi0_base`에는 토크나이저가 없어, `tokenizer.json`은 [`google/paligemma-3b-mix-224`](https://huggingface.co/google/paligemma-3b-mix-224)에서 받습니다. 이 저장소는 게이트가 걸려 있어, 저장소 페이지에서 라이선스에 동의한 뒤 HuggingFace 액세스 토큰(`HF_TOKEN`)을 넘겨야 합니다.
 
@@ -237,7 +236,7 @@ HuggingFace 저장소의 **Files and versions** 탭에서 직접 내려받거나
 ### 가중치 로딩
 
 체크포인트를 그래프 슬롯에 매핑하는 코드는 [`models/production/pi0/lerobot-weights.h`](../../../models/production/pi0/lerobot-weights.h)에 있습니다.
-실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립합니다(`VAI_DATA_DIR "/ckpts/pi0/lerobot/" + modelCfg.variant`). 배포명 태그의 원리는 [커스텀 모델 작성의 가중치 로딩 함수 작성](../contributing/models.md#33-가중치-로딩-함수-작성) 참조.
+실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립합니다(`VAI_DATA_DIR "/ckpts/pi0/lerobot/" + modelCfg.variant`).
 
 ```cpp
 loadWeights<"lerobot">(net);

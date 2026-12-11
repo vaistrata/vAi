@@ -21,7 +21,6 @@ gemma3::Net net({
 ### NeuralNetConfig
 
 Gemma 3는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터만 fp32로 읽습니다. 잔차 스트림에 놓인 노드(`embedding`, 블록마다 `mhAttn.projOut`, `norm2`, `ffn.out`, `norm4`, 마지막 블록의 `lastRow`)의 출력은 `oDefaultDtype`과 상관없이 fp32로 고정합니다. 스트림의 값이 fp16 범위(65504)를 넘기 때문입니다.
-세부사항은 [신경망](../03-usage/neural-net.md) 참조.
 
 ### ModelConfig
 
@@ -50,7 +49,7 @@ KV 캐시의 dtype과 크기, 프롬프트를 나눠 넣는 단위를 정합니�
 
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은 [노드](../03-usage/node.md)와 [노드그룹](../03-usage/node-group.md) 문서를 참조.
+vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다.
 
 *`D`: 임베딩 차원, `H` 쿼리 헤드 수, `Hkv` KV 헤드 수, `B` 이미지 수.*
 
@@ -62,7 +61,7 @@ input("inImages") - visionEncoder - projector - imageRows - "src"/imageCopy;
 imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
-`visionEncoder`와 `projector`는 4B와 12B에서만 생기는 `optional` 멤버입니다. `imageRows`([`Reshape`](../06-nodes.md#reshape))가 이미지 토큰을 `[B, 256, D]`에서 `[B * 256, D]`로 펴고, `imageCopy`([`IndexCopy`](../06-nodes.md#indexcopy))가 이를 프롬프트에서 `<image_soft_token>` 자리표시자가 있는 행 위에 덮어씁니다. 이미지가 없는 스텝에서는 임베딩을 그대로 넘깁니다. `embedding`은 출력에 `sqrt(D)`를 곱하고, `lmHead`는 임베딩 가중치를 함께 씁니다.
+`visionEncoder`와 `projector`는 4B와 12B에서만 생기는 `optional` 멤버입니다. `imageRows`(`Reshape`)가 이미지 토큰을 `[B, 256, D]`에서 `[B * 256, D]`로 펴고, `imageCopy`(`IndexCopy`)가 이를 프롬프트에서 `<image_soft_token>` 자리표시자가 있는 행 위에 덮어씁니다. 이미지가 없는 스텝에서는 임베딩을 그대로 넘깁니다. `embedding`은 출력에 `sqrt(D)`를 곱하고, `lmHead`는 임베딩 가중치를 함께 씁니다.
 
 `decoder`는 Gemma 3 전용 [`Transformer`](../../../models/production/gemma3/groups/transformer.h) 그룹입니다. 블록을 차례로 잇고 마지막에 `finalNorm`을 둡니다.
 
@@ -80,7 +79,7 @@ blocks.back() - finalNorm;
 ### NodeGroup
 
 Gemma 3가 사용하는 [노드그룹](../03-usage/node-group.md)입니다. `Transformer`, `TransformerBlock`, `VisionEncoder`는 [`models/production/gemma3/groups/`](../../../models/production/gemma3/groups/)에, 나머지는 [공통 그룹](../../../vai/groups/)에 있습니다.
-`Transformer`가 `TransformerBlock`를 쌓고, `TransformerBlock`가 `MultiHeadAttention`과 `GatedFeedForward`를 담는 중첩 구조입니다.
+`Transformer`가 `TransformerBlock`을 쌓고, `TransformerBlock`이 `MultiHeadAttention`과 `GatedFeedForward`를 담는 중첩 구조입니다.
 
 #### TransformerBlock
 
@@ -108,7 +107,7 @@ Gemma 3에서는 `normQ`와 `normK`가 생겨 RoPE 전에 Q와 K를 헤드별로
 
 #### GatedFeedForward
 
-`gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`가 앞 절반에 GELU(tanh 근사)를 걸어 뒤 절반과 곱합니다(GeGLU).
+`gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`이 앞 절반에 GELU(tanh 근사)를 걸어 뒤 절반과 곱합니다(GeGLU).
 
 ```cpp
 gateValue - gatedMul - out;   // 2560 -> 20480 -> 10240 -> 2560
@@ -126,24 +125,24 @@ patchEmbed - encoder - toGrid - pool - toTokens - imageNorm;
 //                  -> [B, 16, 16, 1152] -> [B, 256, 1152] -> [B, 256, 1152]
 ```
 
-그다음 신경망의 `projector`가 이미지 토큰을 `D`로 투영합니다.
+그다음 모델의 `projector`가 이미지 토큰을 `D`로 투영합니다.
 
 ### 사용 노드
 
-[`TokenEmbedding`](../06-nodes.md#tokenembedding) ·
-[`RmsNorm`](../06-nodes.md#rmsnorm) ·
-[`LayerNorm`](../06-nodes.md#layernorm) ·
-[`Linear`](../06-nodes.md#linear) ·
-[`Reshape`](../06-nodes.md#reshape) ·
-[`Permute`](../06-nodes.md#permute) ·
-[`Rope`](../06-nodes.md#rope) ·
-[`Attention`](../06-nodes.md#attention) ·
-[`GatedMul`](../06-nodes.md#gatedmul) ·
-[`Identity`](../06-nodes.md#identity) ·
-[`Slice`](../06-nodes.md#slice) ·
-[`Gate`](../06-nodes.md#gate) ·
-[`IndexCopy`](../06-nodes.md#indexcopy) ·
-[`Pool2d`](../06-nodes.md#pool2d) ·
+[`TokenEmbedding`](../06-nodes.md#tokenembedding),
+[`RmsNorm`](../06-nodes.md#rmsnorm),
+[`LayerNorm`](../06-nodes.md#layernorm),
+[`Linear`](../06-nodes.md#linear),
+[`Reshape`](../06-nodes.md#reshape),
+[`Permute`](../06-nodes.md#permute),
+[`Rope`](../06-nodes.md#rope),
+[`Attention`](../06-nodes.md#attention),
+[`GatedMul`](../06-nodes.md#gatedmul),
+[`Identity`](../06-nodes.md#identity),
+[`Slice`](../06-nodes.md#slice),
+[`Gate`](../06-nodes.md#gate),
+[`IndexCopy`](../06-nodes.md#indexcopy),
+[`Pool2d`](../06-nodes.md#pool2d),
 [`TopKSampling`](../06-nodes.md#topksampling)
 
 ## 체크포인트
@@ -185,7 +184,7 @@ HuggingFace 저장소의 **Files and versions** 탭에서 직접 내려받거나
 ### 가중치 로딩
 
 체크포인트를 그래프 슬롯에 매핑하는 코드는 [`models/production/gemma3/google-weights.h`](../../../models/production/gemma3/google-weights.h)에 있습니다.
-실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립하므로(`VAI_DATA_DIR "/ckpts/gemma3/google/" + modelCfg.variant`) 사이즈만 정하면 됩니다. 배포명 태그의 원리는 [커스텀 모델 작성의 가중치 로딩 함수 작성](../contributing/models.md#33-가중치-로딩-함수-작성) 참조.
+실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립하므로(`VAI_DATA_DIR "/ckpts/gemma3/google/" + modelCfg.variant`) 사이즈만 정하면 됩니다.
 
 ```cpp
 loadWeights<"google">(net);

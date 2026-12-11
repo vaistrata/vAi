@@ -21,7 +21,6 @@ gpt2::Net net({
 ### NeuralNetConfig
 
 GPT-2는 기본값을 그대로 쓰고, 로더가 각 `LayerNorm`의 계수만 fp32로 읽습니다.
-세부사항은 [신경망](../03-usage/neural-net.md) 참조.
 
 ### ModelConfig
 
@@ -45,7 +44,7 @@ KV 캐시의 dtype과 크기를 정합니다. `maxRuntimeContext`를 생략하�
 
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은 [노드](../03-usage/node.md)와 [노드그룹](../03-usage/node-group.md) 문서를 참조.
+vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다.
 
 *`Tq`: 입력 토큰 수, `D` 임베딩 차원, `H` 헤드 수.*
 
@@ -66,7 +65,7 @@ blocks.back() - finalNorm;
 ### NodeGroup
 
 GPT-2가 사용하는 [노드그룹](../03-usage/node-group.md)입니다. 모두 [공통 그룹](../../../vai/groups/)에 있습니다.
-`Transformer`가 `TransformerBlock`를 쌓고, `TransformerBlock`가 `MultiHeadAttention`과 `FeedForward`를 담는 중첩 구조입니다.
+`Transformer`가 `TransformerBlock`을 쌓고, `TransformerBlock`이 `MultiHeadAttention`과 `FeedForward`를 담는 중첩 구조입니다.
 
 #### TransformerBlock
 
@@ -96,7 +95,7 @@ qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 
 #### FeedForward
 
-`Linear` 둘을 연결한 그룹입니다. GELU는 별도 노드가 아니라 앞쪽 `Linear`의 에필로그로 붙어 GEMM 안에서 처리됩니다.
+`Linear` 둘을 연결한 그룹입니다. GELU는 앞쪽 `Linear`에 에필로그로 붙어 GEMM 안에서 처리됩니다.
 
 ```cpp
 fc1 - fc2;   // 768 -> 3072 -> 768
@@ -106,13 +105,13 @@ fc1 - fc2;   // 768 -> 3072 -> 768
 
 ### 사용 노드
 
-[`TokenEmbedding`](../06-nodes.md#tokenembedding) ·
-[`LayerNorm`](../06-nodes.md#layernorm) ·
-[`Linear`](../06-nodes.md#linear) ·
-[`Reshape`](../06-nodes.md#reshape) ·
-[`Attention`](../06-nodes.md#attention) ·
-[`Identity`](../06-nodes.md#identity) ·
-[`Slice`](../06-nodes.md#slice) ·
+[`TokenEmbedding`](../06-nodes.md#tokenembedding),
+[`LayerNorm`](../06-nodes.md#layernorm),
+[`Linear`](../06-nodes.md#linear),
+[`Reshape`](../06-nodes.md#reshape),
+[`Attention`](../06-nodes.md#attention),
+[`Identity`](../06-nodes.md#identity),
+[`Slice`](../06-nodes.md#slice),
 [`TopKSampling`](../06-nodes.md#topksampling)
 
 ## 체크포인트
@@ -147,7 +146,7 @@ HuggingFace 저장소의 **Files and versions** 탭에서 `model.safetensors`와
 
 체크포인트를 그래프 슬롯에 매핑하는 코드는 [`models/production/gpt2/openai-weights.h`](../../../models/production/gpt2/openai-weights.h)에 있습니다.
 실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립하므로(`VAI_DATA_DIR "/ckpts/gpt2/openai/" + modelCfg.variant`)
-사이즈만 정하면 됩니다. 배포명 태그의 원리는 [커스텀 모델 작성의 `배포명-weights.h`](../contributing/models.md#배포명-weightsh) 참조.
+사이즈만 정하면 됩니다.
 
 ```cpp
 loadWeights<"openai">(net);

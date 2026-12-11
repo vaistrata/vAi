@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 900" width="940" height="900"
+     font-family="Archivo, ui-sans-serif, system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif"
+     role="img"
+     aria-label="모델 호출의 전체 실행 흐름. 호출 전 그래프 구성과 입력 설정 뒤, model(inputs, outputs) 안에서 입력 검증, 이전 실행 대기, 입력 업로드, 기록 조건 확인을 거친다. 첫 호출이면 그래프 분석과 가중치 업로드 뒤 GPU 명령을 기록하고, 조건이 바뀌었으면 바로 기록하며, 변경이 없으면 기존 명령을 재사용한다. GPU 큐에 제출하면 GPU 연산이 비동기로 실행되고, 출력 핸들을 대입한 뒤 호출이 반환된다. 결과는 CPU에서 완료를 기다려 다운로드해 읽거나 GPU에서 다음 호출의 입력으로 전달한다.">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#948c8a"/>
+    </marker>
+    <marker id="arrow-gpu" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#db6253"/>
+    </marker>
+    <style>
+      .t      { font-size: 17px; font-weight: 600; fill: #ede7e4; text-anchor: middle; }
+      .tc     { font-size: 17px; fill: #bfb7b4; text-anchor: middle; }
+      .call   { fill: #161514; stroke: #403c3b; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .caller { fill: #0e0d0d; stroke: #948c8a; stroke-width: 1.5; }
+      .step   { fill: #201e1d; stroke: #db6253; stroke-width: 1.5; }
+      .branch { fill: #221412; stroke: #db6253; stroke-width: 2; }
+      .gpu    { fill: #221412; stroke: #f58476; stroke-width: 1.5; stroke-dasharray: 5 3; }
+      .wire   { stroke: #948c8a; stroke-width: 1.5; fill: none; }
+      .async  { stroke: #db6253; stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+      .el     { font-size: 14px; fill: #bfb7b4; }
+      .el-gpu { font-size: 14px; fill: #db6253; }
+      .label  { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 15px; fill: #ede7e4; }
+      .lg     { font-size: 14px; fill: #bfb7b4; }
+    </style>
+  </defs>
+
+  <!-- ── 호출 전 (호출자 코드) ── -->
+  <rect class="caller" x="400" y="20" width="320" height="64" rx="4"/>
+  <text class="tc" x="560" y="47">모델 그래프 구성, 가중치 로딩</text>
+  <text class="tc" x="560" y="70">입력 Tensor에 데이터 설정</text>
+  <line class="wire" x1="560" y1="84" x2="560" y2="118" marker-end="url(#arrow)"/>
+
+  <!-- ── model(inputs, outputs) 내부 ── -->
+  <rect class="call" x="180" y="120" width="660" height="604" rx="10"/>
+  <text class="label" x="200" y="148">model(inputs, outputs) 내부</text>
+
+  <!-- ①②③ -->
+  <rect class="step" x="440" y="164" width="240" height="84" rx="4"/>
+  <text class="t" x="560" y="189">① 입력 검증</text>
+  <text class="t" x="560" y="212">② 이전 실행 대기*</text>
+  <text class="t" x="560" y="235">③ 입력 업로드</text>
+  <line class="wire" x1="560" y1="248" x2="560" y2="278" marker-end="url(#arrow)"/>
+
+  <!-- ④ 분기 -->
+  <polygon class="branch" points="470,280 650,280 668,302 650,324 470,324 452,302"/>
+  <text class="t" x="560" y="308">④ 기록 조건 확인</text>
+
+  <!-- 변경 없음 → 기존 명령 재사용 -->
+  <polyline class="wire" points="452,302 310,302 310,452" marker-end="url(#arrow)"/>
+  <text class="el" x="381" y="293" text-anchor="middle">변경 없음</text>
+
+  <!-- 첫 호출 → ⑤⑥ -->
+  <line class="wire" x1="560" y1="324" x2="560" y2="360" marker-end="url(#arrow)"/>
+  <text class="el" x="570" y="347">첫 호출</text>
+
+  <!-- 조건 변경 → ⑦ -->
+  <polyline class="wire" points="668,302 760,302 760,476 682,476" marker-end="url(#arrow)"/>
+  <text class="el" x="768" y="394">조건 변경</text>
+
+  <!-- ⑤⑥ -->
+  <rect class="step" x="440" y="362" width="240" height="60" rx="4"/>
+  <text class="t" x="560" y="387">⑤ 그래프 분석</text>
+  <text class="t" x="560" y="410">⑥ 가중치 업로드</text>
+  <line class="wire" x1="560" y1="422" x2="560" y2="452" marker-end="url(#arrow)"/>
+
+  <!-- ⑦ / 기존 명령 재사용 -->
+  <rect class="step" x="440" y="454" width="240" height="44" rx="4"/>
+  <text class="t" x="560" y="482">⑦ GPU 명령 기록</text>
+  <rect class="step" x="220" y="454" width="180" height="44" rx="4"/>
+  <text class="t" x="310" y="482">기존 명령 재사용</text>
+
+  <line class="wire" x1="560" y1="498" x2="560" y2="546" marker-end="url(#arrow)"/>
+  <polyline class="wire" points="310,498 310,522 510,522 510,546" marker-end="url(#arrow)"/>
+
+  <!-- ⑧ -->
+  <rect class="step" x="440" y="548" width="240" height="44" rx="4"/>
+  <text class="t" x="560" y="576">⑧ GPU 큐에 제출</text>
+  <line class="wire" x1="560" y1="592" x2="560" y2="638" marker-end="url(#arrow)"/>
+
+  <!-- ⑨ -->
+  <rect class="step" x="440" y="640" width="240" height="60" rx="4"/>
+  <text class="t" x="560" y="665">⑨ 출력 핸들 대입</text>
+  <text class="t" x="560" y="688">호출 반환</text>
+
+  <!-- ── GPU 실행 (비동기) ── -->
+  <line class="async" x1="440" y1="570" x2="164" y2="570" marker-end="url(#arrow-gpu)"/>
+  <text class="el-gpu" x="250" y="561" text-anchor="middle">비동기</text>
+  <rect class="gpu" x="30" y="548" width="132" height="44" rx="22"/>
+  <text class="t" x="96" y="576">GPU 연산 실행</text>
+  <line class="async" x1="96" y1="592" x2="96" y2="758" marker-end="url(#arrow-gpu)"/>
+  <text class="el-gpu" x="106" y="680">완료</text>
+
+  <!-- ── 결과 사용 (호출자 코드) ── -->
+  <polyline class="wire" points="440,680 330,680 330,790 232,790" marker-end="url(#arrow)"/>
+  <text class="el" x="338" y="752">CPU에서 사용</text>
+  <rect class="caller" x="30" y="760" width="200" height="60" rx="4"/>
+  <text class="tc" x="130" y="785">완료 대기 후</text>
+  <text class="tc" x="130" y="808">다운로드해 읽기</text>
+
+  <line class="wire" x1="560" y1="700" x2="560" y2="758" marker-end="url(#arrow)"/>
+  <text class="el" x="570" y="742">GPU에서 사용</text>
+  <rect class="caller" x="460" y="760" width="200" height="60" rx="4"/>
+  <text class="tc" x="560" y="785">다음 호출의</text>
+  <text class="tc" x="560" y="808">입력으로 전달</text>
+
+  <!-- ── 범례 ── -->
+  <rect class="caller" x="30" y="858" width="38" height="20" rx="3"/>
+  <text class="lg" x="78" y="873">호출자 코드</text>
+  <rect class="step" x="200" y="858" width="38" height="20" rx="3"/>
+  <text class="lg" x="248" y="873">엔진 단계 (CPU)</text>
+  <polygon class="branch" points="396,858 426,858 434,868 426,878 396,878 388,868"/>
+  <text class="lg" x="444" y="873">분기</text>
+  <rect class="gpu" x="520" y="858" width="38" height="20" rx="10"/>
+  <text class="lg" x="568" y="873">GPU 실행</text>
+  <line class="async" x1="670" y1="868" x2="708" y2="868" marker-end="url(#arrow-gpu)"/>
+  <text class="lg" x="718" y="873">비동기 진행</text>
+</svg>

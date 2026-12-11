@@ -228,7 +228,7 @@ The loader supports the following.
 ### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/act/lerobot-weights.h`](../../../models/production/act/lerobot-weights.h).
-Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/act/" + modelCfg.variant`). For distribution tags, see [Writing the weight-loading function in Writing custom models](../contributing/models.md#33-writing-the-weight-loading-function).
+Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/act/" + modelCfg.variant`). For distribution tags, see [Writing the weight-loading function in Writing custom models](../05-build/models.md#33-writing-the-weight-loading-function).
 
 ```cpp
 loadWeights<"lerobot">(net);

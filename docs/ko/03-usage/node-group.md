@@ -1,99 +1,104 @@
 # 노드그룹(NodeGroup)
 
-`NodeGroup`은 노드 여러 개를 감싸 하나처럼 쓰는 서브그래프입니다. 트랜스포머
-블록처럼 반복되는 구조를 한 단위로 묶을 때 씁니다.
+노드그룹(node group)은 연결된 노드들을 하나처럼 다루는 서브그래프입니다. Llama 모델에서 `decoder`는 여러 Transformer 블록을 묶은 그룹입니다.
 
-먼저 [`vai/groups`](../../../vai/groups/)에 재사용 가능한 그룹이 있는지 확인합니다.
+그룹은 내부 노드의 슬롯에 외부 이름을 붙여 공개합니다. 모델은 이 슬롯으로 그룹을 연결합니다. 실제 준비와 명령 기록은 내부 `Node`가 맡으며, `NodeGroup`에는 별도의 `prepare()`나 `run()`이 없습니다. 기본 제공 그룹은 [`vai/groups`](../../../vai/groups/)에 있습니다.
+
+## 1. 공개 슬롯과 내부 노드
+
+Llama의 각 Transformer 블록에는 `ffn`이라는 [GatedFeedForward](../../../vai/groups/gated-feed-forward.h) 그룹이 있습니다. 이 그룹의 슬롯은 다음 내부 슬롯을 가리킵니다.
+
+| 그룹의 슬롯 | 내부 슬롯 | 역할 |
+|---|---|---|
+| `in0` | `gateValue.in0` | FFN에 넣을 값 |
+| `out0` | `out.out0` | FFN의 결과 |
+| `residual` | `out.residual` | 결과에 더할 값. 연결했을 때만 적용 |
+
+밖에서 `ffn`의 `in0`에 연결하면 실제로는 `gateValue` 노드의 `in0`에 연결됩니다.
+
+Llama의 기본 설정은 GLU 계산을 첫 `Linear`에 합치므로 FFN의 주 경로는 다음과 같습니다.
 
 ```cpp
-struct FeedForward : public vai::NodeGroup {
-    vai::node::Linear fc1, fc2;                 // 1
-
-    // ... Config 정의
-
-    FeedForward(Config config)
-    : fc1({ .inDim = config.inDim, .outDim = config.hiddenDim, .actType = config.actType })
-    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim, .scalarScale = config.scalarScale })
-    {
-        fc1 - fc2;                            // 2
-
-        defineSlot("in0", fc1.slot("in0"));   // 3
-        defineSlot("residual", fc2.slot("residual"));
-        defineSlot("out0", fc2.slot("out0"));
-    }
-};
+gateValue - out;
 ```
 
-1. 멤버로 노드를 선언하고,
-2. 생성자에서 내부를 잇고,
-3. 밖에 노출할 슬롯을 정합니다.
-
-`NodeGroup::defineSlot`은 새 슬롯을 만드는 것이 아니라 내부 `Node`드의 슬롯에 외부 이름을
-붙이는 것입니다. 밖에서 그룹의 `in0`에 연결하면 실제로는 `fc1`의 `in0` 슬롯에
-잇습니다.
-
-`NodeGroup`에는 `prepare()`도 `run()`도 없습니다. 실행되는 것은 안에 든 `Node`들이고,
-`NodeGroup`은 여러 `Node`를 하나의 서브그래프로 묶어, 반복되는 구조를 재사용할 수 있게 합니다.
-
-## 1. 연결
-
-`Node`와 똑같이 `-`로 잇습니다. `NodeGroup`과 `Node`를 섞어도 됩니다.
+`fuseGlu = false`인 설정에서는 중간에 `gatedMul` 노드를 연결합니다.
 
 ```cpp
-norm - ffn - head;          // 노드 - 그룹 - 노드
-ffn1 - ffn2;                // 그룹 - 그룹
+gateValue - gatedMul - out;
 ```
 
-`/`로 슬롯을 지정하는 규칙도 같습니다. 그룹 앞이면 들어가는 슬롯, 뒤면 나가는
-슬롯이고, 쓸 수 있는 이름은 `defineSlot`으로 노출한 것뿐입니다. `Node`와 마찬가지로
-`/`를 생략하면 `in0`과 `out0`으로 간주합니다.
+멤버로 선언한 노드라도 설정에 따라 그래프에 연결되지 않을 수 있습니다. 설정이 달라도 공개 슬롯은 같은 내부 입출력을 가리킵니다.
 
-## 2. 중첩
+<a id="1-연결"></a>
 
-`NodeGroup` 안에 다른 `NodeGroup`을 둘 수도 있습니다. Llama 3.2의 TransformerBlock는 `MultiHeadAttention`과
-`GatedFeedForward`를 멤버로 갖는 `NodeGroup`입니다. 두 멤버 역시 여러 `Node`로 구성된 `NodeGroup`입니다.
+## 2. 노드와 그룹 연결
+
+모델에서 그룹과 노드는 같은 연결식에 들어갑니다. 다음은 [Llama 모델](../../../models/production/llama3/net.h)의 일부입니다.
 
 ```cpp
-template<TransformerType layout, QkvLayout qkv>
-struct TransformerBlock : public vai::NodeGroup {
-    vai::node::Identity input;
-    typename BranchNorm<layout>::Type norm1;
-    MultiHeadAttention<qkv> mhAttn;
-    std::optional<vai::node::Slice> lastRow;
-    std::optional<vai::node::Gate> gate;
-    typename BranchNorm<layout>::Type norm2;
-    typename BranchFfn<layout>::Type ffn;
-
-    TransformerBlock(...)
-    {
-        input - norm1 -            mhAttn - lastRow - gate/"then" - norm2 -            ffn;
-        input         - "residual"/mhAttn - lastRow - gate/"then"         - "residual"/ffn;
-
-        defineSlot("in0", input.slot("in0"));
-        defineSlot("out0", ffn.slot("out0"));
-    }
-};
+embedding - decoder - lmHead;   // 노드 - 그룹 - 노드
 ```
 
-Llama 3에서는 `norm1`·`norm2`가 `RmsNorm`, `ffn`이 `GatedFeedForward`입니다.
-첫째 줄이 정규화·Attention·FFN으로 이어지는 주 경로이고, 둘째 줄이 잔차 경로입니다.
-
-## 3. Identity
-
-위 예에서 `input`은 아무 연산도 하지 않는 `Identity`입니다. 입력이 여러
-갈래로 갈라질 때 그 분기점을 만들어 줍니다. 잔차 연결처럼 같은 입력을 두 곳으로
-보내야 할 때 씁니다.
-
-## 4. 컨테이너 사용 시 주의할 점
-
-`Node`도 `NodeGroup`도 컨테이너에 담을 수 있습니다. 다만 `-`로 이은 배선은 슬롯이
-서로의 주소를 갖고 있기 때문에 담긴 원소는 복사·이동하지 않고 주소를 유지해야 합니다.
+그룹끼리도 연결할 수 있습니다. `Transformer`는 블록들을 순서대로 잇습니다.
 
 ```cpp
-blocks.reserve(config.nBlocks);
-for (uint32_t i = 0; i < config.nBlocks; ++i)
+for (size_t i = 1; i < blocks.size(); ++i)
+    blocks[i - 1] - blocks[i];
+```
+
+그룹에서 지정할 수 있는 슬롯은 공개된 이름뿐입니다. `-`와 `/`, 기본 슬롯을 고르는 규칙은 [노드: 슬롯 연결](node.md#2-노드의-슬롯-연결)을 따릅니다.
+
+## 3. 그룹 중첩과 입력 분기
+
+<a id="2-중첩"></a>
+
+### 3.1 중첩된 그룹 읽기
+
+Llama의 `decoder`를 펼치면 다음 관계가 보입니다. 아래는 포함 관계이며 노드는 일부만 적었습니다.
+
+```text
+Llama 모델 (NeuralNet)
+└─ decoder: Transformer (NodeGroup)
+   ├─ blocks: TransformerBlock들의 묶음
+   │  ├─ norm1, norm2: RmsNorm (Node)
+   │  ├─ mhAttn: MultiHeadAttention (NodeGroup)
+   │  │  └─ 투영, 캐시, Attention 등의 Node
+   │  └─ ffn: GatedFeedForward (NodeGroup)
+   │     └─ gateValue, out 등의 Node
+   └─ finalNorm: RmsNorm (Node)
+```
+
+그룹을 중첩해도 바깥 연결식은 공개 슬롯을 사용합니다. `TransformerBlock`의 출력은 내부 `ffn`의 출력으로 이어지고, 그 출력은 다시 `out` 노드의 출력 슬롯을 가리킵니다.
+
+<a id="3-identity"></a>
+
+### 3.2 입력 분기
+
+Transformer 블록은 같은 입력을 주 연산 경로와 잔차 경로로 보냅니다. 다음은 [TransformerBlock](../../../vai/groups/transformer.h)의 연결 발췌입니다.
+
+```cpp
+input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
+input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
+```
+
+여기서 `input`은 데이터를 그대로 내보내는 `Identity` 노드입니다. 첫 줄은 정규화와 어텐션, FFN의 주 경로이고, 둘째 줄은 잔차 입력으로 보내는 경로입니다. Llama는 각 그룹의 마지막 투영 노드에서 잔차를 더합니다.
+
+`lastRow`와 `gate`는 설정에 따라 존재하는 선택적 노드입니다. 비어 있는 `optional`은 연결식에서 건너뜁니다. Llama의 마지막 블록은 마지막 행을 고르는 `lastRow`를 사용하며, 청크 단위 prefill을 켜면 `gate`도 사용합니다.
+
+<a id="4-컨테이너-사용-시-주의할-점"></a>
+
+## 4. 컨테이너에서 노드와 그룹의 주소 유지
+
+연결은 노드와 슬롯의 주소를 가리키므로, 연결에 쓰는 객체는 생성된 자리에 유지해야 합니다. `Node`와 `NodeGroup`을 컨테이너에 담을 때도 같습니다.
+
+다음은 블록별 설정을 생략한 `Transformer`의 생성 방식입니다.
+
+```cpp
+blocks.reserve(config.base.nBlocks);
+for (uint32_t i = 0; i < config.base.nBlocks; ++i)
 {
-    // ... 블록별 설정
+    // blockCfg에 블록별 설정을 준비한다
     blocks.emplace_back(blockCfg);
 }
 
@@ -101,28 +106,16 @@ for (size_t i = 1; i < blocks.size(); ++i)
     blocks[i - 1] - blocks[i];
 ```
 
-`std::vector`에 자리가 부족하면 기존 원소를 새 메모리로 옮깁니다.
-`push_back(Block(...))`처럼 임시 노드를 넣는 것도 복사·이동을 일으킵니다.
-이때 슬롯의 부모 참조나 연결이 원래 객체를 가리킨 채 남아 실행 시 잘못된
-객체에 접근할 수 있습니다. 컴파일은 통과하지만 그래프 실행 시 에러가 발생합니다.
+`std::vector`의 재할당은 기존 원소를 옮깁니다. `push_back(Block(...))`처럼 임시 객체를 넣는 것도 복사나 이동을 일으킵니다. 슬롯이 원래 객체를 가리킨 채 남으면 연결이 무효가 되어 실행 시 잘못된 객체에 접근할 수 있습니다.
 
-원소를 제자리에 묶어 두는 것은 작성자 몫이고, 방법은 두 가지입니다.
-
-**1. `reserve` + `emplace_back`**: 필요한 개수만큼 자리를 미리 잡아 재할당을
-막고 컨테이너 안에서 원소를 직접 만들어 복사를 막습니다. 위 예가 이 방식입니다.
-
-**2. `std::unique_ptr`**: 원소를 힙에 두고 컨테이너는 포인터만 담습니다. 벡터가
-포인터를 옮겨도 가리키는 객체는 움직이지 않습니다.
+| 방법 | 주소를 유지하는 방식 |
+|---|---|
+| `reserve`와 `emplace_back` | 필요한 자리를 먼저 확보하고 원소를 그 안에 직접 만듭니다. 이후 재할당이 생기지 않도록 합니다. |
+| `std::unique_ptr` | 노드는 별도 메모리에 두고 컨테이너에는 포인터를 보관합니다. 포인터가 옮겨져도 노드는 움직이지 않습니다. |
 
 ```cpp
 std::vector<std::unique_ptr<Block>> blocks;
 blocks.push_back(std::make_unique<Block>(blockCfg));
 ```
 
-vAi는 2번 방식도 허용하지만 1번을 권장합니다.
-
-그룹을 추가할 때는 기존 그룹을 재사용 가능한지 확인하세요.
-
-`std::deque`, `std::list`, `std::map` 등 다른 STL 컨테이너도 마찬가지로 담긴
-원소가 만들어진 자리에 머물러야 합니다. 어느 연산에서 원소가 옮겨지는지는
-컨테이너마다 다르지만 그것은 표준 C++ 쪽 규칙이라 여기서는 다루지 않습니다.
+vAi의 기본 제공 `Transformer`는 첫 번째 방식을 사용합니다. 다른 컨테이너에서도 원소를 옮기거나 지울 때는 연결된 객체의 수명과 주소를 확인합니다.
