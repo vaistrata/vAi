@@ -8,6 +8,7 @@
 // fp16 activations and sums: the experimental pi0.5 with fp16 outputs.
 { { 1, 3584, 18944 }, f16, f16, { 128, 0, 0, 0, 0, 0, 0, 0, 0, 1 } },             // slab: four subgroups a workgroup
 { { 50, 1024, 8192 }, f16, f16, { 128, 32, 64, 64, 16, 32, 1, 1, 0, 1 } },  // action gate+up: rows share W
+{ { 512, 1152, 3456 }, f16, f16, { 128, 96, 128, 32, 48, 64, 1, 0, 0, 1 } },      // SigLIP QKV: unsplit
 { { 666, 2048, 32768 }, f16, f16, { 128, 96, 128, 64, 96, 32, 3, 1, 0, 1 } },     // Language gate+up: a pair a subgroup
 
 // fp16 activations, fp32 sums: pi0.
@@ -23,6 +24,7 @@
 { { 10, 1024, 8192 }, f32, f16, { 128, 32, 64, 128, 16, 32, 0, 0, 0, 1 } },       // action Gate/Up: deeper k-blocks
 { { 10, 4096, 1024 }, f32, f16, { 128, 16, 64, 128, 16, 16, 0, 0, 0, 8 } },       // action Down: 16-row tiles
 { { 260, 2048, 32768 }, f32, f16, { 128, 96, 128, 64, 48, 64, 0, 1, 0, 1 } },     // gate+up: M-first keeps W local
+{ { 512, 1152, 3456 }, f32, f16, { 128, 96, 128, 64, 48, 64, 0, 0, 0, 1 } },      // SigLIP QKV: unsplit
 { { 512, 1152, 4304 }, f32, f16, { 128, 64, 128, 32, 32, 64, 1, 0, 0, 1 } },      // SigLIP FC1: unsplit for accuracy
 { { 512, 4304, 1152 }, f32, f16, { 128, 128, 128, 64, 64, 64, 0, 0, 0, 6 } },     // SigLIP FC2: Fill's tile, N first
 { { 529, 2048, 256 }, f32, f16, { 128, 64, 64, 64, 32, 32, 0, 0, 0, 8 } },        // Language K, V, 17 prompt tokens
