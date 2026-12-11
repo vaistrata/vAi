@@ -1012,10 +1012,6 @@ inline Linear::PipeParamsTile fillTileParams(uint32_t M, uint32_t N, uint32_t Kp
             fillHalfTile(M, N, Kp, cores, base, device, t, splitCount);
         if (splitCount == 1u)
         {
-            // M ladder. Where the next rung would not fill the grid either, and neither would a usable 64-row
-            // rung, the smallest split of >= 512-deep spans that fills this rung ends it: the taller tile moves
-            // fewer bytes. Where the 64-row rung fills, the ladder goes on: a 64-row tile already reads its
-            // inputs efficiently, so a split there only adds the reduce.
             const Linear::PipeParamsTile r64 = fillCandidate(base, 64u, t.wgN);
             const bool r64Short = coopmatTileUsable(r64, device) && !fillFilled(fillTiles(M, N, r64), cores);
             while (!fillFilled(fillTiles(M, N, t), cores) && t.wgM > 32u)
@@ -1091,11 +1087,6 @@ inline uint32_t nvWeightMajor(
                : 0u;
 }
 
-// Which Fill tiles run linear-cm-nv's two-stage k loop (PipeParamsTile::prefetch, spec constant 15).
-// The first row whose minSliceMma the tile reaches decides; nvStageTile() is the only reader. The large
-// tiles fit two stages only at half their k-block. There, shapes with fewer than six M tiles per W tile
-// measured slower than in Fill's single stage, and the halved k-block was slower even in one stage. So
-// the smaller tiles take two stages only at Fill's own k-block.
 struct NvStageRule
 {
     uint32_t minSliceMma;    // coopmat MulAdds a subgroup issues per tK slice: (sgM / tM) * (sgN / tN)
@@ -1109,14 +1100,6 @@ inline constexpr NvStageRule nvStageRules[] = {
     { 1u, 1u, false, true, 4u },    // smaller tiles
 };
 
-// The two-stage form of Fill's pick where a rule takes it, else the pick itself: two stages at the
-// deepest k-block the rule allows whose doubled footprint fits, so wgK stays the K per stage. Never
-// next to fp32 accumulators that alone take 128 registers per lane: the held loads spilled there.
-// Never on fp32 sources either: their conversions wait on the loads dozens of MMAs before the k-block
-// ends, not in the stores after its last one. Only where every k-block of every split is whole: with a
-// K tail, several shapes measured slower with two stages than with Fill's single one. Otherwise Fill's
-// pick stays whole, k-block too.
-// `splitSize` = the split size the shader gets; `workgroups` = the launch's tiles x splits.
 inline Linear::PipeParamsTile nvStageTile(
     const Linear::PipeParamsTile& t, uint32_t M, uint32_t K, uint32_t splitSize, uint32_t workgroups, Dtype iDtype,
     Dtype wDtype, bool accF32, eva::Device device)
@@ -1173,11 +1156,8 @@ inline uint32_t nvSplitSpan(uint32_t K, uint32_t splits, const Linear::PipeParam
     return span < 256u ? ROUNDUP(span, t.wgK) : ggmlSplitSize(K, splits);
 }
 
-// The longest K span an fp16 sum gets where a split count is derived, not measured (see nvHeldTile).
 inline constexpr uint32_t nvMaxFp16Span = 4096u;
 
-// The SM version whose measured table and rules apply to the device: nvSmVersion() (common.h) under NVIDIA's
-// own driver, the one they were measured with. 0: the Fill selector alone.
 inline uint32_t nvTunedSmVersion(eva::Device device)
 {
     return device.driverID() == eva::DRIVER_ID::NVIDIA_PROPRIETARY ? nvSmVersion(device) : 0u;
@@ -1246,12 +1226,6 @@ inline const NvTuneRow* nvTuneRow(
     return nullptr;
 }
 
-// A tile row on this device: Fill's tile with the row's pick, and the row's split count for the device's SM
-// count. A launch fills a device when its workgroups, tiles x splits, reach the SMs (nvHeldTile), so the count
-// follows the SM count: the row's own on the table's GPU, in proportion on another, down to the largest count
-// whose last split is not empty. With fp16 sums, fewer SMs do not take a span past nvMaxFp16Span where the
-// row's own count keeps within it. The tile stays the row's.
-// False where the device cannot run the tile.
 inline bool nvRowTile(
     const NvTuneRow& row, const NvTuneTable& table, const Linear::PipeParamsTile& base, eva::Device device,
     Linear::PipeParamsTile& t, uint32_t& splitCount)
@@ -1283,20 +1257,6 @@ inline bool nvRowTile(
     return true;
 }
 
-// The RTX 5090 model assumes two resident 128-thread workgroups per SM. A launch runs in rounds of 2 x SMs
-// workgroups; one alone on its SM takes 0.7 of the time a paired one does. So a launch just under a
-// multiple of 2 x SMs wastes nothing and one just over it runs a round almost empty: the split count
-// is what places it. A workgroup's time is its tile area times its K span (plus 96 for its first load
-// and its stores), times what the tile costs per product against 128x128; the reduce pass is added in
-// microseconds where one runs: after a split, or for an epilogue the store does not take
-// (`reduceAlways`).
-// A span stays within 4096: an fp16 accumulator rounds more the longer it runs, and 4096 is the longest
-// span these shapes had before (pi0.5's 666 x 2048 x 16384 at three splits of 5504 left its action
-// reference's tolerance, at seven of 2368 it is inside with more room than before). Past K = 65536 the
-// limit is what sixteen splits leave, and a fused GLU, which cannot split, runs K as before. A span is
-// also at least 384: below that the model's picks measured off (128x128 at five splits of 256 for
-// 512 x 2048 x 1152, 13% behind 64x64 unsplit).
-// False where no candidate tile is usable.
 inline bool nvHeldTile(
     uint32_t M, uint32_t N, uint32_t K, bool fusedGlu, bool reduceAlways, const Linear::PipeParamsTile& base,
     eva::Device device, Linear::PipeParamsTile& t, uint32_t& splitCount)
@@ -1362,23 +1322,6 @@ inline bool nvHeldTile(
     return found;
 }
 
-// The held schedule for a few rows of M on SM version 12.0: a denoising step's action chunk, whose every W
-// is read cold. Such a launch is bound by the bytes of W it keeps in flight, not by its products, and
-// the fill selector buys those with a K split and its reduce pass. These tiles take a k-block of 256 or
-// 512 instead and no split, so the store writes O and the reduce pass is gone:
-//  - M <= 16: a 16x16 tile whose four subgroups share the k-block (linear-cm-nv's K lanes);
-//  - M <= 64: a 32x32 tile, one or two tiles of M.
-// They accumulate in fp32 (accF32). Unsplit, an fp16 accumulator rounds over all of K where the split's
-// rounded over a span each (twice the error against FP64 at K = 1024); fp32 leaves a third of the split
-// pick's error, and a launch that waits on its loads pays little for it (nothing on the 16x16 tile, 3..8%
-// on the 32x32 one).
-// The cost model was fitted on the RTX 5090 for M 10..64, N 1024..8192 and K 512..4096.
-// A workgroup has an SM to itself up to one per SM. A k-block takes what
-// its W and I rows take through that SM's load path (38 GB/s, after 0.15 us of products and barriers),
-// or what the launch's W bytes of the block take from memory (1.5 TB/s), whichever is longer. The pick
-// it replaces costs 4.2 us and W's bytes at 1.64 TB/s; a tile is taken when the model has it 5% ahead
-// of that, so not for 10 x 1024 x 4096, where the 64 SMs of a 16-row tile's launch cannot carry W faster.
-// False where the split pick stays.
 inline bool nvRowsTile(
     uint32_t M, uint32_t N, uint32_t K, const Linear::PipeParamsTile& base, eva::Device device,
     Linear::PipeParamsTile& t)
@@ -1432,11 +1375,6 @@ inline bool nvRowsTile(
     return found;
 }
 
-// The held schedule for a fused GLU of a few rows of M on SM version 12.0 (the action expert's gate/up), where
-// the fill pick is unsplit: the 32x64 tile with a 128-deep k-block held where it ran two stages of 64, so twice
-// the bytes of W are in flight. The accumulation order stays the same.
-// The residency limit avoids the slowdown measured on the RTX 5090 with larger launches.
-// False where the pick stays.
 inline bool nvRowsGluTile(
     uint32_t M, uint32_t N, const Linear::PipeParamsTile& base, eva::Device device, Linear::PipeParamsTile& t)
 {
@@ -1519,12 +1457,7 @@ inline void nvSm120Tile(
 }
 
 // The tile and split count: the Fill selector on Kp, ggml's pick and split guess where no fill tile
-// fits the device (no coopmat GEMM, or none within the shared-memory budget). A Fill tile also takes
-// its stage count, then its visit order from the staged tile, both for the split prepare() hands the
-// shader: `splitSize` (Config::splitSize) where set, else the one prepare() derives from that split count.
-// On an SM version that was measured (nvTunedSmVersion) the pick is then the table's row for the shape and
-// dtypes (nvRowTile), else what that SM version's rules make of Fill's pick. Both can change the split
-// count, and neither applies under an explicit `splitSize`.
+
 inline Linear::PipeParamsTile nvLinearTile(
     uint32_t M, uint32_t N, uint32_t K, Dtype iDtype, Dtype wDtype, Dtype oDtype, Dtype accDtype, uint32_t splitSize,
     eva::Device device, uint32_t& splitCount, bool fusedGlu = false, bool reduceAlways = false)
@@ -1564,9 +1497,6 @@ inline Linear::PipeParamsTile nvLinearTile(
             nvSm120Tile(M, N, K, fusedGlu, reduceAlways, base, device, t, splitCount);
     }
 
-    // A K of 1024 in four splits on the 32x64 tile, under a reduce pass that only folds the partials: narrow
-    // the N tile to launch more workgroups with the same K splits. Measured for one tile of M on the RTX 4090
-    // and for up to two on the RTX 5090.
     const uint32_t narrowMTiles = smVersion == 120u ? 2u : smVersion == 89u ? 1u : 0u;
     if (K == 1024u && splitCount == 4u && !fusedGlu && !reduceAlways && !t.accF32 && t.prefetch == 0u &&
         t.wgSize == 128u && t.wgM == 32u && t.wgN == 64u && t.wgK == 128u && t.sgM == 16u && t.sgN == 32u &&
@@ -3143,10 +3073,6 @@ inline uint32_t otherLinearSlabWgSize(uint32_t K, uint32_t N, uint32_t sgSize, e
 // The tile kernel's params for one shape and their split count (Intel's own
 // kernel is prepare()'s branch, see useIntelTile). NVIDIA's Fill selector picks
 // the two together; AMD and the others split the picked tile by their rule.
-// AMD Strix and NVIDIA's measured tables read the output and accumulator dtypes.
-// NVIDIA's stage rule also reads the accumulator dtype.
-// `splitSize` is Config::splitSize (0: the vendor's count), read by NVIDIA only, which
-// sizes its visit order and stages for it; prepare() resolves the split itself for every vendor.
 inline Linear::PipeParamsTile selectLinearTile(
     uint32_t M, uint32_t N, uint32_t K, Dtype iDtype, Dtype wDtype, Dtype oDtype, Dtype accDtype, eva::Device device,
     uint32_t& splitCount, uint32_t splitSize = 0, bool fusedGlu = false, bool reduceAlways = false)
@@ -3666,9 +3592,7 @@ inline void Linear::prepare()
             const bool fuseGlu = config_.glu && plainOutput() && storeAllowed_;
             const bool fp16Io = iDtype == Dtype::Fp16 && wDtype == Dtype::Fp16 && oDtype == Dtype::Fp16;
             splitSize = config_.splitSize;
-            // linear-cm-nv's store takes a bias, a scale and a residual on SM version 12.0, where that was
-            // measured (see the store rule below). The reduce pass runs split or not for what the store leaves
-            // to it: any other epilogue, and a GLU that is not fused.
+
             const bool nvEpilogue =
                 (nvTunedSmVersion(device()) == 120u) && storeAllowed_ && !plainOutput() &&
                 config_.actType == vai::ActType::None;

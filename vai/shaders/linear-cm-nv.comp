@@ -1,93 +1,55 @@
 /*=============================================================================
  linear-cm-nv.comp: Linear / fully-connected layer, cooperative-matrix GEMM
-     (ported from the ggml/llama.cpp Vulkan mul_mm kernel, COOPMAT branch)
-
- linear-cm.comp plus the K-tail handling NVIDIA's Fill selector relies on.
- Linear runs it for the Fill tiles (PipeParamsTile::kTailMasked) and
- linear-cm.comp everywhere else. Differences from linear-cm.comp, and nothing
- else:
-  - the `aligned` spec constant is a load-width code: 1 = 8-wide, 2 = 4-wide,
-    3 = 2-wide vector loads (K % width == 0), 0 = the scalar masked path;
-  - a k-block is loaded by one of three loaders chosen per block by a
-    uniform branch: full (block + wgK <= endK, row guard only), tail (the
-    last block of a span: vectors at or past endK read zeros — a vector is
-    fully in or fully out), scalar (odd K). So K need not be a multiple of
-    wgK: the selector works on Kp (K rounded up to 64 when K % 32 != 0)
-    and the kernel masks the tail.
-  - `rowMajor` is a flag: M-first order reads the M tile count from
-    gl_NumWorkGroups.y, so a prompt-dependent M does not compile a
-    pipeline per M tile count;
-  - `prefetch` selects a two-stage k loop: two shared stages; block k + 1's global loads go out
-    during block k's first tK slice, one group per A fragment, are held
-    in registers as raw 32-bit words (Piece) and land in the other stage
-    after block k's last coopmat MulAdd; the block's one barrier
-    publishes them. Nothing is carried across that barrier. prefetch == 0
-    keeps the single-stage loop and its typed loaders. prefetch == 2 also interleaves loader rows.
-    prefetch == 3 holds block k + 1 the same way but keeps one shared stage:
-    a barrier frees it after block k's last MulAdd, the stores refill it and
-    a second barrier publishes it. So a whole wgK = 64 block fits where two
-    stages would not, read as 16-byte pieces (fp16 I and W, 8-wide loads).
-  - under prefetch == 3 the subgroups may outnumber the workgroup tile's sgM x
-    sgN tiles (K_LANES of them per tile, host: wgK / tK % K_LANES == 0, no
-    glu): the subgroups of a tile each take every K_LANES-th tK slice of a
-    k-block and the store sums their accumulators in fp32. So a tile of few
-    rows keeps a long k-block in flight: a launch that reads W cold (small M)
-    is bound by the bytes it has in flight, N x wgK of them without a split.
-  - `groupM` (N-first order only) visits the tiles in bands of groupM M
-    tiles: the workgroups of a band that read the same W columns run
-    consecutively, so a W tile serves its band while it is still cached.
+     for NVIDIA: linear-cm.comp with a masked K tail and prefetching k loops
 
      O[m, n] = sum_k I[m, k] * W[n, k]
 
      M = flattened batch, N = outDim, K = inDim
-     O [M, N], I [M, K], W [N, K] — each fp32 or fp16 via same-binding
-     buffer aliases; shared-memory staging is fp16, the accumulator dtype
-     is selected by accType.
+     O [M, N], I [M, K], W [N, K] — each fp32 or fp16; shared-memory staging
+     is fp16, the accumulator dtype is selected by accType.
 
- Same workgroup frame as linear-tile.comp — one wgM x wgN tile of O,
- marching over K in wgK-wide blocks staged through shared memory by the
- same cooperative loaders — but the inner product runs on cooperative
- matrices: each subgroup owns a sgM x sgN tile as a (sgM/tM) x (sgN/tN)
- grid of tN x tM accumulators, fed by coopMatLoad from the staged tiles
- ((tN, tM, tK) = the device coopmat (M, N, K); W rows are the coopmat A
- rows, I rows are the coopmat B columns).
+ Linear runs it for the tiles with PipeParamsTile::kTailMasked (the Fill
+ selector and the SM-version tables). The workgroup frame, the subgroup and
+ coopmat requirements and the three store ways are linear-cm.comp's; see its
+ header. What differs:
 
- Requirements (on top of linear-tile.comp's):
-  - every subgroup is full and sgSize equals the device subgroup size —
-    subgroups are addressed by gl_SubgroupID. The host guarantees this
-    structurally (wgSize % subgroupSize == 0, no varying subgroup size);
-    REQUIRE_FULL_SUBGROUPS_BIT should back it once eva exposes the flag
-  - the subgroups exactly cover the workgroup tile: wgN % sgN == 0,
-    wgM % sgM == 0, (wgM / sgM) * (wgN / sgN) == wgSize / sgSize (or, under
-    prefetch == 3, a whole number of subgroups per tile: K_LANES above)
-  - sgN % tN == 0, sgM % tM == 0, wgK % tK == 0, tK % 2 == 0,
-    sgSize % tN == 0, tM % (sgSize / tN) == 0 (all host-gated)
-
- Stores go one of three ways per accumulator tile (ggml's split): whole
- tile in bounds with a 16-byte-aligned row stride -> coopMatStore straight
- to O; in bounds but unaligned -> unload through the cmStage scratch and
- store per lane; tile crossing the M / N edge -> the staged path with
- masking. An unsplit Linear with a bias, an activation, a scale or a residual
- applies them in its store (common/linear-store.h, what linear-reduce.comp
- does after a split), so it needs no reduce pass: on the accumulator tile
- itself where the tile is in bounds and aligned, the bias repeats per column
- and the residual covers O (the bias tile is built in cmStage, the residual
- loaded as O is stored), else per lane on the staged path. cmStage is always fp32: accType is a spec constant here (ggml
- compiles per-acc variants) and a dead shared array would still occupy its
- shared memory, so staging in the wider type serves both.
-
- glu (Linear's GLU, no split, no bias): W's rows come in blocks of tN gate
- rows then tN up rows (linear-glu-rows, G = tN; host: sgN % (2 tN) == 0), so
- a subgroup's accumulator tiles a (even) and a + 1 hold one block's gate and
- up. O is [M, N / 2]: activation(gate) * up, elementwise on the two tiles in
- fp32 (same coopmat type, same element mapping), lands at column n / 2 and
- takes the same three store ways with row stride N / 2.
+  - K tail: K and splitSize need not be multiples of wgK. `aligned` is a
+    load-width code (1 / 2 / 3 = 8 / 4 / 2-wide vectors that divide K and
+    splitSize, 0 = scalar loads) and every k at or past endK reads as zero.
+  - `prefetch` picks the k loop. 0: one shared stage. 1: two stages; block
+    k + 1 is loaded into registers during block k's first tK slice and
+    stored into the other stage after block k's last MulAdd. 2: as 1, with
+    loader rows paired four apart. 3: one stage; block k + 1 is held in
+    registers as 16-byte pieces and stored between two barriers (fp16 I and
+    W, K % 8 == 0).
+  - K lanes (prefetch == 3 only): wgSize / sgSize may be K_LANES times the
+    number of sgM x sgN tiles (host: wgK / tK % K_LANES == 0). The
+    subgroups of a tile take every K_LANES-th tK slice and the store adds
+    their sums in fp32.
+  - `rowMajor` is a flag: M-first order reads the M tile count from
+    gl_NumWorkGroups.y, so M does not compile a pipeline per tile count.
+    `groupM` (N-first order only) visits the tiles in bands of groupM M
+    tiles, so a W tile serves its band while it is cached.
+  - `singleKBlock` (prefetch == 0): each split is one full k-block, so the
+    loop runs once without the endK test.
+  - `accClamp`: fp32 accumulators stand in for fp16 ones
+    (PipeParamsTile::accF32). For an fp16 O they are clamped to the fp16
+    range, as fp16 accumulators are.
+  - Store epilogue (no split): s * activation(C + B) + R from
+    common/linear-store.h. It runs on the whole accumulator tile where the
+    tile is in bounds and aligned, the bias repeats within N and the
+    residual is as large as O; else per lane.
+  - glu (no split, plain output, one subgroup per tile): W's rows come in
+    blocks of tN gate rows then tN up rows (linear-glu-rows, G = tN; host:
+    sgN % (2 tN) == 0). Tiles a (even) and a + 1 hold one block's gate and
+    up. O[m, n / 2] = activation(gate) * up, row stride N / 2, stored
+    directly or staged and masked at the M edge.
 
  Split-K: workgroup z owns the K span [z * splitSize, min(K, (z + 1) *
- splitSize)] and writes its partials to P[z, M, N] on binding 0;
- linear-reduce.comp folds the partials and applies bias / activation.
+ splitSize)) and writes its partials to P[z, M, N] on binding 0;
+ linear-reduce.comp folds them.
 
- Dispatch (host): (ceil(N / wgN), ceil(M / wgM), ceil(K / splitSize))
+ Dispatch (host): (ceil(N / wgN), ceil(M / wgM), split count)
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
