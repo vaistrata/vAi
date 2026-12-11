@@ -172,6 +172,7 @@ plugins:
                 - LFM2.5-VL: ko/04-models/lfm2vl.md
                 - π0: ko/04-models/pi0.md
                 - ACT: ko/04-models/act.md
+                - Whisper: ko/04-models/whisper.md
             - 제공 노드들: ko/06-nodes.md
             - 프로파일링: ko/03-usage/profiling.md
             - 직접 만들기:
