@@ -6,31 +6,7 @@
 
 vAi는 Vulkan을 감싼 C++ 라이브러리인 [EVA](https://github.com/vaistrata/eva)를 사용합니다. 각 절에서는 Vulkan 개념을 먼저 설명하고 EVA 코드와 연결합니다. vAi가 명령을 기록하고 재사용하는 방식은 [vAi의 구조](03-usage/README.md), 텐서의 데이터 공유와 버퍼 관리는 [Tensor](03-usage/tensor.md)에서 다룹니다.
 
-```mermaid
-%%{init: {"themeVariables": {"edgeLabelBackground": "transparent"}}}%%
-block-beta
-    columns 14
-    SC["Specialization<br/>Constant"]:2 space:4 PC["Push<br/>Constant"]:2 space:6
-    space:14
-    S["Compute<br/>Shader"]:2 space P["Compute<br/>Pipeline"]:2 space C["Command<br/>Buffer"]:2 space Q["Queue"]:2 space G["GPU<br/>명령 실행"]:2
-    space:14
-    B["Buffer"]:2 space D["Descriptor<br/>Set"]:2 space BR["Barrier"]:2 space:4 T["Timeline<br/>Semaphore"]:2
-    space:14
-    space:12 H["CPU<br/>sync로 완료 대기"]:2
-
-    S -- "컴파일" --> P
-    SC -- "생성 시 설정" --> P
-    B -- "범위 연결" --> D
-    P -. "리소스 구성 호환" .-> D
-    P -- "바인딩" --> C
-    D -- "바인딩" --> C
-    PC -- "값 기록" --> C
-    BR -- "동기화 명령 기록" --> C
-    C -- "제출" --> Q
-    Q --> G
-    G -- "완료 시 signal" --> T
-    T -. "값 도달 시 재개" .-> H
-```
+![Compute Shader, Pipeline, Buffer, Descriptor Set이 Command Buffer에 기록되어 Queue로 제출되고, GPU 완료를 Timeline Semaphore로 CPU가 기다리는 Vulkan 객체 관계](../assets/vulkan-objects-ko.svg)
 
 ## 1. 데이터와 연산 준비
 

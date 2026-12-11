@@ -38,19 +38,7 @@ Shape를 지정해 만들면 `std::make_shared<TensorData>(dtype)`로 저장소�
 
 `PooledBuffer`는 GPU 버퍼 핸들 `eva::Buffer`와 그 버퍼를 관리하는 `BufferPool`의 `std::shared_ptr`를 가집니다. 한 버퍼를 풀에 두 번 반환하지 않도록 복사를 금지하고 이동만 허용합니다. 그래서 `TensorData`도 복사할 수 없습니다. 이동하면 원본의 버퍼 핸들은 빈 상태가 됩니다.
 
-```mermaid
-flowchart TD
-    A["Tensor A<br/>Shape A, Offset A"] -->|shared_ptr| D["TensorData"]
-    B["Tensor B<br/>Shape B, Offset B"] -->|shared_ptr| D
-
-    D --> H["HostBuffer<br/>Host 데이터"]
-    D --> P["PooledBuffer<br/>Device 버퍼 반환 책임"]
-
-    P --> G["eva::Buffer<br/>GPU 버퍼 핸들"]
-    P --> O["BufferPool<br/>GPU 버퍼 관리와 재사용"]
-
-    G -.->|release 시 반환| O
-```
+![두 Tensor가 shared_ptr로 같은 TensorData를 가리키고, TensorData가 HostBuffer와 PooledBuffer를 통해 Host 데이터와 GPU 버퍼를 관리하는 구조](../../assets/tensor-storage-ko.svg)
 
 `PooledBuffer`가 `BufferPool`의 `shared_ptr`를 가지므로 버퍼를 쓰는 동안 풀의 수명도 유지됩니다.
 
@@ -98,17 +86,7 @@ CPU에 쓴 데이터를 GPU 연산에 사용하려면 GPU 버퍼로 전송해야
 
 `TensorUploader`는 `uploadChunkSizeMiB` 크기의 Staging 버퍼로 데이터를 나눠 보내고, 가득 찬 청크는 `flush()`해 다시 씁니다. 소멸자에서도 `flush()`하므로 함수가 끝나면 전송이 완료되어 있습니다. 이미 Device 버퍼가 있는 가중치는 다시 올리지 않습니다.
 
-```mermaid
-flowchart LR
-    H["TensorData<br/>Host 데이터"]
-    S["Staging 버퍼<br/>HOST_VISIBLE"]
-    D["Device 버퍼<br/>DEVICE_LOCAL"]
-    G["GPU 연산"]
-
-    H -->|"CPU memcpy"| S
-    S -->|"GPU copyBuffer"| D
-    D --> G
-```
+![Host 데이터가 CPU memcpy로 Staging 버퍼에, GPU copyBuffer로 Device 버퍼에 복사되어 GPU 연산에 쓰이는 경로](../../assets/upload-path-ko.svg)
 
 ## 5. 다운로드
 
@@ -187,23 +165,7 @@ OutputNode::run()이 결과를 cachedOutput_에 보관
 
 `Tensor`가 소멸하면 `TensorData`의 참조가 하나 줄어듭니다. 마지막 참조가 사라지면 `TensorData` 소멸자가 `PooledBuffer::release()`를 부릅니다.
 
-```mermaid
-sequenceDiagram
-    participant T as Tensor
-    participant D as TensorData
-    participant P as PooledBuffer
-    participant B as BufferPool
-
-    T->>D: shared_ptr 참조 해제
-
-    alt 마지막 참조
-        D->>P: release()
-        P->>B: Device 버퍼 반환
-        Note over B: 재사용을 위해 보관
-    else 다른 참조 있음
-        Note over D: Host 데이터와 Device 버퍼 유지
-    end
-```
+![Tensor 참조 해제 시 마지막 참조이면 Device 버퍼를 BufferPool에 반환하고, 다른 참조가 있으면 데이터를 유지하는 순서](../../assets/tensor-release-ko.svg)
 
 `release()`는 버퍼를 `bufferPool_[usage]`의 여유 목록으로 옮깁니다. **`Tensor` 소멸, 풀 반환, GPU 메모리 해제는 서로 다른 단계입니다.**
 

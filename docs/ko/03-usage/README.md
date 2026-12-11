@@ -16,17 +16,7 @@
 input("inTokenIds") - embedding - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
-```mermaid
-%%{init: {"flowchart": {"rankSpacing": 18, "nodeSpacing": 12, "padding": 8, "subGraphTitleMargin": {"top": 4, "bottom": 12}}, "themeVariables": {"fontSize": "14px"}}}%%
-flowchart LR
-    X["입력 토큰 ID<br/>Tensor"] --> E
-    subgraph M["Llama 모델: NeuralNet"]
-        E["embedding<br/>Node"] --> D["decoder<br/>NodeGroup"]
-        D --> L["lmHead<br/>Node"]
-        L --> S["topkSampling<br/>Node"]
-    end
-    S --> Y["다음 토큰 ID<br/>Tensor"]
-```
+![입력 토큰 ID 텐서가 Llama 모델 안의 embedding 노드, decoder 노드그룹, lmHead 노드, topkSampling 노드를 거쳐 다음 토큰 ID 텐서가 되는 그래프](../../assets/llama-top-graph-ko.svg)
 
 `Node`는 연산 단위이고, `NodeGroup`은 연결된 노드들을 하나처럼 다루는 묶음입니다. 그림의 `decoder` 그룹 안에는 Transformer 블록들이 들어 있습니다. `NeuralNet`으로 만든 모델은 외부 입출력을 정하고 이 그래프의 실행을 관리합니다. `Tensor`는 입력, 가중치, 중간 결과와 출력을 담는 핸들입니다. 문자열과 토큰 ID의 변환은 모델 밖에서 수행합니다.
 

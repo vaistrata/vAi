@@ -10,29 +10,7 @@
 
 호출 전에는 모델의 그래프와 가중치를 구성하고 입력 텐서에 데이터를 넣습니다. `model(inputs, outputs)`를 호출하면 엔진이 실행을 준비해 GPU에 명령을 제출하고, 호출자가 넘긴 출력 포인터에 결과 텐서의 핸들을 대입합니다.
 
-```mermaid
-%%{init: {"flowchart": {"rankSpacing": 24, "nodeSpacing": 20, "padding": 8, "subGraphTitleMargin": {"top": 4, "bottom": 12}}, "themeVariables": {"fontSize": "14px"}}}%%
-flowchart TB
-    A["모델 그래프 구성, 가중치 로딩<br/>입력 Tensor에 데이터 설정"]
-    subgraph CALL["model(inputs, outputs) 내부"]
-        B["① 입력 검증<br/>② 이전 실행 대기*<br/>③ 입력 업로드"] --> C["④ 기록 조건 확인"]
-        C -->|첫 호출| D["⑤ 그래프 분석<br/>⑥ 가중치 업로드"]
-        C -->|조건 변경| E["⑦ GPU 명령 기록"]
-        C -->|변경 없음| F["기존 명령 재사용"]
-        D --> E
-        E --> G["⑧ GPU 큐에 제출"]
-        F --> G
-        G --> H["⑨ 출력 핸들 대입<br/>호출 반환"]
-    end
-    J["완료 대기 후<br/>다운로드해 읽기"]
-    K["다음 호출의<br/>입력으로 전달"]
-    P(["GPU 연산 실행"])
-    A ---> CALL
-    H -->|CPU에서 사용| J
-    H -->|GPU에서 사용| K
-    G -.->|비동기| P
-    P -.->|완료| J
-```
+![모델 호출의 전체 실행 흐름: 입력 준비, 기록 조건 확인, 명령 기록 또는 재사용, GPU 제출, 출력 핸들 대입과 결과 사용](../../assets/execution-flow-ko.svg)
 
 \* 이전 실행 대기는 기본값인 `syncPrev = true` 기준입니다. 대기를 생략하는 조건은 [이전 실행 대기](#22-이전-실행-대기)에서 설명합니다.
 
