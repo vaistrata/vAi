@@ -121,6 +121,7 @@ void bindPi05(nb::module_& m)
                    uint32_t action_chunk,
                    uint32_t denoise_steps,
                    vai::Dtype kv_cache_dtype) {
+                    requireFloatDtype(kv_cache_dtype, "Pi05Model: kv_cache_dtype");
                     if (config.patchSize == 0 || config.imageSize < config.patchSize)
                         configError("Pi05Model", "config.image_size must hold at least one patch_size patch");
                     checkTransformerConfig(config.vision, "Pi05Model", "config.vision_trf");

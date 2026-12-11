@@ -50,6 +50,7 @@ void bindGPT2(nb::module_& m)
                    std::optional<uint32_t>
                        max_runtime_context,
                    vai::Dtype kv_cache_dtype) {
+                    requireFloatDtype(kv_cache_dtype, "GPT2Model: kv_cache_dtype");
                     checkLanguageConfig(config, "GPT2Model");
                     const uint32_t context = runtimeContext<gpt2::RuntimeConfig>(max_runtime_context, "GPT2Model");
                     const vai::NeuralNetConfig cfg = netConfig(w_default_dtype, o_default_dtype, device);

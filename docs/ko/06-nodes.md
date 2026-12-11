@@ -23,7 +23,7 @@
 | [IndexCopy](#indexcopy) | write source slices where an index says, as torch.index_copy | `index-copy.comp` |
 | [IndexSelect](#indexselect) | read the rows an index lists, as torch.index_select along axis 0 | `index-select.comp` |
 | [LayerNorm](#layernorm) | layer normalization over the feature axis, single kernel | `layer-norm.comp` |
-| [Linear](#linear) | O = I · Wᵀ, split between two output decompositions | `linear-pack-intel.comp`, `linear-preshuffle.comp`, `linear-pack-xe3.comp`, `linear-glu-rows.comp`, `linear-slab.comp`, `cast.comp`, `linear-cm-xe3.comp`, `linear-tile-intel.comp`, `linear-cm-amd.comp`, `linear-cm-nv.comp`, `linear-cm.comp`, `linear-tile.comp`, `linear-reduce.comp` |
+| [Linear](#linear) | O = I · Wᵀ, split between two output decompositions | `linear-pack-intel.comp`, `linear-preshuffle.comp`, `linear-pack-xe3.comp`, `linear-glu-rows.comp`, `linear-slab-q.comp`, `linear-slab.comp`, `cast.comp`, `linear-cm-xe3.comp`, `linear-tile-intel.comp`, `linear-cm-amd.comp`, `linear-tile-q.comp`, `linear-cm-nv.comp`, `linear-cm.comp`, `linear-tile.comp`, `linear-reduce.comp`, `quantize.comp` |
 | [Mul](#mul) | Element-wise multiplication | `mul.comp` |
 | [NearestUpsample](#nearestupsample) | Replicates CHW pixels by an integer scale factor. | `upsample.comp` |
 | [Permute](#permute) | Permutes the axes of a tensor of any rank. | `permute.comp` |
@@ -877,6 +877,7 @@ O = I · Wᵀ, split between two output decompositions
 | `out0` | Output |  |
 | `weight` | Persistent |  |
 | `bias` | PersistentOrInput |  |
+| `inQuant` | Temporary |  |
 | `inputF16` | Temporary |  |
 | `partial` | Temporary |  |
 
@@ -939,21 +940,29 @@ is an input. Each is [M, N] or rows that repeat over M: [N], or one image's
 position table under a batch. Both slots always exist and apply only when
 filled or wired.
 
+A quantized "weight" stays [N, K], never packed: the float kernels
+dequantize it as they load it, and the integer ones (linear-slab-q,
+linear-tile-q) take in0 quantized into "inQuant" (useIntegerDot()). Under
+the GLU its rows are permuted like a float W's.
+
 **커널**
 
 - `vai/shaders/linear-pack-intel.comp`
 - `vai/shaders/linear-preshuffle.comp`
 - `vai/shaders/linear-pack-xe3.comp`
 - `vai/shaders/linear-glu-rows.comp`
+- `vai/shaders/linear-slab-q.comp`
 - `vai/shaders/linear-slab.comp`
 - `vai/shaders/cast.comp`
 - `vai/shaders/linear-cm-xe3.comp`
 - `vai/shaders/linear-tile-intel.comp`
 - `vai/shaders/linear-cm-amd.comp`
+- `vai/shaders/linear-tile-q.comp`
 - `vai/shaders/linear-cm-nv.comp`
 - `vai/shaders/linear-cm.comp`
 - `vai/shaders/linear-tile.comp`
 - `vai/shaders/linear-reduce.comp`
+- `vai/shaders/quantize.comp`
 
 ---
 
@@ -1342,6 +1351,9 @@ Only Gemma uses scale (sqrt(D)). It stays out of the weights because a tied LM h
 reads the same table. posTableSize > 0 adds a "posWeight" [posTableSize, D] slot
 and needs setKvCacheCounter() to supply cachedCount; positions restart at each
 sequence, which the kernel only has to work out when there is more than one.
+
+A quantized table is the "weight" tensor a Linear takes ([V, D], a quantized
+dtype), so a tied head shares it. The kernel dequantizes the rows it gathers.
 
 **커널**
 

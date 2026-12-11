@@ -19,7 +19,7 @@ Handles created by copying, `reshape()`, or `view()` point to the same storage. 
 | Property | Meaning |
 |---|---|
 | Shape | The number of axes and the size of each axis. `numElements()` returns the total element count, and `numBytes()` returns the size in bytes. |
-| dtype | `Dtype::Fp32` or `Dtype::Fp16`. Set at creation and cannot be changed. A different dtype requires a new tensor. |
+| dtype | `Dtype::Fp32` or `Dtype::Fp16`. [Quantized weights](#23-quantized-dtypes) use `Dtype::Qint8` and `Dtype::Qint4`. Set at creation and cannot be changed. A different dtype requires a new tensor. |
 | Offset | The position in storage where reading starts. Measured in elements, not bytes. |
 
 Llama's [weight loader](../../../models/production/llama3/meta-weights.h) shares weights between the output `Linear` and the token embedding. The following assignment does not copy the weight data.
@@ -76,6 +76,33 @@ const vai::Dtype wDt = net.config().wDefaultDtype;
 net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], wDt);
 ```
 
+A target dtype of `Dtype::Qint8` or `Dtype::Qint4` quantizes the data while it is read. An entry that is not `[N, K]` with `K` a multiple of 32 is read as FP16. [2.3 Quantized dtypes](#23-quantized-dtypes) describes the layout and the limits of a quantized tensor.
+
+```cpp
+vai::Tensor quantized(ckpt["model.layers.0.mlp.down_proj.weight"], vai::Dtype::Qint8);
+```
+
+### 2.3 Quantized dtypes
+
+`Dtype::Qint8` and `Dtype::Qint4` store a weight in quantized form. A quantized tensor has the shape `[N, K]`, with `K` a multiple of 32 (`quantizeBlock`). One buffer holds the quant of every element, followed by one FP16 scale for each block of 32 elements along a row. An element's value is its quant multiplied by its block's scale.
+
+| dtype | quant | Bytes per block of 32 elements |
+|---|---|---|
+| `Dtype::Qint8` | Signed 8-bit integer | 34 |
+| `Dtype::Qint4` | 4-bit integer | 18 |
+
+A quantized dtype has no fixed element size. `bytesPerElement()` returns 0 for it, and `numBytes()` computes the size through `tensorBytes()`, which includes the scales.
+
+A quantized tensor is created from float data and then used as it is.
+
+- **Reading from a checkpoint**: `Tensor(SafetensorRef, Dtype)` and the `concat()` and `slice()` functions that take checkpoint entries (`SafetensorRef`) quantize a float tensor of the file as they read it. The tensor is read part by part, so the float data is never held in memory as a whole. An entry that a quantized dtype cannot hold, one that is not `[N, K]` with `K` a multiple of 32, is read as FP16 instead.
+- **Setting values**: `setFloats()` quantizes FP32 values that are already in memory.
+- **Non-finite values**: A NaN or an infinity cannot be quantized. Reading or setting one throws `std::runtime_error`.
+
+**A quantized tensor takes the operations that keep its blocks whole.** `split()` and the member `concat()` work along the first axis as they do for a float tensor, and `reshape()` takes a shape `[N, K]` with `K` a multiple of 32. They move or share the quants and scales as they are, without quantizing again. `view()` takes whole blocks of rows: a shape `[N, K]` with `K` a multiple of 32, starting a multiple of 64 elements into the tensor. The tensor that `view()` returns reads the quants and scales of its rows in place, and a node that reads it takes both from it. `permute()` and `setData<T>()` do not accept a quantized tensor, and a quantized tensor is not converted back to a float dtype (`Fp32`, `Fp16`).
+
+The quantized dtypes are for weights. [`Linear`](../06-nodes.md#linear) and [`TokenEmbedding`](../06-nodes.md#tokenembedding) read a quantized tensor in their `weight` slot. A model's `wDefaultDtype` and `oDefaultDtype` must remain float dtypes.
+
 ## 3. Setting values and uploading to the GPU
 
 ### 3.1 Float conversion and byte copy
@@ -119,6 +146,8 @@ Rearrange or concatenate weights on the CPU before the first call. New values se
 | `permute()` | Rearrange data to match an axis order | New copy. Requires CPU data |
 | `split()` | Split along the first axis | New copy for each piece. Requires CPU data |
 | `concat()` | Concatenate along the first axis | New copy. Requires CPU data |
+
+A [quantized tensor](#23-quantized-dtypes) takes `reshape()`, `split()`, `concat()` and a `view()` over whole blocks of rows. `permute()` applies to tensors with a float dtype only.
 
 The element count of a `view()` can differ from the source.
 
