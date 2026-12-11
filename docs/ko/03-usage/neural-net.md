@@ -156,7 +156,7 @@ gate.isOpen();         // false
 
 `gate`는 `net`에 속한 Gate 노드입니다. `setOpen()`은 상태가 바뀌면 스스로 명령 재기록을 요청합니다. 이전 호출의 GPU 작업이 끝난 뒤 상태를 바꿉니다.
 
-Llama는 `prefillChunk`를 지정한 경우 마지막 Transformer 블록에 Gate를 사용합니다. 토큰을 출력하지 않는 중간 청크에서는 FFN 이후 경로를 건너뜁니다.
+Llama는 `prefillChunk`를 지정한 경우 마지막 Transformer 블록에 Gate를 사용합니다. 토큰을 출력하지 않는 중간 청크에서는 어텐션 뒤의 FFN과 그 이후 경로를 건너뜁니다.
 
 <a id="7-기록-재사용"></a>
 
