@@ -1,6 +1,6 @@
 # 노드(Node)
 
-노드(node)는 연산 하나를 나타내며, 이름 있는 슬롯(slot)으로 텐서를 받고 내보냅니다. [vAi의 구조](README.md#1-어떻게-동작하는가)에서 모델의 명령을 준비하고 기록하는 단위가 `Node`입니다.
+노드(node)는 연산 하나를 나타내며, 이름 있는 슬롯(slot)으로 텐서를 받고 내보냅니다. 모델의 명령을 준비하고 기록하는 단위가 `Node`입니다.
 
 [Llama 모델](../../../models/production/llama3/net.h)의 끝부분은 `decoder - lmHead - topkSampling`입니다. `lmHead`는 Transformer의 결과를 어휘별 점수로 바꾸는 `Linear` 노드이고, `topkSampling`은 그 점수에서 다음 토큰을 고르는 노드입니다.
 
@@ -89,13 +89,13 @@ lmHead/"out0" - "in0"/topkSampling;
 | `node/"Y"` | `in0` | `Y` |
 | `"X"/node/"Y"` | `X` | `Y` |
 
-그래서 위 연결은 `lmHead - topkSampling`으로 줄일 수 있습니다. 입력 쪽에는 `input` 슬롯, 출력 쪽에는 `output` 슬롯만 지정합니다. `persistent`와 `temporary` 슬롯은 연결 대상이 아닙니다.
+그래서 위 연결은 `lmHead - topkSampling`으로 줄일 수 있습니다. 입력 쪽에는 `input` 슬롯, 출력 쪽에는 `output` 슬롯만 지정합니다.
 
 <a id="32-슬롯이-여러-개인-경우"></a>
 
 ### 2.2 다중 입력과 출력 분기
 
-`Attention`은 `Q`, `K`, `V` 입력을 받으므로 각각의 슬롯을 지정합니다. 다음 그림은 슬롯 연결을 보여 주기 위해 중간 변환과 캐시를 생략한 것입니다.
+`Attention`은 `Q`, `K`, `V` 입력을 받으므로 각각의 슬롯을 지정합니다. 다음 그림은 슬롯 연결만 보이도록 중간 변환과 캐시를 생략했습니다.
 
 ![Linear 노드 셋의 출력이 Attention의 Q, K, V 슬롯으로 이어진 그래프](../../assets/node-slots.svg)
 
@@ -114,7 +114,7 @@ input - norm1 - mhAttn - "in0"/add1;
 input                  - "in1"/add1;
 ```
 
-`Add`의 서로 다른 입력에 연결하므로 `in0`, `in1`을 구분합니다. Llama 구현은 별도 `Add` 대신 투영 노드의 `residual` 슬롯을 사용합니다([노드그룹: 입력 분기](node-group.md#32-입력-분기)).
+`Add`의 서로 다른 입력에 연결하므로 `in0`, `in1`을 구분합니다. Llama 구현은 별도 `Add` 대신 투영 노드의 `residual` 슬롯을 사용합니다.
 
 ### 2.3 Gate 경로 합류
 
@@ -125,7 +125,7 @@ gate/"then" - relu        - "in0"/merge;
 gate/"else" - passthrough - "in0"/merge;
 ```
 
-선택된 경로만 명령에 기록됩니다. Gate의 상태 변경과 재기록은 [신경망: Gate](neural-net.md#42-gate)에서 다룹니다.
+선택된 경로만 명령에 기록됩니다.
 
 <a id="2-슬롯-다루기"></a>
 
@@ -146,7 +146,7 @@ net.lmHead.slot("out0");    // NodeSlot&
 net.lmHead["weight"] = net.embedding["weight"];
 ```
 
-이 대입은 그래프 연결을 만들지 않습니다. 두 슬롯의 텐서가 같은 가중치 저장소를 가리키게 합니다. 체크포인트를 읽고 데이터를 공유하는 방법은 [텐서](tensor.md#1-형상과-공유-저장소)에 있습니다.
+이 대입은 그래프 연결을 만들지 않습니다. 두 슬롯의 텐서가 같은 가중치 저장소를 가리키게 합니다.
 
 <a id="4-노드의-라이프사이클"></a>
 
@@ -161,4 +161,4 @@ net.lmHead["weight"] = net.embedding["weight"];
 
 GPU 계산은 이 기록을 큐에 제출한 뒤 일어납니다. 기록 조건이 같은 반복 호출에서는 두 함수를 다시 부르지 않고 기존 기록을 제출합니다.
 
-입력 형상 등이 바뀌어 다시 기록할 때는 노드도 다시 준비합니다. 형상에 따라 커널이 달라지는 노드는 이때 파이프라인을 다시 고릅니다. 함수 작성법은 [커스텀 노드와 커널 작성](../05-build/nodes.md), 기록과 실행 경로의 구현은 [엔진 내부](../07-engine/graph.md)에 있습니다.
+입력 형상 등이 바뀌어 다시 기록할 때는 노드도 다시 준비합니다. 형상에 따라 커널이 달라지는 노드는 이때 파이프라인을 다시 고릅니다.

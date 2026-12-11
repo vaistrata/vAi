@@ -1,6 +1,6 @@
 # vAi의 구조
 
-이 문서는 vAi의 구성 요소와 모델 실행 방식을 설명합니다. vAi에서 제공하는 모델 중 하나인 Llama 3.2 1B를 예로 들어 노드, 노드그룹, 모델, 텐서의 역할과 관계를 살펴봅니다.
+이 문서는 vAi의 구성 요소와 모델 실행 방식을 설명합니다. vAi가 제공하는 Llama 3.2 1B 모델을 예로 들어 노드, 노드그룹, 모델, 텐서의 역할과 관계를 살펴봅니다.
 
 <a id="1-왜-이런-구조인가"></a>
 
@@ -8,7 +8,7 @@
 
 ## 1. 어떻게 동작하는가
 
-**vAi는 GPU 명령을 한 번 기록하고, 이후 호출에서는 기록 조건이 같으면 그 기록을 재생합니다.**
+vAi는 GPU 명령을 한 번 기록하고, 이후 호출에서는 기록 조건이 같으면 그 기록을 재생합니다.
 
 [Llama 3.2 1B 모델](../../../models/production/llama3/net.h)은 입력 토큰 ID를 받아 다음 토큰 ID 하나를 돌려줍니다. 다음은 실제 모델의 최상위 연결입니다.
 
@@ -39,5 +39,3 @@ input("inTokenIds") - embedding - decoder - lmHead - topkSampling - output("next
 | 그룹의 공개 슬롯은 내부의 무엇을 가리키고, 그룹은 어떻게 중첩되는가 | [노드그룹(NodeGroup)](node-group.md) |
 | 모델을 어떻게 호출하고, 언제 그래프를 확정하거나 명령을 다시 기록하는가 | [신경망(NeuralNet)](neural-net.md) |
 | 데이터는 언제 공유하거나 복사하며, 언제 업로드하고 결과를 읽는가 | [텐서(Tensor)](tensor.md) |
-
-Llama의 설정과 실행은 [Llama 3](../04-models/llama3.md), 직접 정의하는 방법은 [직접 만들기](../05-build/README.md)에서 다룹니다. GPU 명령에 쓰는 객체는 [Vulkan 기본 개념](../09-vulkan-objects.md), 노드별 GPU 시간 측정은 [프로파일링](profiling.md)에 있습니다.

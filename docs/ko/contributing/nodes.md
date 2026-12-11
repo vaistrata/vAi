@@ -148,7 +148,7 @@ def test_slice_axis0_block():
 `check_node()`는 출력이 기준 구현과 허용 오차 안에서 같은지, 다시 실행해도 같은지, `NaN`이나 `Inf`가 없는지를 확인합니다.
 허용 오차의 종류와 선택 기준은 [`node_check.py`](../../../python/tests/node_check.py)에 있습니다.
 
-[Python 패키지와 테스트 준비](workflow.md#12-python-패키지와-테스트)를 마친 뒤 저장소 루트에서 작성한 테스트와 완전성 검사를 실행합니다. Slice의 경우 다음 명령을 사용합니다. 다른 노드는 파일 경로를 [파일 배치](#1-파일-배치)에 맞게 바꿉니다.
+[Python 패키지와 테스트 준비](workflow.md#12-python-패키지와-테스트)를 마친 뒤 저장소 루트에서 작성한 테스트와 완전성 검사를 실행합니다. `Slice` 테스트는 다음 명령으로 실행합니다. 다른 노드는 파일 경로를 [파일 배치](#1-파일-배치)에 맞게 바꿉니다.
 
 ```bash
 python -m pytest python/tests/nodes/test_slice.py python/tests/test_node_completeness.py
@@ -166,15 +166,13 @@ python -m pytest python/tests/nodes/test_slice.py python/tests/test_node_complet
 python docs/tools/gen-node-docs.py
 ```
 
-[생성기](../../../docs/tools/gen-node-docs.py)는 `vai/nodes/`의 노드 헤더를 읽습니다. 생성된 `docs/ko/06-nodes.md`와 `docs/en/06-nodes.md`를 노드 변경과 함께 커밋하고, 생성 문서는 직접 고치지 않습니다. 모델 전용 노드는 이 생성기의 대상에 포함되지 않습니다.
-
-PR의 문서 검사가 실패하면 [노드 문서 검사 해결 방법](workflow.md#44-노드-문서)으로 확인합니다.
+[생성기](../../../docs/tools/gen-node-docs.py)는 `vai/nodes/`의 노드 헤더만 읽습니다. 생성된 `docs/ko/06-nodes.md`와 `docs/en/06-nodes.md`를 노드 변경과 함께 커밋하고, 생성 문서는 직접 고치지 않습니다.
 
 <a id="2-검증-기록"></a>
 
 ## 7. 검증 결과와 PR 제출물
 
-[지원 조건과 반복 실행 검증](../05-build/nodes.md#7-지원-조건과-반복-실행-검증하기)에 따라 노드와 커널을 확인하고, PR 설명에 다음을 적습니다.
+[지원 조건과 반복 실행 검증](../05-build/nodes.md#7-지원-조건과-반복-실행-검증하기)에 따라 노드와 커널을 확인하고 PR 설명에 다음을 적습니다.
 
 - 비교한 입력과 형상, 기준 구현, dtype, 허용 오차와 결과
 - 테스트를 실행한 방법과 반복 실행에서 확인한 내용

@@ -2,7 +2,7 @@
 
 이 문서는 노드의 연결 정보를 저장하고, 그 연결에서 실행 순서와 실행할 노드를 결정하는 내부 구현을 설명합니다.
 
-[실행 흐름](execution-pipeline.md)에서 설명한 그래프 분석과 GPU 명령 기록에는 두 가지 판단이 필요합니다. 먼저 어떤 노드가 다른 노드보다 앞서야 하는지 정하고, 명령을 기록할 때는 주어진 입력과 Gate 상태로 실행할 수 있는 노드를 고릅니다. 이 판단의 바탕이 되는 슬롯과 연결부터 살펴봅니다.
+그래프 분석과 GPU 명령 기록에는 두 가지 판단이 필요합니다. 먼저 어떤 노드가 다른 노드보다 앞서야 하는지 정하고, 명령을 기록할 때는 주어진 입력과 Gate 상태로 실행할 수 있는 노드를 고릅니다.
 
 ## 1. 주요 객체와 책임
 
@@ -20,7 +20,7 @@
 
 ## 2. NodeSlot
 
-`NodeSlot`은 **그래프 연결 위치**이고, `Tensor`는 그 슬롯에 현재 연결된 **데이터 핸들**입니다. `Node::slot(name)`은 `NodeSlot&`를, `Node::operator[]`는 같은 이름 인자로 슬롯의 `Tensor&`를 반환합니다.
+`NodeSlot`은 그래프의 연결 위치이고, `Tensor`는 그 슬롯에 현재 담긴 데이터 핸들입니다. `Node::slot(name)`은 `NodeSlot&`를, `Node::operator[]`는 같은 이름 인자로 슬롯의 `Tensor&`를 반환합니다.
 
 ### 2.1 구성
 
@@ -37,12 +37,12 @@ private:
 };
 ```
 
-슬롯은 `Node` 파생 클래스의 생성자에서 `addSlot(name, type)`으로 추가합니다. 같은 이름의 슬롯을 다시 추가하면 `try_emplace`에 의해 중복 생성되지 않습니다. `slot()`과 `operator[]`는 해당 이름이 없으면 `std::map::at()`의 예외를 발생시킵니다.
+슬롯은 `Node` 파생 클래스의 생성자에서 `addSlot(name, type)`으로 추가합니다. 같은 이름의 슬롯을 다시 추가해도 `try_emplace`를 쓰므로 중복 생성되지 않습니다. `slot()`과 `operator[]`는 해당 이름이 없으면 `std::map::at()`의 예외를 발생시킵니다.
 
 ### 2.2 공통 규칙
 
 - **연결 가능 조합**: `NodeSlot::connect(a, b)`는 `a.type() == output`이고 `b.type() == input`인 경우만 허용합니다.
-- **버퍼와 슬롯은 별개**: 슬롯은 `Tensor` 핸들을 담습니다. `input`과 `output` 연결은 데이터 복사가 아닌 핸들 전달입니다.
+- **슬롯 값**: 슬롯은 `Tensor` 핸들을 담습니다. `input`과 `output`을 연결하면 데이터를 복사하지 않고 핸들을 전달합니다.
 
 ## 3. 연결
 
@@ -85,15 +85,15 @@ NodeSlot::disconnect(producer.slot("out0"), consumer.slot("in0"));
 
 `NeuralNet::sortNodes()`는 **모든 입력 경계**를 시작점으로 각 노드의 `output` 슬롯 연결을 DFS로 추적합니다. 도달한 노드와 간선을 대상으로 진입 차수를 계산하고 **Kahn 알고리즘**으로 위상 정렬하여 `sortedNodes_`에 저장합니다. 정렬된 노드 수와 방문한 노드 수가 다르면 사이클 오류를 발생시킵니다.
 
-정렬 대상은 출력 경계에서 역으로 추적한 최소 부분 그래프가 아니라 **입력 경계에서 도달 가능한 모든 노드**입니다. 위상 정렬 뒤에는 `GraphController::build(sortedNodes_, totalInputs)`를 수행하고, Gate 합류가 아닌 입력 슬롯의 다중 생산자를 검사합니다.
+정렬 대상은 출력에 쓰이는지와 관계없이 입력 경계에서 도달할 수 있는 모든 노드입니다. 위상 정렬 뒤에는 `GraphController::build(sortedNodes_, totalInputs)`를 수행하고, Gate 합류가 아닌 입력 슬롯의 다중 생산자를 검사합니다.
 
-구조 분석, 파라미터 준비, 커맨드 버퍼 기록은 서로 다른 단계입니다.
+`sortNodes()`는 구조만 분석하고, 가중치 준비와 커맨드 버퍼 기록은 뒤 단계에서 따로 합니다.
 
 ### 4.1 정렬 시점
 
 `needToRebuildGraph_`의 초기값은 `true`이며, 첫 실행에서 `sortNodes()`를 호출한 뒤 `false`로 바뀝니다. 연결 변경을 감지해 이 플래그를 다시 `true`로 만드는 경로는 없습니다.
 
-`sortNodes()`는 공개 함수이지만 직접 호출해도 리소스와 명령의 무효화가 함께 처리되지는 않습니다. `invalidateCommandBuffer()`는 기존 그래프에 대한 명령 재기록만 요청합니다.
+`sortNodes()`는 공개 함수이지만 직접 호출해도 리소스와 명령의 무효화가 함께 처리되지는 않습니다. `invalidateCommandBuffer()`는 정렬은 그대로 두고 명령 재기록만 요청합니다.
 
 ## 5. 실행 경로 선택
 
@@ -101,7 +101,7 @@ NodeSlot::disconnect(producer.slot("out0"), consumer.slot("in0"));
 
 `GraphController::build()`는 정렬된 그래프를 읽고, 각 노드에 도달하는 Gate 가지와 그 노드를 실행하기 위한 **최소 활성 입력 조합**을 계산합니다. Gate 수와 입력 경계 수는 각각 최대 64개입니다.
 
-커맨드 버퍼를 기록할 때 `beginRecord(activeInputs)`는 현재 Gate의 `isOpen()` 상태와 이번에 제공된 입력 집합을 반영합니다. 각 노드에 대해 `hasNeedsFed(nodeIdx)`가 `true`인 경우에만 `prepare()`와 `run(cmd)`가 호출됩니다. 활성 경로에 포함되지 않은 노드는 명령 기록에서 빠집니다.
+커맨드 버퍼를 기록할 때 `beginRecord(activeInputs)`는 현재 Gate의 `isOpen()` 상태와 이번에 제공된 입력 집합을 반영합니다. `hasNeedsFed(nodeIdx)`가 `true`인 노드에서만 `prepare()`와 `run(cmd)`를 호출합니다.
 
 입력 슬롯에 생산자 연결이 전혀 없으면 그 슬롯은 `GraphController`의 입력 의존성 조합에서 제외됩니다.
 

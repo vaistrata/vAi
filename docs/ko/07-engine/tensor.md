@@ -2,7 +2,7 @@
 
 이 문서는 `Tensor`의 데이터 저장과 전송, GPU 버퍼의 수명과 재사용을 담당하는 내부 구현을 설명합니다.
 
-CPU에서 넣은 입력값은 GPU 연산 전에 업로드하고, GPU 출력은 CPU에서 읽을 때 내려받습니다. 이 과정에서 여러 `Tensor`가 같은 저장소를 공유할 수 있고, 마지막 참조가 사라진 저장소의 GPU 버퍼는 풀로 돌아갑니다. 텐서를 만들고 값을 넣거나 결과를 읽는 방법은 [텐서](../03-usage/tensor.md)에서 다룹니다.
+CPU에서 넣은 입력값은 GPU 연산 전에 업로드하고, GPU 출력은 CPU에서 읽을 때 내려받습니다. 이 과정에서 여러 `Tensor`가 같은 저장소를 공유할 수 있고, 마지막 참조가 사라진 저장소의 GPU 버퍼는 풀로 돌아갑니다.
 
 ## 1. Tensor와 TensorData
 
@@ -28,19 +28,19 @@ class Tensor
 };
 ```
 
-Shape와 Offset은 `Tensor`가, Host 데이터와 Device 버퍼, Dtype, 전송 상태는 `TensorData`가 가집니다. 복사, `reshape()`, `view()`는 `shared_ptr`만 늘리고 `TensorData`를 공유합니다. `permute()`, `split()`, `concat()`은 새 `TensorData`를 만들고 Host 데이터를 복사합니다.
+Shape와 Offset은 `Tensor`에, Host 데이터와 Device 버퍼, Dtype, 전송 상태는 `TensorData`에 있습니다. 복사, `reshape()`, `view()`는 `shared_ptr`만 늘리고 `TensorData`를 공유합니다. `permute()`, `split()`, `concat()`은 새 `TensorData`를 만들고 Host 데이터를 복사합니다.
 
 Shape를 지정해 만들면 `std::make_shared<TensorData>(dtype)`로 저장소를 만들며, 이때 Host 데이터는 비어 있고 Device 버퍼도 없습니다. 바이트 위치는 `byteOffset()`이 Offset과 원소 크기를 곱해 계산합니다.
 
 ## 2. PooledBuffer
 
-`TensorData` 안에서 GPU 버퍼를 보관하고 풀로 반환하는 책임은 `PooledBuffer`가 맡습니다.
+`PooledBuffer`는 `TensorData` 안에서 GPU 버퍼를 보관하고 풀로 반환합니다.
 
-`PooledBuffer`는 GPU 버퍼 핸들 `eva::Buffer`와 그 버퍼를 관리하는 `BufferPool`의 `std::shared_ptr`를 가집니다. 한 버퍼를 풀에 두 번 반환하지 않도록 복사를 금지하고 이동만 허용합니다. 그래서 `TensorData`도 복사할 수 없습니다. 이동하면 원본의 버퍼 핸들은 빈 상태가 됩니다.
+`PooledBuffer`에는 GPU 버퍼 핸들 `eva::Buffer`와 그 버퍼를 관리하는 `BufferPool`의 `std::shared_ptr`가 있습니다. 한 버퍼를 풀에 두 번 반환하지 않도록 복사를 금지하고 이동만 허용합니다. 그래서 `TensorData`도 복사할 수 없습니다. 이동하면 원본의 버퍼 핸들은 빈 상태가 됩니다.
 
 ![두 Tensor가 shared_ptr로 같은 TensorData를 가리키고, TensorData가 HostBuffer와 PooledBuffer를 통해 Host 데이터와 GPU 버퍼를 관리하는 구조](../../assets/tensor-storage-ko.svg)
 
-`PooledBuffer`가 `BufferPool`의 `shared_ptr`를 가지므로 버퍼를 쓰는 동안 풀의 수명도 유지됩니다.
+`PooledBuffer`가 `BufferPool`의 `shared_ptr`를 들고 있으므로 버퍼를 쓰는 동안 풀의 수명도 유지됩니다.
 
 ## 3. 값 설정과 상태 플래그
 
@@ -84,7 +84,7 @@ CPU에 쓴 데이터를 GPU 연산에 사용하려면 GPU 버퍼로 전송해야
 2. Host 데이터가 있으면 `TensorUploader::upload()`로 전송을 기록하고, `clearHostData(true)`로 Host 데이터를 지우고 용량을 반환합니다.
 3. 버퍼를 `bindBuffer()`로 연결합니다.
 
-`TensorUploader`는 `uploadChunkSizeMiB` 크기의 Staging 버퍼로 데이터를 나눠 보내고, 가득 찬 청크는 `flush()`해 다시 씁니다. 소멸자에서도 `flush()`하므로 함수가 끝나면 전송이 완료되어 있습니다. 이미 Device 버퍼가 있는 가중치는 다시 올리지 않습니다.
+`TensorUploader`는 `uploadChunkSizeMiB` 크기의 Staging 버퍼로 데이터를 나눠 보내고, 가득 찬 청크는 `flush()`해 다시 씁니다. 소멸자에서도 `flush()`하므로 함수가 끝나면 전송이 완료되어 있습니다.
 
 ![Host 데이터가 CPU memcpy로 Staging 버퍼에, GPU copyBuffer로 Device 버퍼에 복사되어 GPU 연산에 쓰이는 경로](../../assets/upload-path-ko.svg)
 
@@ -92,7 +92,7 @@ CPU에 쓴 데이터를 GPU 연산에 사용하려면 GPU 버퍼로 전송해야
 
 GPU가 만든 결과를 CPU에서 읽으려면 반대 방향으로 복사해야 합니다. 이때는 같은 결과를 이미 내려받았는지 확인해 불필요한 전송을 건너뜁니다.
 
-`Tensor::downloadToHost()`는 `lastSubmission_`이 있는 `Tensor`, 즉 모델 실행의 출력에만 씁니다.
+`Tensor::downloadToHost()`는 `lastSubmission_`이 있는 `Tensor`(모델 실행의 출력)에만 씁니다.
 
 1. `hostSyncedAt_ == lastSubmission_`이면 이미 내려받은 결과이므로 바로 반환합니다.
 2. `HOST_CACHED | HOST_VISIBLE` Readback 버퍼를 `requestBuffer(TRANSFER_DST, ..., bytes, nextPow2(bytes))`로 받습니다.
@@ -106,7 +106,7 @@ GPU가 만든 결과를 CPU에서 읽으려면 반대 방향으로 복사해야 
 
 ## 6. 용도별 흐름
 
-값 설정과 전송이 일어나는 시점은 텐서의 용도에 따라 달라집니다. 가중치, 입력, 중간 결과와 최종 출력이 만들어지고 사용되는 과정을 따라가면 데이터가 언제 이동하고 GPU 버퍼가 얼마나 유지되는지 알 수 있습니다.
+값 설정과 전송이 일어나는 시점은 텐서의 용도에 따라 달라집니다.
 
 ### 6.1 가중치
 
@@ -148,7 +148,7 @@ Node::prepare()에서 출력 Shape 결정
 
 ### 6.4 최종 출력
 
-출력 경계에 연결된 출력 슬롯은 버퍼를 새로 받기 전에 사용자가 넘긴 출력 `Tensor`를 확인합니다. 그 `Tensor`에 Device 버퍼가 있고, Offset이 0이며, Dtype이 같고, 크기가 충분하면 그 `TensorData`를 그대로 씁니다. 반복 호출에서 같은 출력 `Tensor`를 넘기면 결과가 같은 버퍼에 덮어써지는 이유입니다.
+출력 경계에 연결된 출력 슬롯은 버퍼를 새로 받기 전에 사용자가 넘긴 출력 `Tensor`를 확인합니다. 그 `Tensor`에 Device 버퍼가 있고, Offset이 0이며, Dtype이 같고, 크기가 충분하면 그 `TensorData`를 그대로 씁니다. 그래서 반복 호출에서 같은 출력 `Tensor`를 넘기면 결과가 같은 버퍼에 덮어써집니다.
 
 ```text
 OutputNode::run()이 결과를 cachedOutput_에 보관
@@ -167,7 +167,7 @@ OutputNode::run()이 결과를 cachedOutput_에 보관
 
 ![Tensor 참조 해제 시 마지막 참조이면 Device 버퍼를 BufferPool에 반환하고, 다른 참조가 있으면 데이터를 유지하는 순서](../../assets/tensor-release-ko.svg)
 
-`release()`는 버퍼를 `bufferPool_[usage]`의 여유 목록으로 옮깁니다. **`Tensor` 소멸, 풀 반환, GPU 메모리 해제는 서로 다른 단계입니다.**
+`release()`는 버퍼를 `bufferPool_[usage]`의 여유 목록으로 옮기며, GPU 메모리는 풀에 그대로 남습니다.
 
 ### 7.2 BufferPool 재사용 조건
 
@@ -183,7 +183,7 @@ OutputNode::run()이 결과를 cachedOutput_에 보관
 
 ## 8. 비용
 
-같은 저장소를 가리키는 텐서 핸들을 복사할 때와 실제 데이터를 복사할 때의 비용은 다릅니다. CPU에서의 복사, GPU 전송과 완료 대기를 구분하면 다음과 같습니다.
+핸들만 복사하는 동작과 실제 데이터를 복사하는 동작의 비용을 CPU 복사, GPU 전송과 완료 대기로 나누면 다음과 같습니다.
 
 | 동작 | Host 복사 | GPU 전송 | 주요 비용 |
 |---|---|---|---|

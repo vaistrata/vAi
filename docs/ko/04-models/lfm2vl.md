@@ -1,7 +1,7 @@
 # LFM2.5-VL
 
 LFM2.5-VL(Liquid AI)은 비전-언어 모델입니다. SigLIP2 NaFlex 비전 타워가 이미지를 원래 종횡비에 가깝게 읽고,
-pixel-unshuffle 프로젝터가 2 x 2 패치를 이미지 토큰 하나로 묶으며, LFM2 디코더가 이미지 토큰이 들어간 프롬프트로 텍스트를 생성합니다.
+pixel-unshuffle 프로젝터가 2 x 2 패치를 이미지 토큰 하나로 묶습니다. LFM2 디코더가 이미지 토큰이 들어간 프롬프트로 텍스트를 생성합니다.
 디코더는 하이브리드 구조로, 대부분의 블록이 어텐션 대신 게이트 short convolution을 쓰고 일부 블록만 GQA 어텐션을 유지합니다.
 
 지원 크기는 450M, 1.6B, 3B입니다. 구현은 실험 단계입니다(`models/experimental/lfm2vl/`).
@@ -29,7 +29,6 @@ lfm2vl::Net net({
 ### NeuralNetConfig
 
 기본값을 사용합니다. 가중치는 `wDefaultDtype`(FP16), norm 계수는 FP32, 활성값은 `oDefaultDtype`(FP16)입니다.
-자세한 내용은 [vAi의 구조 > NeuralNet](../03-usage/neural-net.md)을 참조하세요.
 
 ### ModelConfig
 
@@ -54,7 +53,7 @@ lfm2vl::Net net({
 
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 연결한 DAG입니다. 자세한 내용은 [vAi의 구조 > Node](../03-usage/node.md)와 [NodeGroup](../03-usage/node-group.md)을 참조하세요.
+vAi에서 모델은 노드를 `-`로 연결한 DAG입니다.
 
 *`N`: 뷰 하나의 패치 수, `T`: forward 하나의 행 수(뷰의 이미지 토큰 뒤에 텍스트 토큰).*
 

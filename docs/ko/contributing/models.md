@@ -41,9 +41,7 @@ GPT-2는 모델 이름으로 `gpt2`, 체크포인트 배포명으로 `openai`를
 
 **모델과 그룹의 선언**
 
-타입, 함수와 변수의 이름 및 중괄호 위치는 [코드 컨벤션](workflow.md#5-코드-컨벤션)을 따릅니다.
-
-다음은 `net.h`의 작성 형식을 보여주는 예제입니다. `Node` 구성과 생성자는 생략했습니다. `model_name`과 주석의 모델명과 작성자 이메일은 기여자의 정보로 바꾸면 됩니다. 이때 구조체 이름 `Net`은 유지합니다.
+다음은 `net.h`의 작성 형식을 보여주는 예제입니다. `Node` 구성과 생성자는 생략했습니다. `model_name`, 주석의 모델명, 작성자 이메일은 기여자의 정보로 바꿉니다. 구조체 이름 `Net`은 그대로 둡니다.
 
 ```cpp
 /*=============================================================================
@@ -135,11 +133,9 @@ add_executable(${PROJECT_NAME}
 
 대화처럼 데모와 다른 작업을 보여주는 프로그램은 `examples/<작업>-<모델명>/`에 둡니다. (예: `examples/chat-llama3/`.)
 
-전용 커널이 있으면 실행 타깃에 `add_dependencies(${PROJECT_NAME} <impl>-<모델명>-shaders)`를 추가합니다. 모델 빌드 설정이 `models/<impl>/<모델명>/shaders/*.comp`를 수집해 이 셰이더 타깃을 만듭니다. 그리고 컴파일된 커널의 경로는 `<IMPL>_<MODEL>_SHADER_OUTPUT_DIR` 매크로로 전달됩니다.
+전용 커널이 있으면 실행 타깃에 `add_dependencies(${PROJECT_NAME} <impl>-<모델명>-shaders)`를 추가합니다. 모델 빌드 설정이 `models/<impl>/<모델명>/shaders/*.comp`를 수집해 이 셰이더 타깃을 만듭니다. 컴파일된 커널의 경로는 `<IMPL>_<MODEL>_SHADER_OUTPUT_DIR` 매크로로 전달됩니다.
 
 [YOLOX 빌드 구성](../../../models/experimental/yolox/CMakeLists.txt)이 그 예입니다.
-
-`Node`에서 이 경로를 사용하는 방법은 [노드 기여 규칙](nodes.md#3-커널-빌드-연결)에서 다룹니다.
 
 ### 3.2 데모 실행
 
@@ -153,7 +149,7 @@ cmake --build build --target demo-gpt2 --config Release
 
 ## 4. 검증 결과와 PR 제출물
 
-[기준 구현과 결과 비교](../05-build/models.md#7-기준-구현과-결과-비교하기)에 따라 기준 출력과 비교한 뒤, PR에 다음을 적습니다.
+[기준 구현과 결과 비교](../05-build/models.md#7-기준-구현과-결과-비교하기)에 따라 기준 출력과 비교한 뒤 PR에 다음을 적습니다.
 
 - 비교에 사용한 입력, dtype, 허용 오차, 결과
 - 다른 기여자가 재현할 수 있는 다운로드, 변환, 빌드, 실행 방법

@@ -1,6 +1,6 @@
 # Llama 3
 
-Llama 3(Grattafiori et al., 2024)는 Meta에서 개발한 디코더 전용 트랜스포머 기반 언어 모델입니다. GQA self-attention과 SwiGLU, feed-forward, pre-norm 블록을 쌓은 구조입니다. 정규화는 RMSNorm, 위치 정보는 RoPE로 넣으며 편향(bias)은 쓰지 않습니다. 모델은 128,256개 어휘의 확률 분포를 계산해 다음 토큰을 예측합니다.
+Llama 3(Grattafiori et al., 2024)는 Meta에서 개발한 디코더 전용 트랜스포머 기반 언어 모델입니다. GQA self-attention과 SwiGLU feed-forward pre-norm 블록을 쌓은 구조입니다. 정규화는 RMSNorm, 위치 정보는 RoPE로 넣으며 편향(bias)은 쓰지 않습니다. 모델은 128,256개 어휘의 확률 분포를 계산해 다음 토큰을 예측합니다.
 
 **참고자료**: [논문](https://arxiv.org/abs/2407.21783), [체크포인트(HuggingFace)](https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct), [저장소](https://github.com/meta-llama/llama-models)
 
@@ -23,7 +23,6 @@ llama3::Net net({
 ### NeuralNetConfig
 
 Llama 3는 기본값을 그대로 쓰고, 로더가 각 `RmsNorm`의 scale만 fp32로 읽습니다.
-세부사항은 [신경망](../03-usage/neural-net.md) 참조.
 
 ### ModelConfig
 
@@ -46,7 +45,7 @@ KV 캐시의 dtype과 크기, 프롬프트를 나눠 넣는 단위를 정합니�
 
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은 [노드](../03-usage/node.md)와 [노드그룹](../03-usage/node-group.md) 문서를 참조.
+vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다.
 
 *`Tq`: 입력 토큰 수, `D` 임베딩 차원, `H` 쿼리 헤드 수, `Hkv` KV 헤드 수.*
 
@@ -67,7 +66,7 @@ blocks.back() - finalNorm;
 ### NodeGroup
 
 Llama 3가 사용하는 [노드그룹](../03-usage/node-group.md)입니다. 모두 [공통 그룹](../../../vai/groups/)에 있습니다.
-`Transformer`가 `TransformerBlock`를 쌓고, `TransformerBlock`가 `MultiHeadAttention`과 `GatedFeedForward`를 담는 중첩 구조입니다.
+`Transformer`가 `TransformerBlock`을 쌓고, `TransformerBlock`이 `MultiHeadAttention`과 `GatedFeedForward`를 담는 중첩 구조입니다.
 
 #### TransformerBlock
 
@@ -97,7 +96,7 @@ input - projV - splitV         - perV - "V"/cacheMgr/"outV" - "V"/attn - mergeOu
 
 #### GatedFeedForward
 
-`gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`가 앞 절반에 SiLU를 걸어 뒤 절반과 곱합니다.
+`gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`이 앞 절반에 SiLU를 걸어 뒤 절반과 곱합니다.
 
 ```cpp
 gateValue - gatedMul - out;   // 2048 -> 16384 -> 8192 -> 2048
@@ -107,16 +106,16 @@ gateValue - gatedMul - out;   // 2048 -> 16384 -> 8192 -> 2048
 
 ### 사용 노드
 
-[`TokenEmbedding`](../06-nodes.md#tokenembedding) ·
-[`RmsNorm`](../06-nodes.md#rmsnorm) ·
-[`Linear`](../06-nodes.md#linear) ·
-[`Reshape`](../06-nodes.md#reshape) ·
-[`Permute`](../06-nodes.md#permute) ·
-[`Rope`](../06-nodes.md#rope) ·
-[`Attention`](../06-nodes.md#attention) ·
-[`GatedMul`](../06-nodes.md#gatedmul) ·
-[`Identity`](../06-nodes.md#identity) ·
-[`Slice`](../06-nodes.md#slice) ·
+[`TokenEmbedding`](../06-nodes.md#tokenembedding),
+[`RmsNorm`](../06-nodes.md#rmsnorm),
+[`Linear`](../06-nodes.md#linear),
+[`Reshape`](../06-nodes.md#reshape),
+[`Permute`](../06-nodes.md#permute),
+[`Rope`](../06-nodes.md#rope),
+[`Attention`](../06-nodes.md#attention),
+[`GatedMul`](../06-nodes.md#gatedmul),
+[`Identity`](../06-nodes.md#identity),
+[`Slice`](../06-nodes.md#slice),
 [`TopKSampling`](../06-nodes.md#topksampling)
 
 ## 체크포인트
@@ -152,7 +151,7 @@ HuggingFace 저장소의 **Files and versions** 탭에서 `model.safetensors`와
 ### 가중치 로딩
 
 체크포인트를 그래프 슬롯에 매핑하는 코드는 [`models/production/llama3/meta-weights.h`](../../../models/production/llama3/meta-weights.h)에 있습니다.
-실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립하므로(`VAI_DATA_DIR "/ckpts/llama3/meta/" + modelCfg.variant`) 사이즈만 정하면 됩니다. 배포명 태그의 원리는 [커스텀 모델 작성의 `배포명-weights.h`](../05-build/models.md#32-로딩-함수-완성) 참조.
+실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립하므로(`VAI_DATA_DIR "/ckpts/llama3/meta/" + modelCfg.variant`) 사이즈만 정하면 됩니다.
 
 ```cpp
 loadWeights<"meta">(net);

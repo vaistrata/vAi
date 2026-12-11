@@ -1,8 +1,8 @@
 # 커스텀 그룹 작성
 
-그룹은 기존 노드와 연결을 재사용할 부품으로 묶습니다. 이 문서는 Llama의 `GatedFeedForward`를 따라 설정, 멤버, 내부 연결과 공개 슬롯을 작성한 뒤 부모 그래프에 연결합니다. 그룹의 동작과 슬롯의 의미는 [노드그룹](../03-usage/node-group.md)에 있습니다.
+그룹은 기존 노드와 연결을 재사용할 부품으로 묶습니다. 이 문서는 Llama의 `GatedFeedForward`를 따라 설정, 멤버, 내부 연결과 공개 슬롯을 작성한 뒤 부모 그래프에 연결합니다.
 
-기존 노드로 표현할 수 없는 GPU 계산은 [노드와 커널](nodes.md)을 먼저 작성합니다. 공식 저장소에 제출할 때의 파일 배치와 규칙은 [그룹 기여 규칙](../contributing/groups.md)에 있습니다.
+기존 노드로 표현할 수 없는 GPU 계산은 [노드와 커널](nodes.md)을 먼저 작성합니다.
 
 <a id="1-그룹으로-묶을-범위와-입출력-정하기"></a>
 
@@ -41,7 +41,7 @@
 
 `gateValue`는 게이트와 값의 가중치를 함께 받습니다. 설정의 `outDim`은 `2 * hiddenDim`이며, GLU를 융합한 경로의 출력은 `hiddenDim` 크기입니다. 뒤의 `out`은 이 크기를 입력으로 받습니다.
 
-여러 멤버가 사용하는 파생값은 그 멤버보다 먼저 선언하고 초기화합니다. C++ 멤버는 초기화 목록이 아니라 멤버 선언 순서로 초기화됩니다. 연결할 노드와 그룹은 사용할 위치에 직접 생성하고 주소를 유지합니다([주소 유지](../03-usage/node-group.md#4-컨테이너에서-노드와-그룹의-주소-유지)).
+여러 멤버가 사용하는 파생값은 그 멤버보다 먼저 선언하고 초기화합니다. C++ 멤버는 초기화 목록이 아니라 멤버 선언 순서로 초기화됩니다. 연결할 노드와 그룹은 사용할 위치에 직접 생성하고 주소를 유지합니다.
 
 <a id="4-내부-경로-연결하기"></a>
 
@@ -135,7 +135,7 @@ defineSlot("out0", ffn.slot("out0"));
 
 ### 5.2 반복 그룹 생성과 연결
 
-반복되는 블록은 벡터에 담을 수 있습니다. `Transformer`는 `std::vector<Block> blocks`를 멤버로 가집니다. 여기서 `Block`은 선택한 `TransformerBlock` 타입의 별칭입니다. 다음은 `Transformer` 생성자에서 블록 생성 코드입니다. 블록별 설정을 적용하는 부분은 생략했습니다.
+반복되는 블록은 벡터에 담을 수 있습니다. `Transformer`에는 `std::vector<Block> blocks` 멤버가 있습니다. 여기서 `Block`은 선택한 `TransformerBlock` 타입의 별칭입니다. 다음은 `Transformer` 생성자의 블록 생성 코드입니다. 블록별 설정을 적용하는 부분은 생략했습니다.
 
 ```cpp
 const uint32_t L = config.base.nBlocks;
@@ -153,7 +153,7 @@ for (uint32_t i = 0; i < L; ++i)
 }
 ```
 
-연결한 그룹의 주소는 유지해야 합니다. 조건은 [컨테이너 사용 시 주의할 점](../03-usage/node-group.md#4-컨테이너에서-노드와-그룹의-주소-유지)에 있습니다.
+연결한 그룹의 주소는 유지해야 합니다([컨테이너 사용 시 주의할 점](../03-usage/node-group.md#4-컨테이너에서-노드와-그룹의-주소-유지)).
 
 반복 수와 자식별 설정은 부모 그룹이 정합니다. 예를 들어 마지막 블록에만 적용할 옵션은 부모가 해당 블록을 생성하기 전에 설정하면 됩니다.
 
@@ -170,7 +170,7 @@ for (size_t i = 1; i < blocks.size(); ++i)
 
 ### 5.3 조건부 멤버와 슬롯
 
-설정에 따라 추가하거나 생략할 `Node`와 하위 그룹은 `std::optional` 멤버로 둘 수 있습니다.  그룹 생성자에서 설정을 확인하고, 필요한 경우에만 해당 멤버를 생성합니다. 다음은 [`MultiHeadAttention`](../../../vai/groups/multi-head-attention.h)에서 필요한 경우에만 `Node`를 생성하는 코드입니다. 멤버 선언과 생성자 실제 본문에서 발췌했습니다.
+설정에 따라 추가하거나 생략할 `Node`와 하위 그룹은 `std::optional` 멤버로 둘 수 있습니다. 그룹 생성자에서 설정을 확인하고, 필요한 경우에만 해당 멤버를 생성합니다. 다음은 [`MultiHeadAttention`](../../../vai/groups/multi-head-attention.h)에서 필요한 경우에만 `Node`를 생성하는 코드입니다. 멤버 선언과 생성자 실제 본문에서 발췌했습니다.
 
 ```cpp
 std::optional<vai::node::RmsNorm> normQ, normK;
@@ -195,7 +195,7 @@ splitQ - normQ - perQ;
 
 `normQ`가 있으면 그 노드를 거치고, 비어 있으면 앞뒤 슬롯을 직접 잇습니다. 이 경로는 그룹 생성 시 정해집니다.
 
-공개 슬롯도 내부 노드에 슬롯이 있는 조건에서만 등록합니다. `GatedFeedForward`의 `residual`은 `acceptResidual`이 켜졌을 때만 공개합니다. 외부 연결도 이 조건을 따라야 합니다. GLU 융합 여부는 객체의 존재가 아니라 연결 경로를 바꾸는 설정입니다.
+공개 슬롯도 내부 노드에 슬롯이 있는 조건에서만 등록합니다. `GatedFeedForward`의 `residual`은 `acceptResidual`이 켜졌을 때만 공개합니다. 외부 연결도 이 조건을 따라야 합니다. GLU 융합 여부는 연결 경로만 바꿉니다.
 
 <a id="43-출력-분기와-optional-연결"></a>
 
@@ -219,7 +219,7 @@ input - projV;
 
 ### 5.5 타입별 구현과 설정
 
-같은 연결 구조에서 `Node`나 하위 그룹의 타입만 바꿀 수 있습니다. [`TransformerBlock`](../../../vai/groups/transformer.h)의 `Classic`과 `Default`는 연결 구조를 공유하지만, 정규화 `Node`와 `FeedForward` 그룹의 타입이 다릅니다.
+같은 연결 구조에서 `Node`나 하위 그룹의 타입만 바꿀 수 있습니다. `TransformerBlock`의 `Classic`과 `Default`는 연결 구조를 공유하지만, 정규화 `Node`와 `FeedForward` 그룹의 타입이 다릅니다.
 
 다음은 `vai::group` 네임스페이스에 있는 타입 선택 코드입니다.
 
@@ -230,7 +230,7 @@ template<> struct BranchFfn<TransformerType::Default> { using Type = GatedFeedFo
 ```
 
 `Classic`의 `Type`은 `FeedForward`이고, `Default`의 `Type`은 `GatedFeedForward`입니다.
-정규화 `Node`를 고르는 `BranchNorm`도 같은 방식으로 `Classic`에는 `LayerNorm`, `Default`에는 `RmsNorm`을 지정합니다. `TransformerBlock`는 선택된 타입으로 멤버를 선언하므로, 구성마다 생성자와 연결 코드를 따로 작성할 필요가 없습니다.
+정규화 `Node`를 고르는 `BranchNorm`도 같은 방식으로 `Classic`에는 `LayerNorm`, `Default`에는 `RmsNorm`을 지정합니다. `TransformerBlock`은 선택된 타입으로 멤버를 선언하므로, 구성마다 생성자와 연결 코드를 따로 작성할 필요가 없습니다.
 
 모델이나 부모 그룹에서는 다음과 같이 사용할 블록 구성을 지정합니다.
 
@@ -239,7 +239,7 @@ using ClassicBlock = vai::group::TransformerBlock<
     vai::TransformerType::Classic, vai::QkvLayout::Separate>;
 ```
 
-`Node`나 하위 그룹의 타입은 템플릿 인자로 선택할 수 있습니다. 이렇게 선택한 타입은 컴파일할 때 정해집니다. 차원이나 반복 횟수처럼 값만 달라지는 설정은 그룹을 생성할 때 `Config`로 전달합니다.
+`Node`나 하위 그룹의 타입은 템플릿 인자로 선택하며, 컴파일할 때 정해집니다. 차원이나 반복 횟수처럼 값만 달라지는 설정은 그룹을 생성할 때 `Config`로 전달합니다.
 
 선택한 타입으로 멤버를 선언하고 그 타입에 맞는 설정을 전달합니다.
 
@@ -255,11 +255,11 @@ static auto ffnConfig(const TransformerConfig& base)
 }
 ```
 
-이는 설정 필드를 생략한 발췌입니다. 생성자의 `ffn(ffnConfig(config.base))`에서 사용합니다. 설정을 만드는 함수는 값만 정하고, 생성과 연결은 그룹 생성자에 둡니다. `BranchFfn`과 `BranchNorm`에 정의가 없는 선택값은 컴파일되지 않습니다.
+위 코드는 설정 필드를 생략한 발췌입니다. 생성자의 `ffn(ffnConfig(config.base))`에서 사용합니다. 설정을 만드는 함수는 값만 정하고, 생성과 연결은 그룹 생성자에 둡니다. `BranchFfn`과 `BranchNorm`에 정의가 없는 선택값은 컴파일되지 않습니다.
 
 필요한 `Node`의 수나 연결 경로가 다르면 그룹 템플릿을 특수화할 수 있습니다. 각 특수화에 멤버, 생성자, 연결 코드를 따로 작성합니다.
 
-다음은 [`MultiHeadAttention`](../../../vai/groups/multi-head-attention.h)의 두 특수화에서 일부 멤버만 발췌한 코드입니다.
+다음은 `MultiHeadAttention`의 두 특수화에서 일부 멤버만 발췌한 코드입니다.
 
 ```cpp
 template<QkvLayout layout> struct MultiHeadAttention;
@@ -287,7 +287,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
 
 여러 구현이 같은 의미의 설정을 받으면 설정 구조체를 그룹 밖에 정의하고 함께 사용합니다. 예제의 두 특수화는 `using Config = MultiHeadAttentionConfig;`로 같은 설정 타입을 사용합니다. 따라서 내부 구현이 달라도 모델이나 부모 그룹은 같은 설정 타입으로 생성자에 값을 전달할 수 있습니다. 다른 구현과 공유하지 않는 설정은 `FeedForward::Config`처럼 그룹 안에 둘 수 있습니다.
 
-템플릿 특수화는 구현을 나누는 방법이며 엔진이 요구하는 형식은 아닙니다. 차원과 반복 횟수처럼 값만 달라지면 `Config`로 받습니다.
+엔진은 템플릿 특수화를 요구하지 않습니다. 차원과 반복 횟수처럼 값만 달라지면 `Config`로 받습니다.
 
 ### 5.6 외부 상태 전달
 
@@ -295,7 +295,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
 
 ## 6. 구성별 입출력과 계산 검증하기
 
-그룹을 작은 검증용 모델에 넣고, 같은 입력과 가중치로 기준 계산과 비교합니다. 가중치 로딩과 모델 호출은 [모델 작성](models.md)의 방법을 사용합니다.
+그룹을 작은 검증용 모델에 넣고, 같은 입력과 가중치로 기준 계산과 비교합니다.
 
 - 공개한 이름이 의도한 내부 슬롯을 가리키는지 확인합니다. `residual`처럼 조건부 슬롯은 설정별로 확인합니다.
 - 지원하는 형상과 dtype을 사용하고, 연결된 두 연산의 조건이 맞는지 확인합니다.
