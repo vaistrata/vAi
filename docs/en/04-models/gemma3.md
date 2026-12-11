@@ -21,7 +21,6 @@ gemma3::Net net({
 ### NeuralNetConfig
 
 Gemma 3 uses the defaults; the loader reads each norm's parameters at fp32. The outputs of the nodes on the residual stream (`embedding`, each block's `mhAttn.projOut`, `norm2`, `ffn.out` and `norm4`, and the last block's `lastRow`) are pinned to fp32 regardless of `oDefaultDtype`: the stream's values pass the fp16 range (65504).
-For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
@@ -50,7 +49,7 @@ A prompt is fed in chunks of `prefillChunk` tokens. A chunk never splits an imag
 
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
 *`D`: embedding dimension, `H`: number of query heads, `Hkv`: number of KV heads, `B`: number of images.*
 
@@ -62,7 +61,7 @@ input("inImages") - visionEncoder - projector - imageRows - "src"/imageCopy;
 imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
-`visionEncoder` and `projector` are `optional` members created only for 4B and 12B. `imageRows` ([`Reshape`](../06-nodes.md#reshape)) flattens the image tokens from `[B, 256, D]` to `[B * 256, D]`, and `imageCopy` ([`IndexCopy`](../06-nodes.md#indexcopy)) writes them over the rows of the `<image_soft_token>` placeholders in the prompt; a step without images passes the embeddings through. `embedding` scales its output by `sqrt(D)`, and `lmHead` shares the embedding's weights.
+`visionEncoder` and `projector` are `optional` members created only for 4B and 12B. `imageRows` (`Reshape`) flattens the image tokens from `[B, 256, D]` to `[B * 256, D]`, and `imageCopy` (`IndexCopy`) writes them over the rows of the `<image_soft_token>` placeholders in the prompt; a step without images passes the embeddings through. `embedding` scales its output by `sqrt(D)`, and `lmHead` shares the embedding's weights.
 
 `decoder` is Gemma 3's own [`Transformer`](../../../models/production/gemma3/groups/transformer.h) group. It connects the blocks in order and ends with `finalNorm`.
 
@@ -126,7 +125,7 @@ patchEmbed - encoder - toGrid - pool - toTokens - imageNorm;
 //                  -> [B, 16, 16, 1152] -> [B, 256, 1152] -> [B, 256, 1152]
 ```
 
-The net's `projector` then maps the image tokens to `D`.
+The model's `projector` then maps the image tokens to `D`.
 
 ### Nodes used
 
@@ -185,7 +184,7 @@ Download the files directly from the HuggingFace repository's **Files and versio
 ### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/gemma3/google-weights.h`](../../../models/production/gemma3/google-weights.h).
-Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/gemma3/google/" + modelCfg.variant`), so only the size needs to be selected. For distribution tags, see [Writing the weight-loading function in Writing custom models](../05-build/models.md#33-writing-the-weight-loading-function).
+Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/gemma3/google/" + modelCfg.variant`), so only the size needs to be selected.
 
 ```cpp
 loadWeights<"google">(net);

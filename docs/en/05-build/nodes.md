@@ -1,15 +1,12 @@
 # Writing custom nodes and kernels
 
-A `Node` is generally a unit of computation in the graph. It prepares the required `Tensor` objects and records GPU commands.
+A new GPU operation is written as a C++ node together with a GLSL kernel. The node prepares tensors and execution resources and records GPU commands, and the kernel reads values from buffers and writes the computed results. GPU objects are described in [Vulkan basic concepts](../09-vulkan-objects.md).
 
-GPU commands specify the kernel to run, the buffers it reads and writes, and the range of data to process. These commands are recorded in a command buffer (`CommandBuffer`). The vAi engine submits this command buffer to the GPU's execution queue. The GPU runs the kernel according to the submitted commands.
+First, check the [built-in nodes](../06-nodes.md). If the operation can be expressed by combining existing nodes, create a [group](groups.md). This document follows the actual implementation of [Activation](../../../vai/nodes/activation.h) and [activation.comp](../../../vai/shaders/activation.comp) to complete the ReLU path that writes to a separate output. In-place operation and additional state are covered in the extension section.
 
-Adding a GPU operation requires C++ `Node` code and GLSL kernel code. The `Node` code prepares `Tensor` objects and records the settings and commands needed to run the kernel. The kernel code implements how the GPU reads values from buffers, computes results, and writes them back. The tensor shapes and dtypes, buffer binding numbers, and data range specified by the `Node` must match the kernel's declarations and computation.
+<a id="1-define-the-operations-inputs-and-outputs"></a>
 
-Before implementing an operation, check the [built-in nodes](../06-nodes.md). An operation that can be expressed by combining existing nodes can be assembled as a [group](../03-usage/node-group.md). If new GPU computation is needed, follow the steps in this document to write a `Node` and kernel. A single `Node` can also run multiple kernels. This chapter follows the implementation of the [`Activation` node](../../../vai/nodes/activation.h) and the [activation.comp kernel](../../../vai/shaders/activation.comp) to explain how to write custom nodes and kernels. The examples select ReLU as the activation function and use the path that writes results to a separate output.
-
-
-## 1. Define the operation's inputs and outputs
+## 1. Define the operation and its inputs and outputs
 
 First, define the values to compute and the supported input conditions. These conditions apply to input validation in the `Node`, kernel implementation, and result verification.
 
@@ -23,26 +20,34 @@ First, define the values to compute and the supported input conditions. These co
 
 Document any restrictions on rank, dimension sizes, or alignment. For example, an operation that normalizes only the last dimension should specify that axis and the size of its weights.
 
-Configuration is set when the `Node` is created. The actual input shape and `dtype` are read in `prepare()`. The output `dtype` is not part of the node's configuration. `prepare()` takes the net's default output `dtype` from `oDefaultDtype()`. When one node has to write another `dtype`, the model (`Net`) sets it in its constructor with `setODtype()`, and the node reads it as `oDtype_`. A weight's `dtype` is not configured either: the node reads it from the `Tensor` in the slot.
+Configuration is set when the `Node` is created. The actual input shape and `dtype` are read in `prepare()`. The output `dtype` is not part of the `Node` configuration. `prepare()` takes the model's default output `dtype` from `oDefaultDtype()`. When only one `Node` has to output a different `dtype`, the model sets it in its constructor with `setODtype()`, and the `Node` reads it as `oDtype_`. A weight's `dtype` is not configured either: it is read from the `Tensor` in the slot.
 
-The following example declares a node configured for ReLU as a model member. It leaves `inPlace` at its default value of `false`.
+The following example declares a `Node` configured for ReLU as a model member. It leaves `inPlace` at its default value of `false`.
 ```cpp
 vai::node::Activation activation{{.actType = vai::ActType::Relu}};
 ```
 
-## 2. Prepare tensors in the node
+<a id="2-prepare-tensors-in-the-node"></a>
 
-### 2.1 Register slots and store configuration in the constructor
+<a id="21-register-slots-and-store-configuration-in-the-constructor"></a>
 
-A custom node class publicly inherits from `vai::Node` and implements `prepare()` and `run()`. The node header includes `vai/nodes/common.h`. For how to create a node as a model member and connect it to the graph, see [Writing custom models](models.md).
+## 2. Write the node class and slots
 
-The following code is taken from the declaration and constructor of `Activation`. The constructor stores the configuration and registers slots for inputs and outputs. This code is in the `vai::node` namespace.
+A node inherits from `vai::Node` and implements `prepare()` and `run()`. The following is the class and constructor in the `vai::node` namespace, with `vai/nodes/common.h` included. `PipeParams`, which stores the pipeline selection conditions, is declared along with them.
 
 ```cpp
 class Activation : public vai::Node
 {
-    // ... pipeline and internal state
+    eva::ComputePipeline pipe;
+    eva::DescriptorSet descSet;
+
 public:
+    struct PipeParams {
+        vai::Dtype iDtype = vai::Dtype::None;
+
+        bool operator==(const PipeParams&) const = default;
+    };
+
     struct Config {
         vai::ActType actType = vai::ActType::None;
         bool inPlace = false;
@@ -52,8 +57,10 @@ public:
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    // ...
+private:
+    PipeParams pipeParams;
 };
+
 
 inline Activation::Activation(Config config)
 : config_(config)
@@ -63,25 +70,65 @@ inline Activation::Activation(Config config)
 }
 ```
 
-Register each slot according to its purpose.
+The constructor stores the configuration and registers slots. The meaning of each slot kind is described in [Node: Slots and tensors](../03-usage/node.md#1-slots-and-tensors). The default ReLU path needs `in0` and `out0`.
 
-| Kind | Purpose |
-|---|---|
-| `Input` | A `Tensor` received from a preceding node |
-| `Output` | A `Tensor` passed to a following node |
-| `Temporary` | A temporary `Tensor` used while computing this node |
-| `Persistent` | A `Tensor` retained between executions, such as weights or a cache |
-| `PersistentOrInput` | A `Persistent` parameter that becomes an `Input` once connected, such as `Linear`'s `bias` or a norm's `scale` / `shift` |
+<a id="3-compute-values-in-the-kernel"></a>
 
-The shape and dtype of a `Persistent` tensor are set in the constructor or weight loader. Before the first `prepare()`, the engine attaches GPU buffers and uploads values from the CPU. A cache that requires initial values must be filled before use.
+## 3. Write the kernel computation and interface
+
+A kernel is written in a `.comp` file. First, decide the unit that one GPU thread processes, then declare the buffers, specialization constants, and push constants. The following is the computation code in `activation.comp`. The included common headers provide the dtype IDs and `applyActivation()`.
+
+```glsl
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "common/activation.h"
+#include "common/spec_constants.h"
+
+layout(local_size_x = 256) in;
+
+layout(constant_id = 0) const uint inPlace = 0;   // 0: separate out, 1: in-place
+layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
+
+layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };
+layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
+layout(set = 0, binding = 1) buffer I_BUF_F32 { float bI_f32[]; };
+layout(set = 0, binding = 1) buffer I_BUF_F16 { float16_t bI_f16[]; };
+
+layout(push_constant) uniform PushConstants { uint N; };
+
+float readI(uint i) { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+float readO(uint i) { return (typeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }
+void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= N) return;
+
+    float x = (inPlace != 0u) ? readO(i) : readI(i);
+    writeO(i, applyActivation(x));
+}
+```
+
+The default path, with `inPlace = 0`, reads the input buffer and writes to the output buffer. With ReLU selected, `applyActivation(x)` computes `max(x, 0.0)`. `readI()` and `writeO()` use the storage format for the dtype.
+
+Each thread handles one element. `local_size_x = 256` is the number of threads in one workgroup, and `gl_GlobalInvocationID.x` is the index of the element to process. The last workgroup can contain threads outside the range, so a thread exits when `i >= N`. Threads write different elements, so this kernel does not combine results across threads.
+
+<a id="4-match-the-node-and-kernel-interfaces"></a>
+
+## 4. Prepare tensors and pipelines for the input conditions
+
+<a id="22-validate-inputs-and-configure-outputs-in-prepare"></a>
+
+<a id="41-request-a-pipeline-for-the-input-conditions"></a>
 
 <a id="prepare"></a>
 
-### 2.2 Validate inputs and configure outputs in `prepare()`
+### 4.1 Validate inputs and prepare resources
 
-`prepare()` reads the inputs from their slots and checks the conditions defined in section 1. It uses those inputs to determine the shapes and dtypes of output and temporary tensors. It also checks the input conditions needed to select a pipeline. Pipelines are covered in section 4.
-
-The following is the tensor preparation part of `Activation::prepare()`. Use this pattern to implement `prepare()`.
+`prepare()` reads the shape and dtype of the actual input and checks the conditions. Based on those conditions, it selects a pipeline and prepares the output tensor. The following is the full `Activation::prepare()`.
 
 ```cpp
 inline void Activation::prepare()
@@ -94,72 +141,37 @@ inline void Activation::prepare()
     if (config_.inPlace)   // in-place reads and writes the same buffer
         VAI_ASSERT(oDtype == iDtype);
 
-    // ... prepare a pipeline for the input dtype
+    const PipeParams p = { .iDtype = iDtype };
+    if (!pipe || p != pipeParams)
+    {
+        pipeParams = p;
+        pipe = pipelinePool().request("activation", {
+            eva::constant_id<0>(config_.inPlace ? 1u : 0u),      // inPlace
+            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),    // typeO
+            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),            // typeI
+            eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)   // actType
+        });
+        if (!descSet)
+            descSet = gVaiDestSetPool(pipe.descSetLayout(0));
+    }
 
     (*this)["out0"] = config_.inPlace ? inTen : Tensor(inTen.shape(), oDtype);
 }
 ```
 
-Here, `(*this)["slot name"]` reads or assigns the `Tensor` in a slot. After tensor properties are specified, as in `Tensor(shape, dtype)`, the engine attaches the GPU buffers needed for output and temporary tensors, then calls `run()`. The new output buffer is used in `run()`.
+`(*this)["in0"]` reads the input, and the output shape and dtype are assigned to `out0`. The engine assigns GPU buffers to output and temporary tensors and then calls `run()`, so the new output's buffer is used in `run()`.
 
-The default path creates a new output tensor with the same shape as the input.
+A pipeline is a GPU execution object that combines a kernel with its specialization settings. Pass the kernel name and specialization constants to `pipelinePool().request()`. The pool reuses pipelines for identical requests. The kernel name is the file name without the extension. For example, request `activation.comp` as `"activation"`. This form looks up kernels included in vAi. For a kernel you wrote yourself, also pass the folder containing the compiled `.spv` file as the first argument (`pipelinePool().request(folder, "kernel name", {...})`).
 
-## 3. Compute values in the kernel
+`PipeParams` is a struct defined inside this `Node`. It stores the input dtype used to select the pipeline. When that condition changes, the pipeline is requested again. A new `Node` must also compare every shape or dtype condition used in pipeline selection.
 
-A kernel is a GLSL compute shader written in a `.comp` file. First, decide what one GPU thread will process. Choose a unit suited to the operation, such as one element, one row, or one tile. The dispatch range supplied by the `Node` must match that unit. The following excerpt from `activation.comp` shows the workgroup size and computation. This kernel assigns one element to each thread.
+`descSet` is a descriptor set containing the list of buffers to bind to the kernel. Obtain it from the shared pool `gVaiDestSetPool`, as existing `Node`s do. This example reuses the list because it uses the same kernel buffer layout. When switching to a different kernel, obtain a new set for that layout if the buffer types, counts, or binding numbers differ.
 
-```glsl
-#version 450
-#extension GL_GOOGLE_include_directive : require
-#extension GL_EXT_shader_16bit_storage : require
-#include "common/activation.h"
-#include "common/spec_constants.h"
-
-layout(local_size_x = 256) in;
-
-// ... buffer and dtype configuration declarations
-layout(push_constant) uniform PushConstants { uint N; };
-
-// ... readI(), readO(), writeO() for dtype-specific reads and writes
-void main()
-{
-    uint i = gl_GlobalInvocationID.x;
-    if (i >= N) return;
-
-    float x = (inPlace != 0u) ? readO(i) : readI(i);
-    writeO(i, applyActivation(x));
-}
-```
-
-Each thread in this kernel computes one element. `local_size_x = 256` places 256 threads in a workgroup. Each thread uses `gl_GlobalInvocationID.x` as the index `i` of the element to process. `N` is the total number of elements. Some threads in the last group may have no element to process, so the following condition exits threads outside the valid range.
-
-```glsl
-uint i = gl_GlobalInvocationID.x;
-if (i >= N) return;
-```
-
-On the default path, the kernel reads the input with `readI()`, computes the result with `applyActivation()`, and writes it to the output with `writeO()`. With ReLU selected, `applyActivation(x)` computes `max(x, 0.0)`. Buffer read and write functions should use the storage format for the dtype.
-
-An operation in which multiple threads write to the same output location must handle write conflicts. In `Activation`, each thread computes a different output element, so no conflict handling is needed. In the `Argmax` kernel, however, multiple threads compute a single output value together. If they write to the same output location, they can overwrite one another's results. To prevent this, combine the intermediate results from each thread and have one thread write the final value. When intermediate results are shared within a workgroup, synchronize inside the kernel so that values are read only after they are all ready. `Argmax` combines its intermediate results and then lets only thread 0 in the workgroup write the row's result to `outIdx[row]`.
-
-Each thread in `Argmax` stores its maximum value and index in shared memory. After `barrier()` ensures that all required values are ready, they are compared. Once the comparisons are complete, only thread 0 writes the final result to the output.
-
-```glsl
-sMax[tid] = bestVal;
-sIdx[tid] = bestIdx;
-barrier();
-
-// ... compare intermediate results. Call barrier() at each comparison step as well.
-
-if (tid == 0u) outIdx[row] = sIdx[0];
-```
-GLSL's `barrier()` synchronizes threads within the same workgroup. The `.barrier(...)` described in section 5 synchronizes buffer access between GPU commands. Here, `barrier()` coordinates when intermediate results can be read, and the final `if` statement selects a single thread to write the result.
-
-## 4. Match the node and kernel interfaces
+### 4.2 Match C++ and GLSL buffers and constants
 
 To compute results, the kernel needs to know which buffers to use, their data formats, and the size of the computation. These are passed as follows.
 
-| Information | How it is passed | What must match between the node and kernel |
+| Information | How it is passed | What must match between the `Node` and kernel |
 |---|---|---|
 | Input, output, and weight buffers | Descriptors: assign buffers to kernel binding numbers | `set`, `binding`, buffer role |
 | Values set when creating a pipeline | Specialization constants | Constant ID, value type, and meaning |
@@ -167,48 +179,7 @@ To compute results, the kernel needs to know which buffers to use, their data fo
 
 Push constants hold shapes, offsets, small scalar values, and similar data. Specialization constants hold values that configure the kernel, such as dtypes or algorithm selections. Choose the mechanism according to when the value is set.
 
-### 4.1 Request a pipeline for the input conditions
-
-A pipeline is a GPU execution object that combines a kernel with its specialization settings. Pass the kernel name and specialization constants to `pipelinePool().request()`. The pool reuses pipelines for identical requests. The kernel name passed to `pipelinePool().request()` omits the file extension. For example, request `activation.comp` as `"activation"`.
-
-The following part of `Activation::prepare()` prepares the pipeline. The input dtype is read from the actual input. The output dtype is the `oDtype` computed above.
-
-```cpp
-const PipeParams p = { .iDtype = iDtype };
-if (!pipe || p != pipeParams)
-{
-    pipeParams = p;
-    pipe = pipelinePool().request("activation", {
-        eva::constant_id<0>(config_.inPlace ? 1u : 0u),
-        eva::constant_id<SPEC_ID_TYPE_O>(oDtype),
-        eva::constant_id<SPEC_ID_TYPE_I>(iDtype),
-        eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)
-    });
-    if (!descSet)
-        descSet = gVaiDestSetPool(pipe.descSetLayout(0));
-}
-```
-
-`PipeParams` is a struct defined inside this node. It stores the input dtype used to select the pipeline. When that condition changes, the pipeline is requested again. A new node must also compare every shape or dtype condition used in pipeline selection.
-
-`descSet` is a descriptor set containing the list of buffers to bind to the kernel. Obtain it from the shared `gVaiDestSetPool`, as existing nodes do. This example reuses the set because it uses the same kernel buffer layout. When switching to a different kernel, obtain a new set for that layout if the buffer types, counts, or binding numbers differ.
-
-### 4.2 Match C++ and GLSL buffers and constants
-
-The following declarations in `activation.comp` receive the in-place setting, dtypes, and buffers.
-
-```glsl
-layout(constant_id = 0) const uint inPlace = 0;
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;
-
-layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };
-layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
-layout(set = 0, binding = 1) buffer I_BUF_F32 { float bI_f32[]; };
-layout(set = 0, binding = 1) buffer I_BUF_F16 { float16_t bI_f16[]; };
-```
-
-Values passed by the node map to the following locations. Check both the numbers and types.
+Values passed by the `Node` map to the following locations. Check both the numbers and types.
 
 | Value specified in C++ | Location in the kernel |
 |---|---|
@@ -220,11 +191,13 @@ Values passed by the node map to the following locations. Check both the numbers
 | `constant_id<SPEC_ID_ACT_TYPE>(...)` | `actType` in `common/activation.h`: activation function |
 | Push constant `uint32_t N` | `uint N` in `PushConstants` |
 
-The dtype constants use the shared IDs and values in [common/spec_constants.h](../../../vai/shaders/common/spec_constants.h). `activation.comp` declares FP32 and FP16 buffers at the same binding numbers, then uses the dtype constants to select which to use. This preserves the order in which C++ binds buffers. The constant that selects the activation function is declared in `common/activation.h`. Do not redeclare the same ID in the kernel.
+The dtype constants use the shared IDs and values in [common/spec_constants.h](../../../vai/shaders/common/spec_constants.h). `activation.comp` declares FP32 and FP16 buffers at the same binding numbers, then uses the dtype constants to select which to use. So C++ binds the buffers in the same order regardless of dtype. The constant that selects the activation function is declared in `common/activation.h`. Do not redeclare the same ID in the kernel.
 
 When passing multiple fields as push constants, the byte layout of the C++ struct and GLSL block must also match. Arrays and vectors in particular can have different offsets due to alignment, even if they are declared in the same order.
 
-## 5. Record execution commands
+<a id="5-record-execution-commands"></a>
+
+## 5. Record execution commands and check results
 
 `run()` records GPU commands using the prepared buffers and pipeline. GPU computation takes place after the engine submits these commands.
 
@@ -252,19 +225,19 @@ inline void Activation::run(eva::CommandBuffer cmdBuff)
 }
 ```
 
-Here, `.buffer()` returns the GPU buffer range used by a `Tensor`. Pass this range directly to descriptors and barriers. This addresses the correct location even when the tensor refers to part of a larger buffer.
+Here, `.buffer()` returns the GPU buffer range used by a `Tensor`. Pass this range directly to descriptors and barriers. This addresses the correct location even when the `Tensor` refers to part of a larger buffer.
 
 The arguments to `setPushConstants()` are the byte offset, data size, and data address, in that order. The example records the element count `N` at offset 0.
 
-For in-place operation, set `inPlace` in `Config` to `true` when creating the node in the model. This path uses the same `Tensor` for input and output and writes each result to the location read by `readO()`. The second buffer is left empty because the input is also read from the output buffer. Input and output dtypes must match. Also check whether other nodes use the original input values.
-
 ### 5.1 Work units and dispatch ranges
 
-Pass the number of threads in each dimension to `dispatch2(x, y, z)`. This function computes the group count by dividing by the pipeline's workgroup size and rounding up. Pass workgroup counts directly to `dispatch(x, y, z)`.
+Pass the number of threads in each dimension to `dispatch2(x, y, z)`. This function computes the workgroup count by dividing by the pipeline's workgroup size and rounding up. Pass workgroup counts directly to `dispatch(x, y, z)`.
 
 The example uses `dispatch2(N)` because it needs one thread per element. For a kernel that computes by row or tile, set the dispatch range to match that unit.
 
-### 5.2 Synchronize buffers between kernels
+<a id="52-synchronize-buffers-between-kernels"></a>
+
+### 5.2 Synchronize the output buffer
 
 The `Activation` kernel writes its results to `outBuf`. Before the next kernel reads them, record a barrier (`.barrier`) so that the writes are complete and their results are available for reading.
 
@@ -274,164 +247,142 @@ The `Activation` kernel writes its results to `outBuf`. Before the next kernel r
     outBuf /                         // Buffer range to synchronize.
     eva::SYNC_SCOPE::COMPUTE_READ);   // The next kernel reads values.
 ```
-When a single node runs multiple kernels, record the required barriers between a kernel's writes and the next kernel's reads of those results. If the next operation is a copy rather than computation, select a synchronization scope for copy reads instead of `COMPUTE_READ`.
 
-### 5.3 Reuse commands and update state on each call
+### 5.3 Check the default ReLU result
 
-The engine reuses recorded GPU commands. It calls `prepare()` and `run()` when recording or rerecording commands. Push constant values therefore remain unchanged while the recorded commands are reused.
-
-Counters or state that change on each call can be passed through a separate buffer. For CPU updates, wait for the previous GPU work to finish, then update the values in the model's execution method. This flow is covered in [State management in the execution method](models.md#42-managing-state-in-execution-methods).
-
-An API that changes configuration after construction must also update the recorded commands. If command values or buffer bindings change, call `invalidateCommandBuffer()` on the owning model to request rerecording. If specialization settings change, select the pipeline again as well.
-
-## 6. Build and verify results
-
-### 6.1 File placement and kernel builds
-
-| Purpose | Node | Kernel |
-|---|---|---|
-| Operations used by multiple models | `vai/nodes/<name>.h` | `vai/shaders/<name>.comp` |
-| Operations used by a specific model | `models/<impl>/<model>/nodes/<name>.h` | `models/<impl>/<model>/shaders/<name>.comp` |
-
-The [root build configuration](../../../CMakeLists.txt) collects shared kernels and builds them with `vAi`.
-Request them from the node with `pipelinePool().request("kernel name", {...})`, as in the example.
-Include the node header in the C++ file that uses it.
-
-The [model build configuration](../../../models/CMakeLists.txt) builds model-specific kernels under the `<impl>-<model>-shaders` target. `<impl>` is `production` or `experimental`.
-The directory the compiled kernels land in is passed through the `<IMPL>_<MODEL>_SHADER_OUTPUT_DIR` macro, and the node reads its kernel from there.
-The following code is taken from [YOLOX's SPPF node](../../../models/experimental/yolox/nodes/sppf.h).
+Add the node as a model member and connect it to the input and output. The following is a model for verification that uses the built-in `Activation`. If you wrote the implementation above under a different name, replace it with that node type. This assumes an environment where vAi and the compiled kernels are available.
 
 ```cpp
-inline eva::SpvBlob sppfSpv = eva::SpvBlob::readFrom(EXPERIMENTAL_YOLOX_SHADER_OUTPUT_DIR "/sppf.comp.spv");
+#include "vai/nodes/activation.h"
+#include "vai/engine/neural-net.h"
+
+struct ReluNet : vai::NeuralNet
+{
+    vai::node::Activation relu{{.actType = vai::ActType::Relu}};
+
+    ReluNet() : NeuralNet({.oDefaultDtype = vai::Dtype::Fp32})
+    {
+        input("x") - relu - output("y");
+    }
+};
+
+// Execution code
+ReluNet net;
+float values[] = {-1.0f, 0.0f, 2.0f};
+vai::Tensor x({3}, vai::Dtype::Fp32);
+x.setData(values);
+vai::Tensor y;
+net({{"x", x}}, {{"y", &y}});
+const float* result = y.getData<float>();
+// Compare result[0..2] with {0.0f, 0.0f, 2.0f}.
 ```
 
-Also add a build dependency to the executable target that uses the kernel.
-The following code is from the [YOLOX demo build configuration](../../../models/experimental/yolox/CMakeLists.txt).
-Here, `${PROJECT_NAME}` is `demo-yolox`.
+`getData()` waits for the GPU to finish if needed and downloads the result. After checking the basic computation with this example, extend verification to the range of configurations and shapes to be supported.
 
-```cmake
-add_dependencies(${PROJECT_NAME} experimental-yolox-shaders)
+## 6. Add slots and extend execution methods
+
+### 6.1 Weights, caches, and conditional slots
+
+The shape and dtype of a `Persistent` `Tensor` are set in the constructor or weight loader. Before the first `prepare()`, the engine assigns GPU buffers and uploads values from the CPU. A cache that requires initial values is filled with them before use.
+
+Only the slots needed for a configuration can be registered. The following code is taken from the constructor of `CacheManager`. It registers the cache slots only when a cache is used (`kvCacheSize > 0`), and creates those `Tensor` objects directly in the constructor.
+
+```cpp
+// CacheManager
+if (caching)
+{
+    const uint32_t Hkv = config_.numKVHeads, rows = config_.kvCacheSize;
+    const auto shape =
+        config_.headFirst
+            ? std::vector<uint32_t>{ Hkv, rows, config_.headDim }
+            : std::vector<uint32_t>{ rows, Hkv, config_.headDim };
+    addSlot("K_cache", NodeSlot::Persistent);
+    addSlot("V_cache", NodeSlot::Persistent);
+    (*this)["K_cache"] = Tensor(shape, config_.kvCacheDtype);
+    (*this)["V_cache"] = Tensor(shape, config_.kvCacheDtype);
+}
 ```
 
-Place GLSL code shared by multiple kernels in `vai/shaders/common/`.
-Include headers from this directory with `#include "common/<name>.h"`.
-If buffer declarations or constant layouts in a shared header change, check the kernels that use it as well.
+An input that is used only when connected is registered unconditionally, and its shape tells whether it is connected. A parameter that is either filled from weights or received from a preceding node is registered as `PersistentOrInput`. The following is an excerpt from `Linear`.
 
-Check the following before submitting.
+```cpp
+addSlot("bias", NodeSlot::PersistentOrInput);
+addSlot("residual", NodeSlot::Input);
+
+bool hasResidual() const { return (*this)["residual"].validShape(); }
+```
+
+### 6.2 In-place operation
+
+For in-place operation, set `inPlace` in `Config` to `true` when creating the `Node` in the model. This path uses the same `Tensor` for input and output and writes each result to the location read by `readO()`. The second buffer is left empty because the input is also read from the output buffer. Input and output dtypes must match. Also check whether another `Node` uses the original input values.
+
+### 6.3 Combining results from multiple threads
+
+If multiple threads write to the same output location, they can overwrite one another's results. `Activation` has no such conflict because each thread computes a different output element, but in the `Argmax` kernel, multiple threads compute a single output value together. Such an operation combines the intermediate results from each thread and has one thread write the final value. When intermediate results are shared within a workgroup, synchronize inside the kernel so that values are read only after they are all ready. `Argmax` combines its intermediate results and then lets only thread 0 in the workgroup write the row's result to `outIdx[row]`.
+
+Each thread in `Argmax` stores its maximum value and index in shared memory. After `barrier()` ensures that all required values are ready, they are compared. Once the comparisons are complete, only thread 0 writes the final result to the output.
+
+```glsl
+sMax[tid] = bestVal;
+sIdx[tid] = bestIdx;
+barrier();
+
+// ... compare intermediate results. Call barrier() at each comparison step as well.
+
+if (tid == 0u) outIdx[row] = sIdx[0];
+```
+GLSL's `barrier()` synchronizes threads within the same workgroup. The `.barrier(...)` in the [output barrier](#52-synchronize-the-output-buffer) section synchronizes buffer access between GPU commands. Here, `barrier()` coordinates when intermediate results can be read, and the final `if` statement selects a single thread to write the result.
+
+### 6.4 Recording commands for multiple kernels
+
+When a single `Node` runs multiple kernels, also record the required barriers between a kernel's writes and the next kernel's reads of those results. If the next operation is a copy rather than computation, select a synchronization scope for copy reads instead of `COMPUTE_READ`.
+
+### 6.5 Passing changing values to a kernel
+
+The engine reuses recorded GPU commands, so `prepare()` and `run()` are called only when commands are recorded or re-recorded. Push constants written in `run()` also keep their values until the next re-record. So a value that changes between calls is passed to the kernel in one of the following three ways.
+
+| | Input tensor | Push constant | CPU-written buffer |
+|---|---|---|---|
+| How to pass | Give the node an input slot and connect it to a [model input](../03-usage/neural-net.md#1-model-inputs-and-outputs) | Store it with a method that receives the value, and record it with `setPushConstants()` in `run()` | Pass a `HOST_VISIBLE` buffer through a method that binds it to the kernel; the CPU writes its contents with `map()` |
+| What the node needs | An input slot | A method that receives the value and requests a re-record | A method that receives the buffer to bind |
+| To change the value | Put the new value into the same `Tensor` | The method requests a re-record with `invalidateCommandBuffer()` | Wait for the previous inference to complete with `sync()`, then write |
+| Cost | Upload through a staging buffer | Re-record | Wait for completion |
+| What it can hold | Tensors | Small values | Structs, masks, index tables |
+| Suited for | Values that change on every call | Values that rarely change | Values that rarely change, loops that wait for completion at every step |
+| Example | `inTokenIds` in GPT-2 | `Rope::setGridWidth()` | `imageCopy.setIndex()` in Gemma3 |
+
+An **input tensor** is part of the graph, so the engine handles the upload and the reuse of recorded commands. If the shape and buffer stay the same, changing only the values does not trigger a re-record.
+
+A **push constant** value is stored inside the command, so changing it requires re-recording the command. The method that receives the value requests a re-record only when the value actually changes.
+
+```cpp
+inline void Rope::setGridWidth(uint32_t width)
+{
+    if (width == gridWidth_)
+        return;
+    gridWidth_ = width;
+    ownedNet_->invalidateCommandBuffer();
+}
+```
+
+A method that changes a setting passed as a specialization constant works the same way. On re-record, `prepare()` is called again and selects the pipeline anew.
+
+A **CPU-written buffer** keeps the same binding, so changing its contents does not trigger a re-record. The method that receives the buffer is called before the first call. The GPU may still be reading that buffer, so before writing, wait for the previous inference to complete with the model's `sync()`. During this wait the CPU and GPU cannot work at the same time, so this method is not suited to values that change often. When the code waits anyway to read the result at every step, as in an LLM decode loop, there is almost no extra cost.
+
+```cpp
+sync();   // The GPU may still be reading the masks and imageIndex.
+uint32_t* rows = imageIndex ? (uint32_t*)imageIndex.map() : nullptr;
+for (uint32_t start : chunkStarts)
+    for (uint32_t t = 0; t < tokensPerImage; ++t)
+        *rows++ = start + t;
+```
+
+## 7. Verify supported conditions and repeated runs
+
+After building, check the following.
 
 - Run the supported combinations of shapes and dtypes.
 - Check the minimum size and inputs that are not multiples of the workgroup size. For the example kernel, element counts of 1, 256, and 257 cover these boundaries.
 - Check boundary values for the selected computation. For ReLU, compare results for negative values, zero, and positive values.
 - Run the same graph repeatedly and compare results after changing the input shape as well.
-- If there are paths for shared outputs, in-place operation, or temporary tensors, check those paths too.
-- Record the inputs, reference implementation, dtype, tolerance, and execution method used for comparison.
-
-A PR that adds a node must include Python bindings and tests. The PR checks fail if either is missing. See [7. Files to include in the PR](#7-files-to-include-in-the-pr) for instructions.
-
-### 6.2 Code and comment conventions
-
-| Item | Convention |
-|---|---|
-| Node declaration | Publicly inherit from `vai::Node`. A `class` declaration is allowed. |
-| Namespace | Place built-in nodes in `vai::node`. Place model-specific nodes in the model's namespace. |
-| C++ names and formatting | Use `PascalCase` for types and `camelCase` for functions and variables. Put a function's opening brace on the next line. Follow the [common code conventions](../index.md#3-common-code-conventions). |
-| Header definitions | Use header guards. Add `inline` to regular member functions defined outside the class. |
-| Node comments | Describe the name, computation, input/output/weight slots and shapes, and supported conditions. |
-| Kernel comments | Describe the formula, buffer roles, meanings of specialization constants, and work unit. Choose formatting for the rest of the kernel to suit the implementation. |
-
-Use the following format for a node's documentation comment.
-The first line contains the actual class name and a summary. If there are weights, add a `Params:` entry as well.
-The following example is taken from the input and output section of the `Activation` comment.
-
-```cpp
-/*=============================================================================
-  Activation - Applies an element-wise activation.
-  Input: in0 [any shape]
-  Output: activation(in0); optionally in-place
-
-  // ... supported conditions and behavior
-=============================================================================*/
-```
-
-Use a block comment with the same delimiters for a kernel.
-The following example is taken from the comment in `activation.comp`.
-
-```glsl
-/*=============================================================================
- activation.comp:
-     O[i] = activation(I[i])     (element-wise; activation via spec constant)
-
- // ... option descriptions
- - O (typeO) and I (typeI) are fp32 or fp16, accessed through same-binding
-   buffer aliases. Dispatch (host): dispatch2(N).
-=============================================================================*/
-```
-
-## 7. Files to include in the PR
-
-A PR that adds a `Node` must include the following files in addition to the `Node` and its kernel.
-
-| Order | File | Location |
-|---|---|---|
-| 1 | Python binding | `python/bindings/nodes/<name>.cpp` or `python/bindings/models/<model-name>/nodes/<name>.cpp` (without the `<impl>` folder) |
-| 2 | Name export (common `Node` only) | `python/pyvai/nodes.py` |
-| 3 | Test | `python/tests/nodes/test_<name>.py` or `python/tests/models/<model-name>/test_<name>.py` |
-| 4 | Node documentation | `docs/ko/06-nodes.md`, `docs/en/06-nodes.md` |
-
-[`test_node_completeness.py`](../../../python/tests/test_node_completeness.py) fails if any binding, registration, or test is missing.
-
-### 7.1 Python binding
-
-List the `Config` fields in the binding file and register the binding on the last line. Do not modify lists in other files.
-The following excerpt is from the [`Slice` binding](../../../python/bindings/nodes/slice.cpp).
-
-```cpp
-static void bindSlice(nb::module_& m)
-{
-    using C = vai::node::Slice::Config;
-    bindNode<vai::node::Slice>(m,
-                               "SliceNode",
-                               "Take `count` consecutive indices ...",
-                               required("start", &C::start),
-                               field("count", &C::count).check(atLeast(1u), "must be >= 1"),
-                               field("axis", &C::axis));
-}
-PYVAI_NODE_BINDING(bindSlice);
-```
-
-| Function | Meaning |
-|---|---|
-| `field(name, &C::member)` | The default is the value from `Config{}`. Do not repeat defaults in the binding. dtype fields default to `None` in Python; `None` leaves the `Config{}` value unchanged. |
-| `field(name, &C::member, value)` | The binding specifies the default value. |
-| `required(name, &C::member)` | No default value. |
-| `.check(condition, message)` | Raises `ValueError("<Node>: <name> <message>")` if the condition is false. Prevents invalid arguments from reaching the engine's `VAI_ASSERT`. |
-| `PYVAI_NODE_BINDING(function)` | Registers a common `Node` binding. |
-| `PYVAI_MODEL_NODE_BINDING(model-name, function)` | Registers a model-specific `Node` binding. |
-
-See the comments in [`bind-node.h`](../../../python/bindings/nodes/bind-node.h) for details.
-
-### 7.2 Name export
-
-For a common `Node`, add the name to the import list and `__all__` in [`python/pyvai/nodes.py`](../../../python/pyvai/nodes.py).
-
-### 7.3 Tests
-
-Tests call `check_node()` with a function that creates the `Node`, input shapes, a reference implementation written with `torch`, and a tolerance.
-The following excerpt is from the [`Slice` test](../../../python/tests/nodes/test_slice.py).
-
-```python
-def test_slice_axis0_block():
-    check_node(
-        lambda: nodes.SliceNode(start=1, count=2, axis=0),
-        {"in0": (4, 5)},
-        lambda in0: in0[1:3],
-        tol=EXACT,
-    )
-```
-
-`check_node()` checks that the output matches the reference implementation within tolerance, remains the same on repeated execution, and contains no `NaN` or `Inf`.
-See [`node_check.py`](../../../python/tests/node_check.py) for tolerance types and selection criteria.
-
-### 7.4 Node documentation
-
-Regenerate the documentation as described in [4.4 of Contribution workflow and automated checks](../contributing/README.md#44-node-documentation), and commit both generated files with the `Node`.
+- If there are paths for shared outputs, in-place operation, or temporary `Tensor` objects, check those paths too.

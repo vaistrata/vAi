@@ -185,7 +185,7 @@ const uint32_t* ids = nextTokenId.getData<uint32_t>();
 uint32_t token = ids[0];
 ```
 
-`T`는 결과의 실제 저장 형식과 맞아야 합니다. Llama의 `TopKSampling`은 토큰 ID를 정수로 저장하므로 `getData<uint32_t>()`를 씁니다. 실수 결과를 읽는 노드는 그 형식에 맞춰 읽습니다.
+`T`는 결과의 실제 저장 형식과 맞아야 합니다. Llama의 `TopKSampling`은 토큰 ID를 정수로 저장하므로 `getData<uint32_t>()`를 씁니다. FP32로 저장한 결과는 기본값인 `getData<float>()`로 읽습니다.
 
 - `getData()`와 `downloadToHost()`는 모델 실행의 출력으로 받은 텐서에 사용합니다.
 - 같은 결과를 다시 읽으면 다시 다운로드하지 않고 CPU 사본을 씁니다.

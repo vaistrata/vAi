@@ -23,7 +23,6 @@ llama3::Net net({
 ### NeuralNetConfig
 
 Llama 3 uses the defaults; the loader reads each `RmsNorm`'s scale at fp32.
-For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
@@ -46,7 +45,7 @@ This determines the dtype and the amount of KV cache to allocate, and the unit i
 
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
 *`Tq`: number of input tokens, `D`: embedding dimension, `H`: number of query heads, `Hkv`: number of KV heads.*
 
@@ -151,13 +150,15 @@ Download `model.safetensors` and `tokenizer.json` directly from the HuggingFace 
 ### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/llama3/meta-weights.h`](../../../models/production/llama3/meta-weights.h).
-Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/llama3/meta/" + modelCfg.variant`), so only the size needs to be selected. For distribution tags, see [`distribution-weights.h` in Writing custom models](../05-build/models.md#distribution-weightsh).
+Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/llama3/meta/" + modelCfg.variant`), so only the size needs to be selected.
 
 ```cpp
 loadWeights<"meta">(net);
 ```
 
 ## Running
+
+The process of preparing the input with Llama 3.2 1B and calling `prefill()` and `decode()` in sequence is described in [Running a model](../03-usage/execution-pipeline.md).
 
 ### Directory structure
 

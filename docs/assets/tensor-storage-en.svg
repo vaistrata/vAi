@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 524" width="860" height="524"
+     font-family="Archivo, ui-sans-serif, system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif"
+     role="img" aria-label="Tensor A and Tensor B each have their own Shape and Offset and point to the same TensorData through shared_ptr. TensorData holds a HostBuffer with Host data and a PooledBuffer responsible for returning the Device buffer. The PooledBuffer refers to eva::Buffer, the GPU buffer handle, and to the BufferPool that manages and reuses GPU buffers; the eva::Buffer is returned to the BufferPool on release.">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#948c8a"/>
+    </marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#db6253"/>
+    </marker>
+    <style>
+      .t      { font-size: 16px; font-weight: 600; fill: #ede7e4; text-anchor: middle; }
+      .tc     { font-size: 16px; fill: #bfb7b4; text-anchor: middle; }
+      .d      { font-size: 13px; fill: #948c8a; text-anchor: middle; }
+      .m      { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 13px; fill: #948c8a; text-anchor: middle; }
+      .call   { fill: #161514; stroke: #403c3b; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .caller { fill: #0e0d0d; stroke: #948c8a; stroke-width: 1.5; }
+      .step   { fill: #201e1d; stroke: #db6253; stroke-width: 1.5; }
+      .tensor { fill: #0e0d0d; stroke: #948c8a; stroke-width: 1.5; }
+      .branch { fill: #221412; stroke: #db6253; stroke-width: 2; }
+      .gpu    { fill: #221412; stroke: #f58476; stroke-width: 1.5; stroke-dasharray: 5 3; }
+      .note   { fill: #221412; stroke: #441f1a; stroke-width: 1; }
+      .frame  { fill: none; stroke: #403c3b; stroke-width: 1.5; }
+      .wire   { stroke: #948c8a; stroke-width: 1.5; fill: none; }
+      .dash   { stroke: #948c8a; stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+      .wgpu   { stroke: #db6253; stroke-width: 1.5; fill: none; }
+      .life   { stroke: #403c3b; stroke-width: 1.5; stroke-dasharray: 4 4; fill: none; }
+      .slot   { fill: #db6253; }
+      .el     { font-size: 13px; fill: #bfb7b4; }
+      .elm    { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 13px; fill: #bfb7b4; }
+      .elg    { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 13px; fill: #db6253; }
+      .label  { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 14px; fill: #ede7e4; }
+      .lg     { font-size: 14px; fill: #bfb7b4; }
+    </style>
+  </defs>
+  <rect class="tensor" x="90" y="20" width="220" height="60" rx="30.0"/>
+  <text class="t" x="200.0" y="44">Tensor A</text>
+  <text class="m" x="200.0" y="66">Shape A, Offset A</text>
+  <rect class="tensor" x="410" y="20" width="220" height="60" rx="30.0"/>
+  <text class="t" x="520.0" y="44">Tensor B</text>
+  <text class="m" x="520.0" y="66">Shape B, Offset B</text>
+  <polyline class="wire" points="200,80 200,108 360,108 360,136" marker-end="url(#a)"/>
+  <polyline class="wire" points="520,80 520,108 360,108"/>
+  <text class="elm" x="368" y="128">shared_ptr</text>
+  <rect class="step" x="270" y="138" width="180" height="48" rx="4"/>
+  <text class="t" x="360.0" y="167">TensorData</text>
+  <polyline class="wire" points="360,186 360,214 160,214 160,242" marker-end="url(#a)"/>
+  <polyline class="wire" points="360,214 520,214 520,242" marker-end="url(#a)"/>
+  <rect class="step" x="60" y="244" width="200" height="60" rx="4"/>
+  <text class="t" x="160.0" y="268">HostBuffer</text>
+  <text class="d" x="160.0" y="290">Host data</text>
+  <rect class="step" x="380" y="244" width="280" height="76" rx="4"/>
+  <text class="t" x="520.0" y="266">PooledBuffer</text>
+  <text class="d" x="520.0" y="287">Responsibility for returning</text>
+  <text class="d" x="520.0" y="308">the Device buffer</text>
+  <polyline class="wire" points="520,320 520,348"/>
+  <polyline class="wire" points="350,348 725,348"/>
+  <polyline class="wire" points="350,348 350,376" marker-end="url(#a)"/>
+  <polyline class="wire" points="725,348 725,376" marker-end="url(#a)"/>
+  <rect class="step" x="250" y="378" width="200" height="60" rx="4"/>
+  <text class="t" x="350.0" y="402">eva::Buffer</text>
+  <text class="d" x="350.0" y="424">GPU buffer handle</text>
+  <rect class="step" x="600" y="378" width="250" height="76" rx="4"/>
+  <text class="t" x="725.0" y="400">BufferPool</text>
+  <text class="d" x="725.0" y="421">GPU buffer management</text>
+  <text class="d" x="725.0" y="442">and reuse</text>
+  <polyline class="dash" points="450,408 598,408" marker-end="url(#a)"/>
+  <text class="el" x="524" y="400" text-anchor="middle">Returned on release</text>
+  <rect class="tensor" x="10" y="484" width="38" height="20" rx="10"/>
+  <text class="lg" x="58" y="499">Tensor handle</text>
+  <rect class="step" x="199.92000000000002" y="484" width="38" height="20" rx="3"/>
+  <text class="lg" x="247.92000000000002" y="499">Internal object</text>
+  <polyline class="dash" points="405.52000000000004,494 441.52000000000004,494" marker-end="url(#a)"/>
+  <text class="lg" x="453.52000000000004" y="499">Return</text>
+</svg>

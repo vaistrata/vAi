@@ -1,65 +1,212 @@
 # Writing custom groups
 
-A group combines `Node` objects and their connections into a reusable component. Create and connect the component `Node` objects inside the group, then specify the inputs and outputs exposed to the outside. Other models or groups can connect to these inputs and outputs to reuse the same configuration.
+A group combines existing nodes and their connections into a reusable component. This page follows Llama's `GatedFeedForward` to write its configuration, members, internal connections, and exposed slots, and then connects it to a parent graph.
 
-Groups inherit from `vai::NodeGroup`. As described in the custom node guide, a `Node` is a unit of computation in the graph. A group combines `Node` objects, so the actual computation runs in the `Node` objects inside it. A group can be regarded as a small model built from these `Node` objects. New GPU computations require a new `Node` and kernel; see [Writing custom nodes and kernels](nodes.md).
+For a GPU computation that existing nodes cannot express, write a [node and kernel](nodes.md) first.
 
-The main example in this guide is [`FeedForward`](../../../vai/groups/feed-forward.h), used by the `Classic` configuration of `Transformer`. The implementation takes the contributor's configuration, creates two `Linear` `Node` objects, connects them internally, and exposes the group's inputs and outputs. The normalization `Node` objects in [`MultiHeadAttention`](../../../vai/groups/multi-head-attention.h) illustrate how to add or omit `Node` objects according to the desired configuration. The block structure of [`Transformer`](../../../vai/groups/transformer.h) illustrates how to create multiple instances of the same block and connect them in sequence.
+<a id="1-define-the-group-boundary-and-inputs-and-outputs"></a>
 
-## 1. Define the group boundary and inputs and outputs
+## 1. Define the operations to combine and the exposed inputs and outputs
 
-First decide which `Node` objects to combine into a group. Then define the inputs that supply data to the group and the outputs that return results. Specify a name, shape, and dtype for each input and output.
+The `decoder` of the [Llama model](../../../models/production/llama3/net.h) contains Transformer blocks, and the `ffn` of each block is a [GatedFeedForward](../../../vai/groups/gated-feed-forward.h). It performs a SwiGLU computation on the normalized input and adds the residual input.
 
-For example, `FeedForward` combines two `Linear` `Node` objects and an activation computation. Its basic computation is `fc2(activation(fc1(in0)))`. This section starts without the `residual` input; section 5 covers it.
+The default path in this page is the configuration Llama uses: built with `fuseGlu = true` and with `residual` connected. Distinguish the group's own default configuration values from the values the model passes.
 
-| Item | `FeedForward` example |
+| Exposed slot | Value and shape | Internal slot |
+|---|---|---|
+| `in0` | FFN input `[..., inDim]` | `gateValue.in0` |
+| `residual` | Value to add. In the default example, `[..., outDim]`, the same as the output | `out.residual` |
+| `out0` | Sum of the FFN result and the residual `[..., outDim]` | `out.out0` |
+
+`...` denotes the leading axes that are preserved. Llama uses the embedding size for `inDim` and `outDim`. The residual input's dtype must match the output, and more general shape conditions follow the checks in [Linear](../../../vai/nodes/linear.h). The group's output dtype follows the output settings of its internal nodes.
+
+<a id="2-distinguish-configuration-values-from-structural-differences"></a>
+
+<a id="21-constructor-configuration-values"></a>
+
+<a id="3-create-components-as-members"></a>
+
+<a id="31-construct-node-members-and-pass-configuration"></a>
+
+## 2. Write the configuration and node members
+
+A group inherits from `vai::NodeGroup` and holds nodes or subgroups as members. Its constructor receives a `Config` and passes the required values to each member.
+
+| Configuration | Where it goes |
 |---|---|
-| Input | `in0 [..., inDim]` |
-| Intermediate result | `[..., hiddenDim]` |
-| Output | `out0 [..., outDim]` |
-| dtype | The `Linear` outputs in this example use the engine's default output dtype |
-| Computation settings | Input, hidden, and output dimensions, activation function, and the scale of `fc2` |
+| `inDim`, `hiddenDim`, `outDim` | Dimensions of the input projection and output projection |
+| `actType` | Activation function used by SwiGLU and others |
+| `fuseGlu` | Whether to include the gate computation in the input projection |
 
-`...` means that the leading axes are preserved. For example, an input of `[T, inDim]` produces an output of `[T, outDim]`. Specify any dtype and dimension size restrictions according to the conditions supported by the internal `Node` objects.
+`gateValue` receives the gate and value weights together. Its configured `outDim` is `2 * hiddenDim`, and the output of the GLU-fused path has size `hiddenDim`. The following `out` takes this size as its input.
 
-A group can contain other groups as well as `Node` objects. For example, `TransformerBlock` uses `attention` and `FeedForward` as subgroups. Each subgroup connects its internal `Node` objects, and the parent group connects these subgroups to other components.
+Declare and initialize derived values used by multiple members before those members. C++ initializes members in declaration order, not in the order of the initializer list. Construct the nodes and groups to be connected directly where they will be used, and keep their addresses stable.
 
-## 2. Distinguish configuration values from structural differences
+<a id="4-connect-internal-paths"></a>
 
-### 2.1 Constructor configuration values
+<a id="41-connect-default-inputs-and-outputs"></a>
 
-Write the group constructor to receive the required values through `Config`. Specify the meaning and default of each value, and pass it to the `Node` that uses it.
+<a id="5-expose-slots-for-external-use"></a>
 
-The following `Config` is defined inside `FeedForward`.
+<a id="51-expose-internal-slots"></a>
+
+## 3. Complete the internal connections and exposed slots
+
+The following is the class body of `GatedFeedForward`. The required headers are `vai/nodes/linear.h` and `vai/nodes/gated-mul.h`, and the code is inside the `vai::group` namespace.
 
 ```cpp
-struct Config {
-    uint32_t inDim;
-    uint32_t hiddenDim;
-    uint32_t outDim;
-    vai::ActType actType = vai::ActType::None;
-    float scalarScale = 1.0f;
+struct GatedFeedForward : public vai::NodeGroup
+{
+    vai::node::Linear gateValue;
+    vai::node::GatedMul gatedMul;
+    vai::node::Linear out;
+
+    struct Config {
+        uint32_t inDim;
+        uint32_t hiddenDim;
+        uint32_t outDim;
+        vai::ActType actType = vai::ActType::Silu;
+        bool fuseGlu = false;
+    };
+
+    GatedFeedForward(Config config)
+    : gateValue(
+          { .inDim = config.inDim,
+            .outDim = 2 * config.hiddenDim,
+            .actType = config.fuseGlu ? config.actType : vai::ActType::None,
+            .glu = config.fuseGlu })
+    , gatedMul({ config.actType })
+    , out({ .inDim = config.hiddenDim, .outDim = config.outDim })
+    {
+        if (config.fuseGlu)
+            gateValue - out;
+        else
+            gateValue - gatedMul - out;
+
+        defineSlot("in0", gateValue.slot("in0"));
+        defineSlot("residual", out.slot("residual"));
+        defineSlot("out0", out.slot("out0"));
+    }
 };
 ```
 
-`inDim`, `hiddenDim`, and `outDim` determine the sizes of the `Linear` `Node` objects to create.
-`actType` is the activation function applied by the first `Linear`. The default, `None`, applies no activation function.
-`scalarScale` multiplies the result of `fc2` before the residual is added. The default, 1, leaves it unchanged.
-Receive shared values once and pass them to the components that need them, so the group does not define the same value more than once.
+On the default path, `gateValue - out` is connected. The `gatedMul` object is also constructed but is not connected on this path. With fusion turned off, the connection is `gateValue - gatedMul - out`.
 
-Express structural differences according to the following criteria.
+`defineSlot()` takes an external name and the internal slot that name refers to. Register one internal slot per external name. Registering the same name again does not add a connection target. To send an input to multiple nodes, branch an output internally.
 
-| What varies | How to express it | `Transformer` family example |
-|---|---|---|
-| Dimensions or repetition count | Receive values through `Config`. | `hiddenDim`, `nBlocks` |
-| Whether a particular `Node` is used | Use `std::optional` and construct it only when needed. | Optional normalization in attention |
-| Major differences in member types or connection structure | Consider separate types, for example through templates. | `TransformerType`, `QkvLayout` |
+The connection syntax is the same as in [node slot connections](../03-usage/node.md#2-connecting-node-slots). The connection operator does not convert shapes or dtypes. Insert any required conversion as a node, and preserve the order of activation and residual addition. For example, `f(x) + r` and `f(x + r)` are different computations.
 
-Depth and dimensions are values passed to the constructor. Decide whether to use each `Node` at construction and create only the required members. When component types or connection patterns differ, select the group type at compile time.
+## 4. Connect to a parent model or group
 
-### 2.2 Select node and subgroup types
+The parent determines the group's configuration and input paths. The following is an excerpt of the connections into `ffn` in [TransformerBlock](../../../vai/groups/transformer.h). `norm2` and `gate` are members created by the parent.
 
-The types of `Node` objects or subgroups can change while keeping the same connection structure. The `Classic` and `Default` configurations of [`TransformerBlock`](../../../vai/groups/transformer.h) share a connection structure but use different normalization `Node` and `FeedForward` group types.
+```cpp
+norm2 - ffn;
+gate/"then" - "residual"/ffn;
+defineSlot("out0", ffn.slot("out0"));
+```
+
+The normalized value goes into `in0`, and the value from the residual path goes into `residual`. The parent group's output refers to `ffn.out0`. If `residual` is not connected, `out` does not add a residual.
+
+Before execution, fill the weights of the internal nodes. The Llama loader concatenates the gate and value weights in that order into `gateValue["weight"]` and puts the output projection weights into `out["weight"]`. The [model's weight loader](models.md#3-write-the-weight-loader) handles this mapping.
+
+At this point, the group is complete and ready to use in a parent graph. No separate `prepare()` or `run()` is written for the group; the internal nodes handle execution.
+
+## 5. Extend with nesting, repetition, and conditional configuration
+
+<a id="53-expose-subgroup-slots"></a>
+
+### 5.1 Nesting subgroups
+
+The parent determines the configuration passed to a subgroup, and the subgroup handles creating and connecting its internal nodes. A subgroup is also created as a member and connected, just like a node. Slots to expose are taken as in `defineSlot("out0", ffn.slot("out0"))`. Groups meant to be interchangeable must have compatible slot names and roles, and compatible shape and dtype conditions.
+
+<a id="34-construct-repeated-groups-and-preserve-addresses"></a>
+
+<a id="42-connect-repeated-groups-in-sequence"></a>
+
+### 5.2 Constructing and connecting repeated groups
+
+Repeated blocks can be stored in a vector. `Transformer` has a `std::vector<Block> blocks` member, where `Block` is an alias for the selected `TransformerBlock` type. The following block construction code is from the `Transformer` constructor. Code that applies per-block settings is omitted.
+
+```cpp
+const uint32_t L = config.base.nBlocks;
+VAI_ASSERT(L >= 1);
+
+blocks.reserve(L);
+for (uint32_t i = 0; i < L; ++i)
+{
+    const bool last = i == L - 1;
+    blocks.emplace_back(typename Block::Config{
+        .base = config.base,
+        // ...
+        .sliceLastRow = config.sliceLastRow && last,
+    });
+}
+```
+
+Connected groups must keep their addresses ([Preserving node and group addresses in containers](../03-usage/node-group.md#4-preserving-node-and-group-addresses-in-containers)).
+
+The parent group determines the repetition count and per-child settings. For example, an option that applies only to the last block can be set by the parent before constructing that block.
+
+After all blocks are created, connect them in order.
+
+```cpp
+for (size_t i = 1; i < blocks.size(); ++i)
+    blocks[i - 1] - blocks[i];
+```
+
+A fresh `Block::Config` is built and passed to each block. Settings that differ per child, such as `sliceLastRow`, which applies only to the last block, are decided before construction so that changed values from one block do not carry into the next.
+
+<a id="33-conditionally-construct-optional-members"></a>
+
+### 5.3 Conditional members and slots
+
+`Node` objects and subgroups that are added or omitted according to configuration can be `std::optional` members. Check the configuration in the group constructor and construct each member only when needed. The following excerpt from [`MultiHeadAttention`](../../../vai/groups/multi-head-attention.h) creates `Node` objects only when required. It includes the member declaration and code from the constructor body.
+
+```cpp
+std::optional<vai::node::RmsNorm> normQ, normK;
+
+// ... Constructor body
+if (config.qkNormEps > 0.0f)
+{
+    normQ.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps, .inPlace = true});
+    normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps, .inPlace = true});
+}
+```
+
+`emplace()` constructs a `Node` directly inside the `optional` with the supplied configuration. When the condition is not met, the `optional` remains empty, with no `Node`. When connecting the graph, the engine's `-` syntax skips an empty `optional` in the middle and directly connects the preceding and following `Node` objects or groups.
+
+Slots reference their owning `Node` and store the addresses of connected slots. Therefore, construct `Node` objects and groups directly in their final storage locations, and do not move or copy them while in use. Do not clear a connected `optional` or reconstruct its `Node` while in use either.
+
+Write construction and connection based on the same configuration. The following is an excerpt of the connections in the same attention group.
+
+```cpp
+splitQ - normQ - "Q"/attn;
+```
+
+If `normQ` holds a node, the path goes through it; if it is empty, the preceding and following slots are connected directly. This path is fixed when the group is constructed.
+
+An input that applies only when connected is exposed unconditionally. The `residual` of `GatedFeedForward` is always exposed, and `out` adds the residual only when the parent connects it. Whether GLU is fused changes only the connection path.
+
+### 5.4 Input branching
+
+The following connections in `MultiHeadAttention` send the output of `input`, an `Identity` member, to three projections.
+
+```cpp
+input - projQ;
+input - projK;
+input - projV;
+```
+
+The exposed input refers to `input.in0`, and internally `input.out0` is sent along several paths. If a later path has optional normalization, put the `optional` member in the same connection expression.
+
+<a id="23-specialize-groups-by-connection-structure"></a>
+
+<a id="32-construct-subgroups-by-type"></a>
+
+### 5.5 Type-specific implementations and configuration
+
+The types of `Node` objects or subgroups can change while keeping the same connection structure. The `Classic` and `Default` configurations of `TransformerBlock` share a connection structure but use different normalization `Node` and `FeedForward` group types.
 
 The following type selection code is in the `vai::group` namespace.
 
@@ -69,25 +216,37 @@ template<> struct BranchFfn<TransformerType::Classic> { using Type = FeedForward
 template<> struct BranchFfn<TransformerType::Default> { using Type = GatedFeedForward; };
 ```
 
-The first line declares the `BranchFfn` template. The next two lines specify the definitions for `Classic` and `Default`. Providing separate definitions for specific template arguments is called **template specialization**.
-
 `Type` is `FeedForward` for `Classic` and `GatedFeedForward` for `Default`.
 `BranchNorm` selects normalization `Node` types in the same way: `LayerNorm` for `Classic` and `RmsNorm` for `Default`. `TransformerBlock` declares its members with the selected types, so there is no need to write separate constructors and connection code for each configuration.
 
-A model or parent group specifies the layer configuration as follows.
+A model or parent group specifies the block configuration to use as follows.
 
 ```cpp
 using ClassicBlock = vai::group::TransformerBlock<
     vai::TransformerType::Classic, vai::QkvLayout::Separate>;
 ```
 
-Template arguments can select the type of a `Node` or subgroup. These types are determined at compile time. Settings that differ only in value, such as dimensions or repetition counts, are passed through `Config` when constructing the group.
+The type of a `Node` or subgroup is selected by a template argument and determined at compile time. Settings that differ only in value, such as dimensions or repetition counts, are passed through `Config` when constructing the group.
 
-### 2.3 Specialize groups by connection structure
+Declare the member with the selected type and pass a configuration that matches that type.
+
+```cpp
+typename BranchFfn<layout>::Type ffn;
+
+static auto ffnConfig(const TransformerConfig& base)
+{
+    if constexpr (layout == TransformerType::Classic)
+        return FeedForward::Config{/* ... */};
+    else
+        return GatedFeedForward::Config{/* ... */};
+}
+```
+
+The code above is an excerpt with the configuration fields omitted. It is used in the constructor as `ffn(ffnConfig(config.base))`. The function that builds the configuration only decides values, and construction and connection stay in the group constructor. A choice with no definition in `BranchFfn` and `BranchNorm` does not compile.
 
 A group template can be specialized when the number of required `Node` objects or the connection paths differ. Write separate members, constructors, and connection code for each specialization.
 
-The following excerpt shows selected members from the two specializations of [`MultiHeadAttention`](../../../vai/groups/multi-head-attention.h).
+The following excerpt shows selected members from the two specializations of `MultiHeadAttention`.
 
 ```cpp
 template<QkvLayout layout> struct MultiHeadAttention;
@@ -115,273 +274,18 @@ A model or parent group selects the implementation through a template argument. 
 
 When multiple implementations accept settings with the same meaning, define the configuration struct outside the group and share it. Both specializations in this example use the same configuration type through `using Config = MultiHeadAttentionConfig;`. This allows a model or parent group to pass values to the constructor using the same configuration type even when the internal implementations differ. Settings not shared with other implementations can be defined inside the group, as in `FeedForward::Config`.
 
-## 3. Create components as members
+The engine does not require template specialization. When only values differ, such as dimensions and repetition counts, receive them through `Config`.
 
-### 3.1 Construct node members and pass configuration
+### 5.6 Passing external state
 
-Define the group as a `struct` inheriting from `vai::NodeGroup`. By default, declare the required `Node` objects and subgroups as value members. These members are constructed with the group. Pass configuration to each member through the group constructor's initializer list. The following excerpt shows the members and constructor of `FeedForward`. `FeedForward` is declared as a `struct`, and the initializer list after the constructor's `:` gives each member name and the configuration used to construct it. The example passes `Linear` settings to `fc1` and `fc2`. The constructor body connects these `Node` objects.
+If the group contains a node that needs an external buffer or state, give the group a method that passes it along. The parent calls this method following [the model's state management](models.md#5-manage-repeated-calls-and-execution-state). When changing GPU-readable state on the CPU, wait for the previous execution to complete.
 
-```cpp
-struct FeedForward : public vai::NodeGroup
-{
-    vai::node::Linear fc1;
-    vai::node::Linear fc2;
+## 6. Verify inputs, outputs, and computation for each configuration
 
-    // ... Config from section 2
+Put the group in a small test model and compare it with a reference computation using the same inputs and weights.
 
-    FeedForward(Config config)
-    : fc1({ .inDim = config.inDim, .outDim = config.hiddenDim, .actType = config.actType })
-    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim, .scalarScale = config.scalarScale })
-    {
-        // ... Connections from section 4 and slot exposure from section 5
-    }
-};
-```
-
-The same `hiddenDim` is passed as the first `Node`'s output dimension and the second `Node`'s input dimension. Configure connected components so their shapes match in this way. The `prepare()` method of the `Node` receiving the actual input also checks the required conditions. Write `Node` configuration so it can be read in the initializer list.
-
-### 3.2 Construct subgroups by type
-
-Declare members with the subgroup types selected in section 2. The following code declares the `ffn` member with the type selected by `TransformerBlock`.
-
-```cpp
-typename BranchFfn<layout>::Type ffn;
-```
-
-`BranchFfn<layout>::Type` is the subgroup type determined by the selection rules in section 2. `typename` is the C++ keyword that tells the compiler to interpret `Type` as a type name. `ffn` is the name of the member to construct with that type. Use this pattern for the declaration.
-
-Pass configuration matching the selected type when constructing the member. The following constructor excerpt creates `ffn`. Initialization of other members is omitted.
-
-```cpp
-TransformerBlock(Config config)
-: ffn(ffnConfig(config.base))
-{
-    // ... Internal connections and slot exposure
-}
-```
-
-`ffnConfig(config.base)` illustrates how to take the parent group's configuration and create the configuration passed to a subgroup. The enclosing `ffn(...)` constructs the `ffn` member with that configuration. A configuration helper like this allows the parent group to share construction code even when each type has a different configuration struct.
-
-The parent group determines the configuration values passed to each subgroup. Each subgroup handles the creation and connection of its own internal `Node` objects.
-
-### 3.3 Conditionally construct `optional` members
-
-`Node` objects and subgroups that are added or omitted according to configuration can be `std::optional` members. Check the configuration in the group constructor and construct each member only when needed. The following excerpt from [`MultiHeadAttention`](../../../vai/groups/multi-head-attention.h) creates `Node` objects only when required. It includes the member declaration and code from the constructor body.
-
-```cpp
-std::optional<vai::node::RmsNorm> normQ, normK;
-
-// ... Constructor body
-if (config.qkNormEps > 0.0f)
-{
-    normQ.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps, .inPlace = true});
-    normK.emplace(vai::node::RmsNorm::Config{.eps = config.qkNormEps, .inPlace = true});
-}
-```
-
-`emplace()` constructs a `Node` directly inside the `optional` with the supplied configuration. When the condition is not met, the `optional` remains empty. When connecting the graph, the engine's `-` syntax skips an empty `optional` in the middle and directly connects the preceding and following `Node` objects or groups. Section 4 gives a connection example.
-
-Slots reference their owning `Node` and store the addresses of connected slots. Therefore, construct `Node` objects and groups directly in their final storage locations, and do not move or copy them while in use. Do not clear a connected `optional` or reconstruct its `Node` while in use either.
-
-### 3.4 Construct repeated groups and preserve addresses
-
-Repeated blocks can be stored in a vector. `Transformer` has a `std::vector<Block> blocks` member, where `Block` is an alias for the selected `TransformerBlock` type. The following block construction code is from the `Transformer` constructor. Code that applies per-block settings is omitted.
-
-```cpp
-const uint32_t L = config.base.nBlocks;
-VAI_ASSERT(L >= 1);
-
-blocks.reserve(L);
-for (uint32_t i = 0; i < L; ++i)
-{
-    const bool last = i == L - 1;
-    blocks.emplace_back(typename Block::Config{
-        .base = config.base,
-        // ...
-        .sliceLastRow = config.sliceLastRow && last,
-    });
-}
-```
-
-Reserve all required storage first with `reserve()`, then construct groups in place with `emplace_back()`. Avoid subsequent operations that move elements or reallocate the vector. Stable addresses are required for the engine to work. For other ownership options, see [Container precautions](../03-usage/node-group.md#4-precautions-when-using-containers).
-
-The parent group determines the repetition count and per-child settings. For example, an option that applies only to the last block can be set by the parent before constructing that block.
-
-## 4. Connect internal paths
-
-Connect the `Node` objects and subgroups created in section 3 inside the group constructor body. Each connection defines a path from the output of one `Node` or group to the input of the next.
-
-### 4.1 Connect default inputs and outputs
-
-Both `Node` objects and subgroups use the `-` syntax for connections. Omitting slot names connects `out0` on the left to `in0` on the right. The following is the internal connection in `FeedForward`.
-
-```cpp
-fc1 - fc2;
-```
-
-As shown above, `fc1`'s `out0` connects directly to `fc2`'s `in0`. Connections to a group use the slots it exposes externally. Section 5 explains how to expose slots. Subgroups of different types can share connection code if they provide slots with the same names and roles.
-
-### 4.2 Connect repeated groups in sequence
-
-Repeated groups in a vector can be connected with a loop that joins each element's output to the next element's input. The following excerpt from [`Transformer`](../../../vai/groups/transformer.h) connects the constructed groups in sequence. Run this loop after constructing all groups in the `blocks` vector from section 3.
-
-```cpp
-for (size_t i = 1; i < blocks.size(); ++i)
-    blocks[i - 1] - blocks[i];
-```
-
-Each connection joins `blocks[i - 1]`'s `out0` to `blocks[i]`'s `in0`.
-
-### 4.3 Select slots by name
-
-To connect a specific slot, specify its name with `/`. A name before a `Node` or group selects an input slot, while a name after it selects an output slot. In the table below, `a` and `b` are `Node` objects or subgroups.
-
-| Connection code | Output slot on the left | Input slot on the right |
-|---|---|---|
-| `a - b` | `out0` of `a` | `in0` of `b` |
-| `a - "in1"/b` | `out0` of `a` | `in1` of `b` |
-| `a/"out1" - b` | `out1` of `a` | `in0` of `b` |
-
-Use slot names actually provided by the `Node` or group.
-
-### 4.4 Branch outputs and connect `optional` members
-
-To use one output value in multiple computations, connect the same output slot to each input slot. The following excerpt from [`MultiHeadAttention`](../../../vai/groups/multi-head-attention.h) keeps only the connections that start three paths. Subsequent computations on each path are omitted.
-
-```cpp
-input - projQ;
-input - projK;
-input - projV;
-```
-
-`input` is the member name of an `Identity` `Node`, which passes its input value through unchanged. All three lines use `out0` of the same `input` member. Connecting this output to `in0` of `projQ`, `projK`, and `projV` splits it into three paths. The `optional` members from section 3 can appear in the same connection expressions. The following excerpt from the same implementation shows the connections around `normQ`.
-
-```cpp
-splitQ - normQ - "Q"/attn;
-```
-
-If `normQ` contains a `Node`, the connections pass the output of `splitQ` through `normQ` to `Q` of `attn`. If it is empty, `out0` of `splitQ` connects directly to `Q` of `attn`. These connections are determined when wiring the graph in the constructor, so separate connection expressions are not needed for each combination of settings.
-
-### 4.5 Shape and dtype conditions and computation order
-
-Check that the following `Node` or group supports the output shape and dtype of the preceding one. The `-` syntax does not convert shapes or dtypes. If conversion is needed, insert a `Node` that performs it into the path.
-
-Also check computation order when a `Node` option fuses an activation or residual addition. For example, applying activation function `f` and then adding input `r` computes `f(x) + r`. Adding `r` first, as in `f(x + r)`, can change the result. Choose options that preserve the original computation order, or connect a separate `Node` for the required computation.
-
-## 5. Expose slots for external use
-
-After connecting the internal paths in section 4, expose the inputs and outputs for a model or parent group to connect to. In the group constructor, use `defineSlot()` to give an external name to a slot of an internal `Node` or subgroup.
-
-### 5.1 Expose internal slots
-
-The first argument of `defineSlot()` is the name used outside the group. The second is the existing internal slot accessed through that name. This function does not create a new slot or `Tensor`. The following excerpt from the [`FeedForward`](../../../vai/groups/feed-forward.h) constructor exposes its slots.
-
-```cpp
-defineSlot("in0", fc1.slot("in0"));
-defineSlot("residual", fc2.slot("residual"));
-defineSlot("out0", fc2.slot("out0"));
-```
-
-`fc1.slot("in0")` retrieves the existing input slot of `fc1`. `defineSlot("in0", ...)` exposes that slot as the group's `in0`. This example exposes the following slots.
-
-| Group slot name | Internal slot it connects to | Exposure condition |
-|---|---|---|
-| `in0` | `in0` of `fc1` | Always exposed |
-| `out0` | `out0` of `fc2` | Always exposed |
-| `residual` | `residual` of `fc2` | Always exposed, applied only when connected |
-
-Register one internal slot per external name. Registering the same name again does not add a connection target. To split input into multiple paths, connect one internal output to multiple inputs as in section 4.
-
-### 5.2 Expose and connect optional inputs
-
-An input the internal `Node` applies only when connected, such as `residual`, is exposed without a setting. Its value is added to the result of `fc2` when the model or parent group connects a path that supplies it. The slot of a member constructed only under a setting (section 3.3) is exposed under the same condition.
-
-The following example illustrates an external connection. `residualSource` is a `Node` that outputs the value to add.
-
-```cpp
-residualSource - "residual"/ffn;
-```
-
-Left unconnected, `fc2` adds nothing. Specify the input's shape and dtype conditions. These conditions follow the requirements of the connected internal `Node`. In this example, `residual` uses the same dtype as the group output. See the [`Linear` implementation](../../../vai/nodes/linear.h) for supported shapes.
-
-### 5.3 Expose subgroup slots
-
-To expose a subgroup's input or output, retrieve the slot with `slot()` and pass it to `defineSlot()`. The following code exposes the output of the `ffn` subgroup from section 3 as the parent group's `out0`.
-
-```cpp
-defineSlot("out0", ffn.slot("out0"));
-```
-
-Connecting to the parent group's `out0` connects to the output of subgroup `ffn`. To use multiple group implementations in the same way, align the names and roles of their exposed slots. The shape and dtype conditions of the connected inputs and outputs must also be compatible.
-
-## 6. Check the build and writing rules
-
-### 6.1 Include group headers and build
-
-Include the group header from the C++ source file or the model or parent group header that uses it. For example, include the following header to use `FeedForward`.
-
-```cpp
-#include "vai/groups/feed-forward.h"
-```
-
-Building C++ source that includes this header also compiles the required group implementation. A composition of existing `Node` objects and groups does not require a new group-specific kernel. The kernels of the `Node` objects follow their existing build settings. For adding executable targets, see [Writing custom models](models.md#51-registering-an-executable-target); for the build environment and commands, see the [Quickstart](../02-quickstart.md).
-
-### 6.2 File placement and rules for code and comments
-
-| Purpose | File location | Namespace |
-|---|---|---|
-| Group used by multiple models | `vai/groups/<name>.h` | `vai::group` |
-| Group used by a specific model | `models/<impl>/<model-name>/groups/<name>.h` | `model::<impl>::<model-name>::group` |
-
-Stable addresses and correct slot connections are required for the engine to work. Value members, constructors centered on `Config`, and the following code style are repository conventions.
-
-| Item | Writing rule |
-|---|---|
-| Declaration | Declare as `struct GroupName : public vai::NodeGroup`. |
-| Naming | Use `PascalCase` for types and `camelCase` for functions and variables. |
-| Initialization | Initialize `Node` configuration with designated field names. Declare required derived values before the members that use them. |
-| Shared configuration | When multiple implementations accept the same settings, define a shared type and use `using Config = ...;`. |
-| Supported configurations | Make unsupported template choices fail at compile time. |
-| Code style | Put function opening braces on the next line. Follow [Common code conventions](../index.md#3-common-code-conventions). |
-| Headers | Add header guards and include the headers for the `Node` objects and groups used. Mark regular function definitions outside class definitions as `inline`. |
-| Descriptive comments | Describe the computation, inputs and outputs, conditional slots, and supported conditions. |
-
-**Passing external state**
-
-If the group contains a `Node` that needs an external buffer or state, it can provide a method to pass that state to the internal `Node`. Call this method from the model or parent group when needed. For the order of state management calls, see [Model execution methods](models.md#42-managing-state-in-execution-methods).
-
-**Helpers for type-specific configuration**
-
-When each selected component has a different configuration type, a function can use `if constexpr` to create the appropriate configuration. The following is `TransformerBlock::ffnConfig()` with individual field values omitted.
-
-```cpp
-static auto ffnConfig(const TransformerConfig& base)
-{
-    if constexpr (layout == TransformerType::Classic)
-        return FeedForward::Config{/* ... */};
-    else
-        return GatedFeedForward::Config{/* ... */};
-}
-```
-
-`if constexpr` compiles only the branch for the selected value. Therefore, `Classic` can return `FeedForward::Config` and `Default` can return `GatedFeedForward::Config`. Keep only configuration logic in this function; component construction and connections belong in the group.
-
-**Supported choices and initialization order**
-
-The shared implementation of `TransformerBlock` handles both `Classic` and `Default`. The supported choices are the values for which `BranchNorm` and `BranchFfn` are defined; a value without a definition does not compile. As in `MultiHeadAttention`, the primary template can also be declared without a definition, with groups defined only for supported choices. Template specialization is a way to separate implementations, not a format required by the engine.
-
-Declare and initialize derived values used by multiple members before those members. C++ initializes members in declaration order, not in the order listed in the initializer list.
-
-**Order of configuration changes for repeated blocks**
-
-For settings that differ by block, specify the order of application and how long changed values persist. `Transformer` builds a fresh `Block::Config` for each block, so no block's settings carry into the next. A value that is on only for the last block, such as `sliceLastRow`, is set by the `last` condition. Finalize any conditions the parent must guarantee before constructing the child. The following example is an excerpt from the descriptive comment for `FeedForward`.
-
-```cpp
-/////////////////////////////////////////////////////////////////////////////////////////
-// FeedForward - two-layer MLP, the activation fused into the first projection
-// Input: in0 [..., inDim], optional residual [..., outDim]
-// Output: out0 [..., outDim] = fc2(activation(fc1(in0)))
-//
-// ... Optional settings and computation details
-/////////////////////////////////////////////////////////////////////////////////////////
-```
+- Check that each exposed name refers to the intended internal slot. Check conditional slots such as `residual` for each configuration.
+- Use supported shapes and dtypes, and check that the conditions of each pair of connected operations match.
+- For GatedFeedForward, check the order of residual addition and activation, and the order of the gate and value weights. Compare the fused and unfused results within a tolerance suited to the dtype.
+- Check with and without optional members, with one and with several repeated blocks, and with the separate settings of the last block.
+- Check that member addresses do not change after connection and that results stay correct across repeated calls.

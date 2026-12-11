@@ -21,7 +21,6 @@ paligemma::Net net({
 ### NeuralNetConfig
 
 PaliGemma uses the defaults; the loader reads only each norm's parameters at fp32.
-For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
@@ -54,7 +53,7 @@ Image tokens take KV cache positions too. With `_3B_448()` one image takes 1,024
 
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
 *`N`: number of image tokens, `T`: number of prompt tokens, `Dv`: vision embedding dimension (1152), `D`: language embedding dimension (2048), `S`: input resolution.*
 
@@ -66,7 +65,7 @@ input("inTokenIds")                      - embedding - "in1"/catTokens;
 catTokens - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
-`patchEmbed` turns a `[3, S, S]` image into `[N, Dv]` patch tokens, `encoder` (SigLIP) processes them, and `projector` maps them to `[N, D]`. `catTokens` ([`Concat`](../06-nodes.md#concat)) appends the prompt embeddings after the image tokens to form `[N + T, D]`. Its `allowPartialInputs` is on, so a decode step, which feeds only the previous token and no image, brings only `in1` and the vision nodes do not run.
+`patchEmbed` turns a `[3, S, S]` image into `[N, Dv]` patch tokens, `encoder` (SigLIP) processes them, and `projector` maps them to `[N, D]`. `catTokens` (`Concat`) appends the prompt embeddings after the image tokens to form `[N + T, D]`. Its `allowPartialInputs` is on, so a decode step, which feeds only the previous token and no image, brings only `in1` and the vision nodes do not run.
 
 `embedding` scales its output by `sqrt(D)`, and `lmHead` shares the embedding's weights.
 
@@ -83,7 +82,7 @@ blocks.back() - finalNorm;
 
 ### NodeGroup
 
-PaliGemma uses these [node groups](../03-usage/node-group.md), all of them [shared groups](../../../vai/groups/).
+PaliGemma uses these node groups. All of them are [shared groups](../../../vai/groups/).
 `Transformer` stacks `TransformerBlock` groups, and each `TransformerBlock` contains nested `MultiHeadAttention` and `FeedForward` (vision) or `GatedFeedForward` (language) groups.
 
 #### PatchEmbedding
@@ -198,7 +197,7 @@ Download the files directly from the HuggingFace repository's **Files and versio
 ### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/paligemma/google-weights.h`](../../../models/production/paligemma/google-weights.h).
-Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/paligemma/google/" + modelCfg.variant`), so only the resolution needs to be selected. For distribution tags, see [Writing the weight-loading function in Writing custom models](../05-build/models.md#33-writing-the-weight-loading-function).
+Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/paligemma/google/" + modelCfg.variant`), so only the resolution needs to be selected.
 
 ```cpp
 loadWeights<"google">(net);

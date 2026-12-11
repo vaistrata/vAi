@@ -41,6 +41,12 @@ loadWeights<"openai">(net);
 |---|---|
 | [YOLOX](yolox.md) | SMALL(s), MEDIUM(m), LARGE(l), XLARGE(x) |
 
+### 음성
+
+| 모델 | 지원 모델 크기 |
+|---|---|
+| [Whisper](whisper.md) | tiny, base, small, medium, large-v3, large-v3-turbo |
+
 ### LLM / VLM
 
 | 모델 | 지원 모델 크기 |

@@ -50,14 +50,13 @@ theme:
 nav:
   - Overview: en/index.md
   - Quickstart: en/02-quickstart.md
-  - Using vAi:
+  - How vAi works:
       - en/03-usage/README.md                   # An entry without a name is the page that opens when the section title is clicked
       - Node: en/03-usage/node.md
       - NodeGroup: en/03-usage/node-group.md
       - NeuralNet: en/03-usage/neural-net.md
       - Tensor: en/03-usage/tensor.md
-      - Execution pipeline summary: en/03-usage/execution-pipeline.md
-      - Profiling: en/03-usage/profiling.md
+      - Running a model: en/03-usage/execution-pipeline.md
   - Supported models:
       - en/04-models/README.md
       - YOLOX: en/04-models/yolox.md
@@ -70,12 +69,24 @@ nav:
       - ACT: en/04-models/act.md
       - Whisper: en/04-models/whisper.md
   - Built-in nodes: en/06-nodes.md
+  - Profiling: en/03-usage/profiling.md
   - Building with vAi:
+      - en/05-build/README.md
       - Writing custom models: en/05-build/models.md
-      - Writing custom nodes and kernels: en/05-build/nodes.md
       - Writing custom groups: en/05-build/groups.md
+      - Writing custom nodes and kernels: en/05-build/nodes.md
+  - Contributing:
+      - en/contributing/README.md
+      - Contribution workflow and automated checks: en/contributing/workflow.md
+      - Model contribution rules: en/contributing/models.md
+      - Group contribution rules: en/contributing/groups.md
+      - Node contribution rules: en/contributing/nodes.md
+  - Engine internals:
+      - en/07-engine/README.md
+      - Execution flow: en/07-engine/execution-pipeline.md
+      - Graph and execution paths: en/07-engine/graph.md
+      - Tensor storage and buffers: en/07-engine/tensor.md
   - Vulkan basic concepts: en/09-vulkan-objects.md
-  - Contributing: en/contributing/README.md     # Contribution workflow and automated checks
 
 # A file under docs/ gets a page and is searchable even when it is not in nav.
 # Everything is published, and only what is hidden is listed (.gitignore syntax).
@@ -161,6 +172,7 @@ plugins:
                 - LFM2.5-VL: ko/04-models/lfm2vl.md
                 - π0: ko/04-models/pi0.md
                 - ACT: ko/04-models/act.md
+                - Whisper: ko/04-models/whisper.md
             - 제공 노드들: ko/06-nodes.md
             - 프로파일링: ko/03-usage/profiling.md
             - 직접 만들기:

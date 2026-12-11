@@ -21,7 +21,6 @@ gpt2::Net net({
 ### NeuralNetConfig
 
 GPT-2 uses the defaults; the loader reads each `LayerNorm`'s coefficients at fp32.
-For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
@@ -45,7 +44,7 @@ This determines the dtype and the amount of KV cache to allocate. If `maxRuntime
 
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
 *`Tq`: number of input tokens, `D`: embedding dimension, `H`: number of heads.*
 
@@ -96,7 +95,7 @@ qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 
 #### FeedForward
 
-This group connects two `Linear` nodes. GELU is attached as an epilogue to the first `Linear` and runs within GEMM, without a separate node.
+This group connects two `Linear` nodes. GELU is attached as an epilogue to the first `Linear` and runs within GEMM.
 
 ```cpp
 fc1 - fc2;   // 768 -> 3072 -> 768
@@ -147,7 +146,7 @@ Download `model.safetensors` and `tokenizer.json` directly from the HuggingFace 
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/gpt2/openai-weights.h`](../../../models/production/gpt2/openai-weights.h).
 Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/gpt2/openai/" + modelCfg.variant`),
-so only the size needs to be selected. For distribution tags, see [`distribution-weights.h` in Writing custom models](../05-build/models.md#distribution-weightsh).
+so only the size needs to be selected.
 
 ```cpp
 loadWeights<"openai">(net);
