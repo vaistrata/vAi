@@ -3999,16 +3999,15 @@ inline void Linear::prepare()
             pipeReduce = pipelinePool().request("linear-reduce", {
                 eva::constant_id<0>(r.wgM),                              // wgM (= local_size_x)
                 eva::constant_id<1>(hasBias() ? 1u : 0u),                 // hasBias
-                eva::constant_id<2>(biasElems),                         // bias repeat (0: covers O)
-                eva::constant_id<3>(hasResidual() ? 1u : 0u),             // hasResidual
-                eva::constant_id<4>(residualElems),                     // residual repeat (0: covers O)
-                eva::constant_id<6>(bDtype),                            // typeB (bias)
-                eva::constant_id<7>(r.gluBlock),                        // gluBlock
-                eva::constant_id<SPEC_ID_TYPE_O>(oDtype),        // typeO (O, P & residual)
-                eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)   // actType
+                eva::constant_id<2>(biasElems),                          // bias repeat (0: covers O)
+                eva::constant_id<3>(hasResidual() ? 1u : 0u),    // hasResidual
+                eva::constant_id<4>(residualElems),                      // residual repeat (0: covers O)
+                eva::constant_id<5>(bDtype),                             // typeB (bias)
+                eva::constant_id<6>(r.gluBlock),                         // gluBlock
+                eva::constant_id<SPEC_ID_TYPE_O>(oDtype),                // typeO (O, P & residual)
+                eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)
             });
             // clang-format on
-
             if (!descSetReduce)
                 descSetReduce = gVaiDestSetPool(pipeReduce.descSetLayout(0));
         }
