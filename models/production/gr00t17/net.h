@@ -414,6 +414,10 @@ struct Net : public vai::NeuralNet
         }
     }
 
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
+
 private:
     // Checks a new prompt's image placeholders sit where writeConstantBuffer() laid them out.
     void checkPrompt(const uint32_t* ids, uint32_t total) const

@@ -4,10 +4,31 @@ vAi는 각 노드의 GPU 실행 시간을 측정할 수 있습니다. 노드의 
 
 ## 1. 프로파일링 활성화
 
-프로파일링은 노드에 태그를 하나라도 달면 활성화됩니다. 태그를 하나도 달지 않으면 추가 비용이 없습니다.
+태그는 모델 넷이 `defineProfileTags<"이름">()` 특수화로 정합니다. 노드에 태그를 다는 곳은 여기뿐입니다.
 
 ```cpp
-net.decoder.blocks[i].mhAttn.attn.setProfileTag("Attn");
+struct Net : public vai::NeuralNet
+{
+    ...
+
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
+};
+
+template <>
+inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
+{
+    for (auto& b : decoder.blocks)
+        tag(b.mhAttn.attn, "Attn");
+}
+```
+
+제공 모델은 특수화를 `profile.h`에 두므로, `enableProfile()`을 부르는 파일이 이를 포함해야 합니다.
+
+`enableProfile()`을 호출하면 `"profile0"`의 태그가 노드에 달리고 프로파일링이 켜집니다. 호출하지 않으면 추가 비용이 없습니다.
+
+```cpp
+net.enableProfile();
 ```
 
 
@@ -16,10 +37,10 @@ net.decoder.blocks[i].mhAttn.attn.setProfileTag("Attn");
 같은 태그를 단 노드의 시간은 하나로 합산됩니다.
 
 ```cpp
-for (uint32_t i = 0; i < net.modelCfg.trf.nBlocks; ++i)
+for (auto& b : decoder.blocks)
 {
-    net.decoder.blocks[i].norm1.setProfileTag("LayerNorm");
-    net.decoder.blocks[i].norm2.setProfileTag("LayerNorm");
+    tag(b.norm1, "LayerNorm");
+    tag(b.norm2, "LayerNorm");
 }
 ```
 
@@ -28,8 +49,8 @@ for (uint32_t i = 0; i < net.modelCfg.trf.nBlocks; ++i)
 태그에 `.`을 넣으면 계층으로 묶을 수 있습니다.
 
 ```cpp
-b.mhAttn.projQKV.setProfileTag("Linear.[768x2304]");
-b.mhAttn.projOut.setProfileTag("Linear.[768x768]");
+tag(b.mhAttn.projQKV, "Linear.[768x2304]");
+tag(b.mhAttn.projOut, "Linear.[768x768]");
 ```
 
 이 경우 `Linear` 아래에 형상별 시간이 나뉘며, 부모에는 그 아래 항목의 시간이 합산됩니다.
@@ -89,24 +110,17 @@ net.printProfile();          // decode 구간만 출력
 
 첫 번째 출력과 함께 기록이 초기화되므로, 두 번째 출력에는 decode에서 새로 누적된 기록만 포함됩니다.
 
-## 5. 태그 변경
+## 5. 프로파일 골라 켜기
 
-측정 도중 태그를 바꿔도 됩니다. 바꾼 태그는 다음 forward에서 커맨드 버퍼를 다시 기록할 때 반영됩니다.
-
-전체 프로파일을 확인한 뒤 특정 병목만 자세히 보려면 기존 태그를 지우고 원하는 노드에 다시 답니다.
+특수화를 이름별로 여러 개 두고 `enableProfile<"이름">()`으로 골라 켭니다. 특수화가 없는 이름은 컴파일 오류입니다.
 
 ```cpp
-net.clearProfileTags();
-
-net.decoder.blocks[0].ffn.fc1.setProfileTag("fc1");
-net.decoder.blocks[0].ffn.fc2.setProfileTag("fc2");
+net.enableProfile<"profile1">();   // defineProfileTags<"profile1">()의 태그로 측정
 ```
 
-특정 노드의 태그만 제거하려면 빈 문자열을 줍니다.
+`disableProfile()`은 모든 태그를 떼어 프로파일링을 끕니다.
 
-```cpp
-net.lmHead.setProfileTag("");
-```
+측정 도중 호출해도 됩니다. 바뀐 태그는 다음 forward에서 커맨드 버퍼를 다시 기록할 때 반영됩니다.
 
 태그 구성이 바뀌면 기존 기록은 초기화됩니다. 측정 대상이 서로 다른 값을 하나의 평균에 섞지 않기 위해서입니다.
 
@@ -132,8 +146,9 @@ double ms = net.getGpuTimeMs("Linear.[768x2304]");
 
 | API                                         | 역할                      |
 | ------------------------------------------- | ----------------------- |
-| `Node::setProfileTag(tag)`                  | 태그 지정. 빈 문자열이면 제거       |
-| `NeuralNet::clearProfileTags()`             | 모든 태그 제거                |
+| `Net::defineProfileTags<Name>(tag)`         | 모델 넷이 이름별로 특수화해 태그 지정 |
+| `NeuralNet::enableProfile<Name>()`          | 그 이름의 태그를 달아 프로파일링 켜기. 기본 이름은 `"profile0"` |
+| `NeuralNet::disableProfile()`               | 모든 태그 제거                |
 | `NeuralNet::resetProfileRecords()`          | 누적 기록 초기화               |
 | `NeuralNet::printProfile(withResetRecords)` | 평균 출력. 기본값은 출력 후 기록 초기화 |
 | `NeuralNet::getGpuTimeMs(tag)`              | 특정 태그의 평균 GPU 시간 반환     |

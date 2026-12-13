@@ -169,6 +169,10 @@ struct Net : public vai::NeuralNet
         for (size_t i = 0; i < actions.size(); ++i)
             actions[i] = actions[i] * actionStd[i % dims] + actionMean[i % dims];
     }
+
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
 };
 
 

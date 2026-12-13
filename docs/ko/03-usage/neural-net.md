@@ -186,7 +186,7 @@ prefill은 입력 토큰 구간을 처리하고, decode는 이전 결과 토큰�
 | 입력의 형상, GPU 버퍼, 오프셋 | 호출이 재기록 |
 | 출력 텐서의 저장소 | 호출이 재기록 |
 | Gate 선택 | `setOpen()`이 재기록 요청 |
-| 프로파일 태그 | `setProfileTag()`, `clearProfileTags()`가 재기록 요청 |
+| 프로파일 태그 | `enableProfile()`, `disableProfile()`이 재기록 요청 |
 | `invalidateCommandBuffer()` 호출 | 재기록. 실행 순서는 그대로 |
 | 모델 입출력 생성, 슬롯 연결 | 첫 호출 뒤의 변경은 반영되지 않음 |
 | 노드 추가, 이동, 제거 | 연결이 무효가 될 수 있음. 새 모델 인스턴스를 만듦 |

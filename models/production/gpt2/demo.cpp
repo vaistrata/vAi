@@ -6,6 +6,7 @@
 =============================================================================*/
 
 #include "net.h"
+#include "profile.h"
 #include "openai-weights.h"
 #include "vai/utils/tokenizer.h"
 #include "vai/utils/time-checker.h"
@@ -16,37 +17,6 @@
 
 using namespace vai;
 namespace gpt2 = model::production::gpt2;
-
-
-/////////////////////////////////////////////////////////////////////////////////////////
-// Tag nodes for profiling — group by kernel shape, so identical-shape ops across
-// a tower collapse to one row per distinct kernel.
-/////////////////////////////////////////////////////////////////////////////////////////
-void setProfileTags(gpt2::Net& net)
-{
-    const uint32_t D = net.modelCfg.trf.embedDim;
-    const uint32_t V = net.modelCfg.vocabSize;
-
-    auto lin = [](uint32_t in, uint32_t out) {
-        return "Linear.[" + std::to_string(in) + "x" + std::to_string(out) + "]";
-    };
-
-    for (uint32_t i = 0; i < net.modelCfg.trf.nBlocks; ++i)
-    {
-        auto& b = net.decoder.blocks[i];
-        b.norm1.setProfileTag("LayerNorm");
-        b.mhAttn.projQKV.setProfileTag(lin(D, 3 * D));
-        b.mhAttn.attn.setProfileTag("Attn");
-        b.mhAttn.projOut.setProfileTag(lin(D, D));
-        b.norm2.setProfileTag("LayerNorm");
-        b.ffn.fc1.setProfileTag(lin(D, 4 * D));
-        b.ffn.fc2.setProfileTag(lin(4 * D, D));
-    }
-    if (auto& norm = net.decoder.finalNorm)
-        norm->setProfileTag("LayerNorm");
-    net.lmHead.setProfileTag(lin(D, V));
-    net.topkSampling.setProfileTag("Sampling");
-}
 
 
 int main()
@@ -62,7 +32,7 @@ int main()
     // clang-format on
 
     // Configure the per-node GPU execution-time profiler
-    setProfileTags(net);
+    net.enableProfile();
 
     // Load weights
     printf("Loading weights...\n");

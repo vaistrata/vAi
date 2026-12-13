@@ -1,14 +1,13 @@
 /*=============================================================================
   Written by   oneway@vaistrata.com
-  Brief        Checkpoint-distributor tag and the loadWeights<"...">() entry point.
+  Brief        Checkpoint and the loadWeights<"...">() entry point.
 =============================================================================*/
 
 #ifndef VAI_ENGINE_WEIGHTS_H
 #define VAI_ENGINE_WEIGHTS_H
 
+#include "fixed-string.h"
 #include "safetensors-parser.h"
-#include <algorithm>
-#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
@@ -17,16 +16,6 @@
 #include <vector>
 
 namespace vai {
-
-// String usable as a template argument (C++20 structural NTTP), so a
-// checkpoint distributor can be spelled at the call site: loadWeights<"meta">(net).
-template<size_t N>
-struct Ckpt
-{
-    char s[N];
-    constexpr Ckpt(const char (&str)[N]) { std::copy_n(str, N, s); }
-};
-
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // Checkpoint - the shards of one checkpoint folder, read by tensor name
@@ -75,7 +64,7 @@ public:
 // only — each model ships its own specializations (models/<impl>/<model>/), which
 // also own the download location and the on-disk path of that checkpoint.
 // An unimplemented (model, distributor) pair fails at link time.
-template<vai::Ckpt Name, typename Model>
+template <vai::FixedString Name, typename Model>
 void loadWeights(Model& model);
 
 #endif   // VAI_ENGINE_WEIGHTS_H

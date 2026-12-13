@@ -216,6 +216,10 @@ struct Net : public vai::NeuralNet
 
         return runtime.numCameras * model.numPatches() + model.maxPromptTokens + 1 + actionChunk;
     }
+
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
 };
 
 

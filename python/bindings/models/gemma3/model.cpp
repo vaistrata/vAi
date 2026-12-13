@@ -2,8 +2,8 @@
 #include "python/bindings/models/models.h"
 #include "python/bindings/convert.h"
 #include "python/bindings/models/config-base.h"
-#include "python/bindings/models/gemma3/profile-tags.h"
 #include "models/production/gemma3/net.h"
+#include "models/production/gemma3/profile.h"
 #include "models/production/gemma3/google-weights.h"
 #include "models/production/gemma3/processing.h"
 #include <cstdint>
@@ -14,6 +14,8 @@
 
 
 namespace pyvai {
+
+namespace gemma3 = ::model::production::gemma3;   // the bindings' short name for it
 
 namespace {
 
@@ -152,13 +154,13 @@ void bindGemma3(nb::module_& m)
                 "decoder.sliding_window); a chunk never splits an image. `lang_linear_quant_type` "
                 "quantizes the language weights as load_weights() reads them "
                 "to Dtype.Q8 or Dtype.Q4 (None: they load as w_default_dtype).");
-    bindWeightsAndTags<gemma3::Net>(cls,
-                                    "Gemma3Model",
-                                    gemma3::google::loadWeights,
-                                    "Load the upstream HuggingFace Gemma 3 checkpoint (google/gemma-3-1b-it, "
-                                    "-4b-it, ...) from its folder (data/gemma3/ckpts/<variant>): every "
-                                    "*.safetensors shard in it is read.",
-                                    examples::setProfileTags);
+    bindWeightsAndProfile<gemma3::Net>(
+        cls,
+        "Gemma3Model",
+        gemma3::google::loadWeights,
+        "Load the upstream HuggingFace Gemma 3 checkpoint (google/gemma-3-1b-it, "
+        "-4b-it, ...) from its folder (data/gemma3/ckpts/<variant>): every "
+        "*.safetensors shard in it is read.");
 
     cls.def(
         "prefill",

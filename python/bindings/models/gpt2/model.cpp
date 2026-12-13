@@ -1,14 +1,16 @@
 #include "python/bindings/models/models.h"
 #include "python/bindings/models/lm.h"
 #include "python/bindings/models/config-base.h"
-#include "python/bindings/models/gpt2/profile-tags.h"
 #include "models/production/gpt2/net.h"
+#include "models/production/gpt2/profile.h"
 #include "models/production/gpt2/openai-weights.h"
 #include <string>
 #include <utility>
 
 
 namespace pyvai {
+
+namespace gpt2 = ::model::production::gpt2;   // the bindings' short name for it
 
 namespace {
 
@@ -71,12 +73,12 @@ void bindGPT2(nb::module_& m)
                 "Build a GPT-2 model (default config: GPT2Config.preset('124M')). "
                 "`max_runtime_context` bounds the KV cache, clamped to the checkpoint's "
                 "max_trained_context (None: all of it).");
-    bindWeightsAndTags<gpt2::Net>(cls,
-                                  "GPT2Model",
-                                  gpt2::openai::loadWeights,
-                                  "Load the upstream HuggingFace GPT-2 checkpoint from its folder "
-                                  "(data/gpt2/ckpts/<variant>): every *.safetensors in it is read.",
-                                  examples::setProfileTags);
+    bindWeightsAndProfile<gpt2::Net>(
+        cls,
+        "GPT2Model",
+        gpt2::openai::loadWeights,
+        "Load the upstream HuggingFace GPT-2 checkpoint from its folder "
+        "(data/gpt2/ckpts/<variant>): every *.safetensors in it is read.");
 
     cls.def(
         "prefill",

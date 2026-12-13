@@ -200,6 +200,10 @@ struct PrefillNet : public vai::NeuralNet
         // clang-format on
     }
 
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
+
 private:
     // Checks a new prompt's image placeholders sit where writeConstantBuffer() laid them out.
     static void checkPrompt(const uint32_t* ids, uint32_t total, const ModelConfig& modelCfg)
@@ -319,6 +323,10 @@ struct DecodeNet : public vai::NeuralNet
             (*this)(std::move(inputs), { { "outActions", action } }, false);
         }
     }
+
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
 };
 
 
@@ -383,6 +391,13 @@ struct Net
     {
         prefillNet.sync();
         decodeNet.sync();
+    }
+
+    template <vai::FixedString Name = "profile0">
+    void enableProfile()
+    {
+        prefillNet.enableProfile<Name>();
+        decodeNet.enableProfile<Name>();
     }
 
     void resetProfileRecords()

@@ -186,20 +186,20 @@ NeuralNet::NeuralNet(const NeuralNetConfig& config)
     VAI_ASSERT(config_.oDefaultDtype != Dtype::None && !isQuantized(config_.oDefaultDtype));
 }
 
-void NeuralNet::setProfileTag(const Node* node, const std::string& tag) const
-{
-    if (profiler_->setTag(node, tag))
-        invalidateCommandBuffer();
-}
-
 const std::string& NeuralNet::profileTagOf(const Node* node) const
 {
     return profiler_->tagOf(node);
 }
 
-void NeuralNet::clearProfileTags()
+void NeuralNet::resetProfileTags(std::map<const Node*, std::string> tags)
 {
-    if (profiler_->clearTags())
+    if (profiler_->resetTags(std::move(tags)))
+        invalidateCommandBuffer();
+}
+
+void NeuralNet::disableProfile()
+{
+    if (profiler_->resetTags())
         invalidateCommandBuffer();
 }
 

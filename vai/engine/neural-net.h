@@ -3,6 +3,7 @@
 
 #include "tensor.h"
 #include "pipeline-pool.h"
+#include "fixed-string.h"
 #include <map>
 #include <memory>
 
@@ -191,8 +192,6 @@ public:
 
     const std::string& getProfileTag() const;
 
-    void setProfileTag(const std::string& tag);
-
     void setODtype(vai::Dtype dtype, DtypeKey) { oDtype_ = dtype; }
 
     uint32_t flags() const
@@ -295,6 +294,28 @@ struct NeuralNetConfig
 };
 
 
+// Only NeuralNet makes one, and only for a net's defineProfileTags<Name>(), so
+// those are the one place a net's nodes get their profile tags.
+class ProfileTagger
+{
+    friend class NeuralNet;
+
+    std::map<const Node*, std::string> tags_;
+
+    ProfileTagger() = default;
+    ProfileTagger(const ProfileTagger&) = delete;
+    ProfileTagger& operator=(const ProfileTagger&) = delete;
+
+public:
+    // Nodes sharing a tag add up into one row, and a `.` in the tag nests the rows.
+    void operator()(const Node& node, const std::string& tag)
+    {
+        VAI_ASSERT(!tag.empty());
+        tags_[&node] = tag;
+    }
+};
+
+
 class NeuralNet
 {
     friend class Node;
@@ -330,6 +351,8 @@ class NeuralNet
     std::shared_ptr<vai::PipelinePool> pipelinePool_;
 
     std::unique_ptr<class NodeProfiler> profiler_;
+
+    void resetProfileTags(std::map<const Node*, std::string> tags);
 
 protected:
     // What the nodes' dtype setters ask for; a model net calls them at the end
@@ -368,7 +391,6 @@ public:
         needToRerecordCommands_ = true;
     }
 
-    void setProfileTag(const Node* node, const std::string& tag) const;
     const std::string& profileTagOf(const Node* node) const;
 
     void sortNodes();
@@ -379,11 +401,22 @@ public:
 
     void uploadModelParams();
 
+    // Tags the nodes as the net's defineProfileTags<Name>() says. Tagging any node
+    // is what turns profiling on.
+    template <FixedString Name = "profile0", typename Self>
+    void enableProfile(this Self& self)
+    {
+        ProfileTagger tagger;
+        self.template defineProfileTags<Name>(tagger);
+
+        NeuralNet& net = self;
+        net.resetProfileTags(std::move(tagger.tags_));
+    }
+    void disableProfile();
+
     void resetProfileRecords();
     void printProfile(bool withResetRecords = true);
     double getGpuTimeMs(const std::string& tag);
-
-    void clearProfileTags();
 
     void operator()(TensorDict inputs, TensorRefDict outputs, bool syncPrev = true)
     {
@@ -471,7 +504,6 @@ inline BufferPool& Node::bufferPool() const
     return ownedNet_->bufferPool();
 }
 
-inline void Node::setProfileTag(const std::string& tag) { ownedNet_->setProfileTag(this, tag); }
 inline const std::string& Node::getProfileTag() const { return ownedNet_->profileTagOf(this); }
 
 

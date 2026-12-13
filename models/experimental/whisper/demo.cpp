@@ -12,6 +12,7 @@
 =============================================================================*/
 
 #include "net.h"
+#include "profile.h"
 #include "openai-weights.h"
 #include "processing.h"
 #include "vai/utils/time-checker.h"
@@ -130,61 +131,6 @@ std::vector<float> readWav(const std::string& path)
 }
 
 
-void setProfileTags(whisper::Net& model)
-{
-    const uint32_t D = model.modelCfg.embedDim();
-    const uint32_t V = model.modelCfg.vocabSize;
-
-    auto lin = [](uint32_t in, uint32_t out) {
-        return "Linear.[" + std::to_string(in) + "x" + std::to_string(out) + "]";
-    };
-
-    auto& enc = model.encoder;
-    enc.conv1.setProfileTag("Conv");
-    enc.conv2.setProfileTag("Conv");
-    for (auto& b : enc.transformer.blocks)
-    {
-        b.norm1.setProfileTag("LayerNorm");
-        b.mhAttn.projQ.setProfileTag(lin(D, D));
-        b.mhAttn.projK.setProfileTag(lin(D, D));
-        b.mhAttn.projV.setProfileTag(lin(D, D));
-        b.mhAttn.attn.setProfileTag("Attn");
-        b.mhAttn.projOut.setProfileTag(lin(D, D));
-        b.norm2.setProfileTag("LayerNorm");
-        b.ffn.fc1.setProfileTag(lin(D, 4 * D));
-        b.ffn.fc2.setProfileTag(lin(4 * D, D));
-    }
-    if (auto& norm = enc.transformer.finalNorm)
-        norm->setProfileTag("LayerNorm");
-    for (size_t i = 0; i < enc.crossK.size(); ++i)
-    {
-        enc.crossK[i].setProfileTag("CrossKV " + lin(D, D));
-        enc.crossV[i].setProfileTag("CrossKV " + lin(D, D));
-    }
-
-    auto& dec = model.decoder;
-    for (auto& b : dec.layers)
-    {
-        b.selfNorm.setProfileTag("LayerNorm");
-        b.selfAttn.projQ.setProfileTag(lin(D, D));
-        b.selfAttn.projK.setProfileTag(lin(D, D));
-        b.selfAttn.projV.setProfileTag(lin(D, D));
-        b.selfAttn.attn.setProfileTag("SelfAttn");
-        b.selfAttn.projOut.setProfileTag(lin(D, D));
-        b.crossNorm.setProfileTag("LayerNorm");
-        b.crossQ.setProfileTag(lin(D, D));
-        b.crossAttn.setProfileTag("CrossAttn");
-        b.crossOut.setProfileTag(lin(D, D));
-        b.ffnNorm.setProfileTag("LayerNorm");
-        b.ffn.fc1.setProfileTag(lin(D, 4 * D));
-        b.ffn.fc2.setProfileTag(lin(4 * D, D));
-    }
-    dec.finalNorm.setProfileTag("LayerNorm");
-    dec.lmHead.setProfileTag(lin(D, V));
-    dec.argmax.setProfileTag("Argmax");
-}
-
-
 int main(int argc, char** argv)
 {
     const std::string wavPath = argc > 1 ? argv[1] : VAI_DATA_DIR "/audio/jfk.wav";
@@ -212,7 +158,7 @@ int main(int argc, char** argv)
         modelCfg);
 
     // Configure the per-node GPU execution-time profiler
-    setProfileTags(model);
+    model.enableProfile();
 
     // Load weights
     printf("Loading weights...\n");

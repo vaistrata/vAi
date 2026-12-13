@@ -201,6 +201,10 @@ struct Net : public vai::NeuralNet
 
     uint32_t tokensSoFar = 0;
 
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
+
 private:
     // Feeds tokenIds [T] after the cached ones; nextTokenId [1] gets the prediction
     void step(const vai::Tensor& tokenIds, vai::Tensor* nextTokenId)

@@ -1,8 +1,8 @@
 #include "python/bindings/models/models.h"
 #include "python/bindings/models/lm.h"
 #include "python/bindings/models/config-base.h"
-#include "python/bindings/models/llama3/profile-tags.h"
 #include "models/production/llama3/net.h"
+#include "models/production/llama3/profile.h"
 #include "models/production/llama3/meta-weights.h"
 #include <optional>
 #include <string>
@@ -10,6 +10,8 @@
 
 
 namespace pyvai {
+
+namespace llama3 = ::model::production::llama3;   // the bindings' short name for it
 
 namespace {
 
@@ -84,12 +86,12 @@ void bindLlama3(nb::module_& m)
                 "prompt longer than `prefill_chunk` runs as several forwards (0: as one). "
                 "`lang_linear_quant_type` quantizes the weights as load_weights() reads them "
                 "to Dtype.Q8 or Dtype.Q4 (None: they load as w_default_dtype).");
-    bindWeightsAndTags<llama3::Net>(cls,
-                                    "Llama3Model",
-                                    llama3::meta::loadWeights,
-                                    "Load the upstream HuggingFace Llama 3 checkpoint from its folder "
-                                    "(data/llama3/ckpts/<variant>): every *.safetensors in it is read.",
-                                    examples::setProfileTags);
+    bindWeightsAndProfile<llama3::Net>(
+        cls,
+        "Llama3Model",
+        llama3::meta::loadWeights,
+        "Load the upstream HuggingFace Llama 3 checkpoint from its folder "
+        "(data/llama3/ckpts/<variant>): every *.safetensors in it is read.");
 
     cls.def(
         "prefill",

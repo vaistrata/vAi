@@ -128,6 +128,10 @@ struct Net : public vai::NeuralNet
         // The detections go to the host's postprocess as fp32, whatever oDefaultDtype is.
         detector.setODtype(vai::Dtype::Fp32, dtypeKey());
     }
+
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
 };
 
 

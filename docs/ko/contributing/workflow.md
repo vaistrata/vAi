@@ -159,7 +159,7 @@ uint32_t numQHeads;      // 변수
 | 대상 | 규칙 | 예 |
 |---|---|---|
 | 클래스, 구조체, `enum`, 타입 별칭, `concept` | `PascalCase` | `NeuralNet`, `PipeParams` |
-| 함수, 멤버 함수 | `camelCase` | `loadWeights()`, `setProfileTag()` |
+| 함수, 멤버 함수 | `camelCase` | `loadWeights()`, `enableProfile()` |
 | 변수, 매개변수 | `camelCase` | `outShape`, `targetDtype` |
 | `public` 멤버 변수 | `camelCase` | `kvHeadFirst`, `iDtype` |
 | `private`, `protected` 멤버 변수 | `camelCase` 뒤에 `_` | `device_`, `cmdBuffer_` |

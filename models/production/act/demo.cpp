@@ -7,6 +7,7 @@
 =============================================================================*/
 
 #include "net.h"
+#include "profile.h"
 #include "lerobot-weights.h"
 #include "vai/utils/image-processor.h"
 #include "vai/utils/time-checker.h"
@@ -18,71 +19,6 @@
 
 using namespace vai;
 namespace act = model::production::act;
-
-
-/////////////////////////////////////////////////////////////////////////////////////////
-// Tag nodes for profiling — group by kernel shape, so identical-shape ops across
-// a tower collapse to one row per distinct kernel.
-/////////////////////////////////////////////////////////////////////////////////////////
-void setProfileTags(act::Net& net)
-{
-    auto lin = [](const char* tower, uint32_t in, uint32_t out) {
-        return std::string(tower) + ".Linear.[" + std::to_string(in) + "x" + std::to_string(out) + "]";
-    };
-
-    // Vision tower — ResNet-18, a conv per kernel, stride and Ci x Co.
-    auto tagConv = [](vai::node::Convolution& conv) {
-        const auto& c = conv.config_;
-        conv.setProfileTag("Vision.Conv" + std::to_string(c.kernelSize) + "x" + std::to_string(c.kernelSize) + "s" +
-                           std::to_string(c.stride) + ".[" + std::to_string(c.inChannels) + "x" +
-                           std::to_string(c.outChannels) + "]");
-    };
-
-    const auto& modelCfg = net.modelCfg;
-    const uint32_t D = modelCfg.embedDim;         // 512
-    const uint32_t Dff = modelCfg.ffnHiddenDim;   // 3200
-
-    tagConv(net.imageEncoder.conv1.conv);
-    net.imageEncoder.maxPool.setProfileTag("Vision.MaxPool");
-    for (auto& b : net.imageEncoder.blocks)
-    {
-        tagConv(b.conv1.conv);
-        tagConv(b.conv2.conv);
-        if (b.shortcut)
-            tagConv(b.shortcut->conv);
-    }
-    net.transpose.setProfileTag("Vision.Permute");
-    net.imageProj.setProfileTag(lin("Vision", vai::group::ResNet18::outChannels, D));
-
-    // Encoder — one shape for every block.
-    net.latentStateProj.setProfileTag(lin("Encoder", modelCfg.stateDim, 2 * D));
-    net.catTokens.setProfileTag("Encoder.Concat");
-    for (auto& b : net.encoder)
-    {
-        b.mhAttn.projQKV.setProfileTag(lin("Encoder", D, 3 * D));
-        if (b.mhAttn.cacheMgr)
-            b.mhAttn.cacheMgr->setProfileTag("Encoder.CacheManager");
-        b.mhAttn.attn.setProfileTag("Encoder.Attn");
-        b.mhAttn.projOut.setProfileTag(lin("Encoder", D, D));
-        b.norm1.setProfileTag("Encoder.LayerNorm");
-        b.ffn.fc1.setProfileTag(lin("Encoder", D, Dff));
-        b.ffn.fc2.setProfileTag(lin("Encoder", Dff, D));
-        b.norm2.setProfileTag("Encoder.LayerNorm");
-    }
-
-    // Decoder — the cross-attention over the encoder's output, then the action head.
-    auto& dec = net.decoder;
-    dec.projKV.setProfileTag(lin("Decoder", D, 2 * D));
-    dec.perKV.setProfileTag("Decoder.Permute");
-    dec.attn.setProfileTag("Decoder.Attn");
-    dec.projOut.setProfileTag(lin("Decoder", D, D));
-    dec.norm1.setProfileTag("Decoder.LayerNorm");
-    dec.ffn.fc1.setProfileTag(lin("Decoder", D, Dff));
-    dec.ffn.fc2.setProfileTag(lin("Decoder", Dff, D));
-    dec.norm2.setProfileTag("Decoder.LayerNorm");
-    net.decoderNorm.setProfileTag("Decoder.LayerNorm");
-    net.actionHead.setProfileTag(lin("Decoder", D, modelCfg.actionDim));
-}
 
 
 int main()
@@ -105,7 +41,7 @@ int main()
     // clang-format on
 
     // Configure the per-node GPU execution-time profiler
-    setProfileTags(net);
+    net.enableProfile();
 
     // Load weights
     printf("Loading weights...\n");

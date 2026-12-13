@@ -70,9 +70,9 @@ class Pi05:
         self.tokenizer = Tokenizer(str(tokenizer_json))
         return self
 
-    def set_profile_tags(self) -> "Pi05":
+    def enable_profile(self) -> "Pi05":
         """Turn on per-node GPU profiling."""
-        self.model.set_profile_tags()
+        self.model.enable_profile()
         return self
 
     def print_profile(self) -> None:

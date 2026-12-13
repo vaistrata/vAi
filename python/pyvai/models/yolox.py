@@ -58,9 +58,9 @@ class YOLOX:
         self._weights_loaded = True
         return self
 
-    def set_profile_tags(self) -> "YOLOX":
+    def enable_profile(self) -> "YOLOX":
         """Turn on per-node GPU profiling."""
-        self.model.set_profile_tags()
+        self.model.enable_profile()
         return self
 
     def detect(self, image) -> list[YOLOXDetection]:

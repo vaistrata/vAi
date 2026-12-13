@@ -168,7 +168,7 @@ Prefill processes the span of input tokens, and decode uses the previous result 
 | Input shape, GPU buffer, or offset | The call re-records |
 | Storage of the output tensor | The call re-records |
 | Gate selection | `setOpen()` requests re-recording |
-| Profile tags | `setProfileTag()` and `clearProfileTags()` request re-recording |
+| Profile tags | `enableProfile()` and `disableProfile()` request re-recording |
 | Calling `invalidateCommandBuffer()` | Re-recorded. The execution order stays the same |
 | Creating model inputs and outputs, connecting slots | Changes after the first call are not applied |
 | Adding, moving, or removing nodes | Connections can become invalid. Create a new model instance |

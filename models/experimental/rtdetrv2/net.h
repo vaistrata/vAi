@@ -175,6 +175,10 @@ struct Net : public vai::NeuralNet
                 block.classHead->setODtype(vai::Dtype::Fp32, key);
         }
     }
+
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
 };
 
 }   // namespace model::experimental::rtdetrv2
