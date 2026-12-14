@@ -6,7 +6,7 @@ Every comparison framework is optional (CMake leaves out a bench whose framework
 | Benches | Models | Compared against |
 |---|---|---|
 | [LLM](#llm-benchmarks) | [GPT-2](gpt2/README.md) (124M) · [Llama 3](llama3/README.md) (3.2-1B, 3.2-3B) · [Gemma 3](gemma3/README.md) (270M, 1B, 4B as text) · [LFM2.5-VL](lfm2vl/README.md) (450M, 1.6B, 3B, image + text) | [llama.cpp](SETUP.md#llamacpp) |
-| [VLA](#vla-benchmarks) | [pi0.5](pi05/README.md) (LIBERO) | [vla.cpp](SETUP.md#vlacpp) and [TensorRT Edge-LLM](SETUP.md#tensorrt-edge-llm) on NVIDIA, [MIGraphX](SETUP.md#migraphx) on AMD |
+| [VLA](#vla-benchmarks) | [pi0.5](pi05/README.md) (LIBERO) · [GR00T N1.7](gr00t17/README.md) (3B) | pi0.5: [vla.cpp](SETUP.md#vlacpp) and [TensorRT Edge-LLM](SETUP.md#tensorrt-edge-llm) on NVIDIA, [MIGraphX](SETUP.md#migraphx) on AMD · GR00T N1.7: [OpenVINO](gr00t17/README.md#openvino-bundle) on Intel |
 
 Sizes listed are the ones measured; each bench's `--size` takes more, listed in the model's README.
 
@@ -79,8 +79,8 @@ What the benches leave to each framework, to keep in mind when reading the resul
 
 ## VLA benchmarks
 
-- Benches, with their results and how to run them: [pi0.5](pi05/README.md)
-- Comparison frameworks: [vla.cpp](https://github.com/VinRobotics/vla.cpp) and [TensorRT Edge-LLM](https://github.com/NVIDIA/TensorRT-Edge-LLM) on NVIDIA, [MIGraphX](https://github.com/ROCm/AMDMIGraphX) on AMD
+- Benches, with their results and how to run them: [pi0.5](pi05/README.md) · [GR00T N1.7](gr00t17/README.md)
+- Comparison frameworks: [vla.cpp](https://github.com/VinRobotics/vla.cpp) and [TensorRT Edge-LLM](https://github.com/NVIDIA/TensorRT-Edge-LLM) on NVIDIA, [MIGraphX](https://github.com/ROCm/AMDMIGraphX) on AMD (pi0.5); [OpenVINO](https://github.com/openvinotoolkit/openvino) on Intel (GR00T N1.7)
 
 ### Requirements
 
@@ -92,6 +92,7 @@ vAi reads the checkpoint where the demos do, the tokenizer from `data/tokenizers
 | vla.cpp | `.gguf` | `vla_ROOT` |
 | TensorRT Edge-LLM | TensorRT engines | `TensorRTEdgeLLM_ROOT` |
 | MIGraphX | FP16 ONNX bundle | `migraphx_DIR` |
+| OpenVINO (GR00T N1.7) | FP16 IR bundle | `OpenVINO_DIR` |
 
 ### Shared conditions
 
