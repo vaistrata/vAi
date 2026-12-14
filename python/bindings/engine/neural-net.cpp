@@ -44,8 +44,7 @@ void bindNeuralNet(nb::module_& m)
         .def_prop_ro(
             "device",
             [](const vai::NeuralNet& self) { return self.device(); },
-            "The Device this net lives on, for whatever must share it, e.g. "
-            "KVCacheCounter(device=net.device).")
+            "The Device this net lives on, for whatever must share it.")
 
         // input()/output() wrappers carry `_pyvai_net`, a strong ref that also
         // anchors them for the DSL lifetime model (graph-flow.cpp).

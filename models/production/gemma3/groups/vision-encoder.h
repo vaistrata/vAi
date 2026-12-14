@@ -3,7 +3,6 @@
 
 #include "vai/groups/patch-embedding.h"
 #include "vai/groups/transformer.h"
-#include "models/common.h"
 #include "vai/nodes/linear.h"
 #include "vai/nodes/pool2d.h"
 #include "vai/nodes/reshape.h"
@@ -14,41 +13,90 @@ namespace model::production::gemma3::group {
 using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic>;
 
 
-struct VisionEncoder : vai::NodeGroup
+/////////////////////////////////////////////////////////////////////////////////////////
+// Connector - the ViT's patches to fewer tokens of the decoder's width
+// Input: in0 [B, G * G, D], patches in raster order
+// Output: out0 [B * (G / 4)^2, outDim], one row per token, images one after another
+//
+// Each 4 x 4 block of patches averages to one token, 1/16 the rows; tokenNorm and
+// projector then take it to the decoder's width (HF's Gemma3MultiModalProjector).
+/////////////////////////////////////////////////////////////////////////////////////////
+struct Connector : public vai::NodeGroup
 {
-    static constexpr VisionTransformerConfig config = common::so400m14(896);   // SigLIP So400m/14 at 896 pixels
-    static constexpr uint32_t tokensPerSide = 16;                              // 4 x 4 patches pool into each token
-    static constexpr uint32_t tokensPerImage = tokensPerSide * tokensPerSide;
+    vai::node::Reshape toGrid;      // [B, G * G, D] -> [B, G, G, D]
+    vai::node::AvgPool2d pool;      // -> [B, G / 4, G / 4, D]
+    vai::node::Reshape toTokens;    // -> [B * (G / 4)^2, D]
+    vai::node::RmsNorm tokenNorm;   // [B * (G / 4)^2, D]
+    vai::node::Linear projector;    // -> [B * (G / 4)^2, outDim]
 
-    vai::group::PatchEmbedding patchEmbed;   // [B, C, S, S] -> [B, N, D], N = G * G
-    VisionTransformer encoder;               //              -> [B, N, D]
-    vai::node::Reshape toGrid;               //              -> [B, G, G, D]
-    vai::node::AvgPool2d pool;               //              -> [B, G / 4, G / 4, D]
-    vai::node::Reshape toTokens;             //              -> [B, tokensPerImage, D]
-    vai::node::RmsNorm imageNorm;            //              -> [B, tokensPerImage, D]
-
-    VisionEncoder()
-    : patchEmbed({
-          .imageChannels = config.imageChannels,
-          .imageSize = config.imageSize,
-          .patchSize = config.patchSize,
-          .embedDim = config.embedDim,
-          .allowBatch = true,
-      })
-    , encoder({ .base = config, .allowBatch = true })
-    , toGrid({ -1, config.patchesPerSide(), config.patchesPerSide(), config.embedDim })
-    , pool({ .kernelSize = 4, .stride = 4, .channelsLast = true })
-    , toTokens({ -1, tokensPerImage, config.embedDim })
-    , imageNorm({ .eps = config.normEps })
+    struct Config
     {
-        VAI_ASSERT(tokensPerSide * 4 == config.patchesPerSide());
+        vai::TransformerConfig base;
+        uint32_t patchesPerSide;   // G
+        uint32_t mergeSize;        // each mergeSize x mergeSize block of patches pools to one token
+        uint32_t outDim;           // the decoder's width
+    };
 
+    Connector(Config config)
+    : toGrid({ -1, config.patchesPerSide, config.patchesPerSide, config.base.embedDim })
+    , pool({ .kernelSize = config.mergeSize, .stride = config.mergeSize, .channelsLast = true })
+    , toTokens({ -1, config.base.embedDim })
+    , tokenNorm({ .eps = config.base.normEps, .inPlace = true })
+    , projector({ .inDim = config.base.embedDim, .outDim = config.outDim })
+    {
         // clang-format off
-        patchEmbed - encoder - toGrid - pool - toTokens - imageNorm;
+        toGrid - pool - toTokens - tokenNorm - projector;
+        // clang-format on
+
+        defineSlot("in0", toGrid.slot("in0"));
+        defineSlot("out0", projector.slot("out0"));
+    }
+};
+
+
+/////////////////////////////////////////////////////////////////////////////////////////
+// VisionEncoder - Gemma 3's ViT and its connector
+// Input: in0 [B, C, S, S]
+// Output: out0 [B * tokensPerImage, outDim], the image tokens
+/////////////////////////////////////////////////////////////////////////////////////////
+struct VisionEncoder : public vai::NodeGroup
+{
+    struct Config
+    {
+        vai::TransformerConfig base;
+        uint32_t patchSize;
+        uint32_t patchesPerSide;   // G
+        uint32_t mergeSize;        // each mergeSize x mergeSize block of patches pools to one token
+        uint32_t outDim;           // the decoder's width
+    };
+
+    const uint32_t patchesPerSide;
+    const uint32_t tokensPerSide;
+    const uint32_t tokensPerImage;
+
+    vai::group::PatchEmbedding patchEmbed;   // [B, C, S, S] -> [B, G * G, D], G = patchesPerSide
+    VisionTransformer encoder;               //              -> [B, G * G, D]
+    Connector connector;                     //              -> [B * tokensPerImage, outDim]
+
+    VisionEncoder(Config config)
+    : patchesPerSide(config.patchesPerSide)
+    , tokensPerSide(patchesPerSide / config.mergeSize)
+    , tokensPerImage(tokensPerSide * tokensPerSide)
+    , patchEmbed({ .patchSize = config.patchSize, .embedDim = config.base.embedDim })
+    , encoder({ .base = config.base })
+    , connector({
+          .base = config.base,
+          .patchesPerSide = config.patchesPerSide,
+          .mergeSize = config.mergeSize,
+          .outDim = config.outDim,
+      })
+    {
+        // clang-format off
+        patchEmbed - encoder - connector;
         // clang-format on
 
         defineSlot("in0", patchEmbed.slot("in0"));
-        defineSlot("out0", imageNorm.slot("out0"));
+        defineSlot("out0", connector.slot("out0"));
     }
 };
 

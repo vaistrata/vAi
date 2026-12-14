@@ -23,7 +23,6 @@ llama3::Net net({
 ### NeuralNetConfig
 
 Llama 3 uses the defaults; the loader reads each `RmsNorm`'s scale at fp32.
-For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
@@ -36,17 +35,27 @@ Both sizes use `vocabSize` 128,256 and `maxTrainedContext` 131,072. They also sh
 
 ### RuntimeConfig
 
-This determines the dtype and the amount of KV cache to allocate, and the unit in which a prompt is fed. If `maxRuntimeContext` is omitted, it uses `maxTrainedContext`; specifying a value allocates only that amount to save memory. Allocating the full trained context of 131,072 requires too much memory, so the demo and benchmarks reduce it to 4,096 (the same value as `n_ctx` in the llama.cpp benchmark).
+This determines the dtype and the amount of KV cache to allocate, the unit in which a prompt is fed, and whether the weights are quantized as they are loaded. If `maxRuntimeContext` is omitted, it uses `maxTrainedContext`; specifying a value allocates only that amount to save memory. Allocating the full trained context of 131,072 requires too much memory, so the demo and benchmarks reduce it to 4,096 (the same value as `n_ctx` in the llama.cpp benchmark).
 
 | Field | Default |
 |---|---|
 | `kvCacheDtype` | `Dtype::Fp16` |
 | `maxRuntimeContext` | `uint32_t(-1)`: up to `maxTrainedContext` |
 | `prefillChunk` | `0`: the whole prompt in one pass |
+| `langLinearQuantType` | `Dtype::None`: weights are loaded at `wDefaultDtype` |
+
+Setting `langLinearQuantType` to `Dtype::Qint8` or `Dtype::Qint4` makes the loader quantize the Linear weights as it reads the checkpoint (see [Quantized dtypes](../03-usage/tensor.md#23-quantized-dtypes)). The checkpoint is the same float file, so no separately quantized file is needed. The weight of `embedding`, which `lmHead` shares, is loaded as Qint8 with either value, and each `RmsNorm`'s scale remains Fp32.
+
+```cpp
+llama3::Net net({ .device = device }, modelCfg, {
+    .maxRuntimeContext    = 4096,
+    .langLinearQuantType = Dtype::Qint4,
+});
+```
 
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
 *`Tq`: number of input tokens, `D`: embedding dimension, `H`: number of query heads, `Hkv`: number of KV heads.*
 
@@ -76,7 +85,7 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-The final projection in each sublayer accepts the residual through `acceptResidual` and adds it within the kernel, without a separate `Add`.
+The final projection in each sublayer takes the residual through its `residual` slot and adds it within the kernel, without a separate `Add`.
 `lastRow` and `gate` are `optional` members created by the configuration, and an absent one drops out of the connection. Llama 3 creates `lastRow` only in the last block, so only the last row, which determines the next token, reaches the FFN. `gate` is created in the last block when `prefillChunk` is set; it closes for a chunk that produces no token and skips the computation from the FFN on.
 
 #### MultiHeadAttention
@@ -84,16 +93,16 @@ The final projection in each sublayer accepts the residual through `acceptResidu
 With GQA, K and V are projected into fewer heads than the queries (`H == 32`, `Hkv == 8`). RoPE applies only to Q and K; V passes through unchanged.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 `normQ` and `normK` are `optional` members created only for models with QK normalization, so Llama 3 does not create them.
 
-With `acceptResidual = true`, `projOut` receives the block's residual through `residual` and adds it to the projection result.
+`projOut` receives the block's residual through `residual` and adds it to the projection result.
 
-`Rope` shares the KV cache token counter, so rotation uses the cumulative absolute position even during decode steps, rather than the offset within the current forward pass.
+The model supplies the position of the first input token through `Rope::setStartPos()`. RoPE adds the index of each token within the input to that starting position.
 
 #### GatedFeedForward
 
@@ -103,7 +112,7 @@ Since `gate` and `value` read the same input and differ only in their weights, a
 gateValue - gatedMul - out;   // 2048 -> 16384 -> 8192 -> 2048
 ```
 
-`out` also sets `acceptResidual = true` and receives the block's residual through `residual`.
+`out` also receives the block's residual through `residual`.
 
 ### Nodes used
 
@@ -111,7 +120,6 @@ gateValue - gatedMul - out;   // 2048 -> 16384 -> 8192 -> 2048
 [`RmsNorm`](../06-nodes.md#rmsnorm),
 [`Linear`](../06-nodes.md#linear),
 [`Reshape`](../06-nodes.md#reshape),
-[`Permute`](../06-nodes.md#permute),
 [`Rope`](../06-nodes.md#rope),
 [`Attention`](../06-nodes.md#attention),
 [`GatedMul`](../06-nodes.md#gatedmul),
@@ -152,13 +160,15 @@ Download `model.safetensors` and `tokenizer.json` directly from the HuggingFace 
 ### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/llama3/meta-weights.h`](../../../models/production/llama3/meta-weights.h).
-Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/llama3/meta/" + modelCfg.variant`), so only the size needs to be selected. For distribution tags, see [`distribution-weights.h` in Writing custom models](../contributing/models.md#distribution-weightsh).
+Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/llama3/meta/" + modelCfg.variant`), so only the size needs to be selected.
 
 ```cpp
 loadWeights<"meta">(net);
 ```
 
 ## Running
+
+The process of preparing the input with Llama 3.2 1B and calling `prefill()` and `decode()` in sequence is described in [Running a model](../03-usage/execution-pipeline.md).
 
 ### Directory structure
 

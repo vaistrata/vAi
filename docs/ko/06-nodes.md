@@ -1,6 +1,6 @@
 # 제공 노드들
 
-빌트인 노드 28종. 개념은 [노드(Node)](03-usage/node.md)를, 새 노드를 만드는 법은 [커스텀 노드와 커널](contributing/nodes.md)을 참조하세요.
+기본 제공 노드 31종입니다.
 
 ## 목록
 
@@ -9,9 +9,10 @@
 | [Activation](#activation) | Applies an element-wise activation. | `activation.comp` |
 | [Add](#add) | element-wise addition for residual connections | `add.comp` |
 | [Argmax](#argmax) | Row-wise argmax / greedy sampling | `argmax.comp` |
-| [Attention](#attention) | fused KV cache append + causal attention (GQA), split between five paths | `attention-cm-xe3.comp`, `attention-append-xe3.comp`, `linear-cm-xe3.comp`, `attention-prep-xe3.comp`, `attention-softmax-xe3.comp`, `attention-fa-intel.comp`, `attention-fa-cm-intel.comp`, `attention-fa-cm.comp`, `attention-fa.comp`, `attention-fa-reduce-intel.comp`, `attention-fa-reduce.comp`, `attention.comp` |
+| [Attention](#attention) | causal attention (GQA) over K / V rows, split between five paths | `attention-cm-xe3.comp`, `linear-cm-xe3.comp`, `attention-prep-xe3.comp`, `attention-softmax-xe3.comp`, `attention-fa-intel.comp`, `attention-fa-cm-intel.comp`, `attention-fa-cm.comp`, `attention-fa.comp`, `attention-fa-reduce-intel.comp`, `attention-fa-reduce.comp`, `attention.comp`, `rope.comp` |
+| [CacheManager](#cachemanager) | K turned by RoPE and K / V written into a KV cache from the start position to the end position, which the node then writes, in one dispatch; without a cache, K turned and K / V laid out for the attention | `cache-manager.comp` |
 | [Concat](#concat) | join inputs along one axis | `concat.comp` |
-| [Convolution](#convolution) | 2D convolution with device-selected direct, implicit, or Winograd plans | `conv-k1s1-gemm-cm.comp`, `conv-k1s1-gemm.comp`, `conv-k3s2-gemm-cm.comp`, `conv-k3s1-implicit-gemm-cm.comp`, `conv-k3s1-implicit-gemm.comp`, `conv-implicit-gemm.comp`, `conv-implicit-gemm-cm.comp`, `conv-k3s2-gemm.comp`, `cm-transform.comp`, `conv-k3s1-winograd-filter-transform.comp`, `conv-k3s1-winograd-input.comp`, `conv-k3s1-winograd-output.comp`, `bn-reduce.comp`, `conv-k3s1-winograd-gemm.comp`, `conv-k3s1-winograd-gemm-cm.comp` |
+| [Convolution](#convolution) | 2D convolution with device-selected direct, implicit, or Winograd plans | `conv-k1s1-gemm-cm.comp`, `conv-k1s1-gemm.comp`, `conv-k3s2-gemm-cm.comp`, `conv-k3s1-implicit-gemm-cm.comp`, `conv-k3s2-implicit-gemm-cm.comp`, `conv-k3s1-implicit-gemm.comp`, `conv-implicit-gemm.comp`, `conv-k7s2-direct.comp`, `conv-k7s2-direct-weight.comp`, `conv-implicit-gemm-cm.comp`, `conv-k3s2-gemm.comp`, `cm-transform.comp`, `conv-k3s1-winograd-filter-transform.comp`, `conv-k3s1-winograd-input.comp`, `conv-k3s1-winograd-output.comp`, `bn-reduce.comp`, `conv-k3s1-winograd-gemm.comp`, `conv-k3s1-winograd-gemm-cm.comp` |
 | [CyclicTableReader](#cyclictablereader) | read successive table rows, wrapping at the end | `cyclic-table-reader.comp` |
 | [EleAffine](#eleaffine) | element-wise affine, O = scale * in0 + shift | `ele-affine.comp` |
 | [Flatten](#flatten) | Flatten tensor to 1D | — |
@@ -19,9 +20,10 @@
 | [GatedMul](#gatedmul) | element-wise multiply with one operand activated (GLU gating) | `gated-mul.comp` |
 | [GroupNorm](#groupnorm) | group normalization over a CHW feature map | `group-norm.comp` |
 | [Identity](#identity) | Pass-through node (no computation) | — |
-| [IndexCopy](#indexcopy) | write source slices at listed indices, as torch.index_copy | `index-copy.comp` |
+| [IndexCopy](#indexcopy) | write source slices where an index says, as torch.index_copy | `index-copy.comp` |
+| [IndexSelect](#indexselect) | read the rows an index lists, as torch.index_select along axis 0 | `index-select.comp` |
 | [LayerNorm](#layernorm) | layer normalization over the feature axis, single kernel | `layer-norm.comp` |
-| [Linear](#linear) | O = I · Wᵀ, split between two output decompositions | `linear-pack-intel.comp`, `linear-preshuffle.comp`, `linear-pack-xe3.comp`, `linear-glu-rows.comp`, `linear-slab.comp`, `cast.comp`, `linear-cm-xe3.comp`, `linear-tile-intel.comp`, `linear-cm-amd.comp`, `linear-cm-nv.comp`, `linear-cm.comp`, `linear-tile.comp`, `linear-reduce.comp` |
+| [Linear](#linear) | O = I · Wᵀ, split between two output decompositions | `linear-pack-intel.comp`, `linear-preshuffle.comp`, `linear-pack-xe3.comp`, `linear-glu-rows.comp`, `linear-slab-q.comp`, `linear-slab.comp`, `cast.comp`, `linear-cm-xe3.comp`, `linear-tile-intel.comp`, `linear-cm-amd.comp`, `linear-tile-q.comp`, `linear-cm-nv.comp`, `linear-cm.comp`, `linear-tile.comp`, `linear-reduce.comp`, `quantize.comp` |
 | [Mul](#mul) | Element-wise multiplication | `mul.comp` |
 | [NearestUpsample](#nearestupsample) | Replicates CHW pixels by an integer scale factor. | `upsample.comp` |
 | [Permute](#permute) | Permutes the axes of a tensor of any rank. | `permute.comp` |
@@ -34,6 +36,7 @@
 | [TokenEmbedding](#tokenembedding) | token embedding, optionally fused with positional embedding | `token-embedding.comp` |
 | [TopKSampling](#topksampling) | row-wise top-k sampling, one kernel run as two passes | `topk-sampling.comp` |
 | [TypeCast](#typecast) | Casts each tensor element to another dtype. | `cast.comp` |
+| [Unflatten](#unflatten) | Split one axis into several, as torch.unflatten | — |
 
 ---
 
@@ -52,8 +55,8 @@ Applies an element-wise activation.
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -88,9 +91,9 @@ element-wise addition for residual connections
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `in1` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `in1` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -117,8 +120,8 @@ Row-wise argmax / greedy sampling
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -133,32 +136,32 @@ in0[m, :]. Output elements are raw uint32 values, not fp32 numeric values.
 
 ## Attention
 
-fused KV cache append + causal attention (GQA), split between five paths
+causal attention (GQA) over K / V rows, split between five paths
 
 소스: [`vai/nodes/attention.h`](../../vai/nodes/attention.h)
 
 **시그니처**
 
-- 입력: Q [..., Hq, Tq, headDim], K / V [..., Hkv, Tkv, headDim]
+- 입력: Q [..., Tq, H, headDim], H = Hq or more; K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim]
 - 출력: out0 attention [..., Tq, Hq, headDim]
 
 **슬롯**
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `K` | input |  |
-| `Q` | input |  |
-| `V` | input |  |
-| `out0` | output |  |
-| `K_cache` | persistent |  |
-| `V_cache` | persistent |  |
-| `partialML` | temporary |  |
-| `partialO` | temporary |  |
-| `xe3L` | temporary |  |
-| `xe3P` | temporary |  |
-| `xe3Q` | temporary |  |
-| `xe3S` | temporary |  |
-| `xe3V` | temporary |  |
+| `K` | Input |  |
+| `Q` | Input |  |
+| `V` | Input |  |
+| `out0` | Output |  |
+| `freqs` | Persistent |  |
+| `partialML` | Temporary |  |
+| `partialO` | Temporary |  |
+| `turnedQ` | Temporary |  |
+| `xe3L` | Temporary |  |
+| `xe3P` | Temporary |  |
+| `xe3Q` | Temporary |  |
+| `xe3S` | Temporary |  |
+| `xe3V` | Temporary |  |
 
 **Config**
 
@@ -166,21 +169,33 @@ fused KV cache append + causal attention (GQA), split between five paths
 |---|---|---|---|
 | `headDim` | `uint32_t` | — |  |
 | `numQHeads` | `uint32_t` | — |  |
-| `numKVHeads` | `uint32_t` | `0` | for GQA (Hkv < numQHeads); 0 → Hkv = numQHeads |
-| `kvCacheSize` | `uint32_t` | `0` | tokens the cache holds; 0 = no cache at all |
-| `kvCacheDtype` | `vai::Dtype` | `vai::Dtype::None` | K / V cache; required when kvCacheSize > 0 |
-| `kvCacheRing` | `bool` | `false` | the cache keeps the last kvCacheSize positions, rounded up to kvRingAlign |
+| `numKVHeads` | `uint32_t` | `numQHeads` | fewer for GQA |
+| `kvHeadFirst` | `bool` | `true` | K / V head-major; false: token-major |
+| `ringKeys` | `bool` | `false` | K / V rows keep the last positions, p at row p % rows (a sliding window's) |
+| `ropeCfg` | `std::optional<RopeConfig>` | — | Q's rotation; absent: Q is read as it is |
+| `kHeadOffset` | `uint32_t` | `0` | token-major K: heads ahead of K's in a token row |
+| `vHeadOffset` | `uint32_t` | `0` | token-major V: heads ahead of V's in a token row |
 
 **동작 및 제약**
 
 Leading axes are more sequences swept in one dispatch; they ride the grid,
 so every count below stays per-sequence.
 
-Q, K, V arrive as three separate buffers (so callers can transform Q/K but
-not V in between — e.g. RoPE). Supports GQA (numKVHeads < numQHeads).
-Q and the K / V inputs may differ in dtype (typeI / typeKV): a net may
-feed K / V in the cache dtype (llama3 / gemma3 do). On Intel K / V must
-come in Q's dtype (asserted).
+Q, K, V arrive as three separate buffers (so callers can transform K but
+not V in between, e.g. CacheManager's RoPE). Supports GQA (numKVHeads <
+numQHeads). Q and K / V may differ in dtype (typeI / typeKV).
+
+Q is token-major, the projection's own layout. Its heads lead each token
+row, which may run on (a fused projection's K / V after them). K / V come
+head-major (kvHeadFirst), as CacheManager lays them out, or token-major as
+the projection leaves them; a token-major row may hold more heads too,
+kHeadOffset / vHeadOffset placing K's and V's.
+
+Config::ropeCfg turns Q by RoPE here, at the positions its keys sit at: query
+t at keys - Tq + t (Sequential), its grid row and column (Grid2D,
+setGridWidth()), or the rows setPositions() binds (MRoPE). The FA kernels
+turn Q as they stage it; the naive and Xe3 paths, which read Q again per
+key, turn it first in a pass of its own (rope, into turnedQ).
 
 - coopmat FA (attention-fa-cm): subgroup-MMA flash attention,
 fixed 16x64 tile; prefill and GQA-packed decode on cm-capable devices,
@@ -194,13 +209,13 @@ group's heads, subgroup-broadcast products.
 devices degrade instead of crashing. See supportsFlashAttention().
 - Xe3 on the fork's 2D block loads (ANV_CMAT_BLOCK2D=1), fp16 throughout.
 Grids of 256 8-row tiles or more run in one pass (attention-cm-xe3):
-Q K^T, the online softmax and P V stay in a subgroup's registers, after
-attention-append-xe3 puts the new K / V in the cache. Smaller grids run
-three passes: the two products on the Linear kernel (linear-cm-xe3) with
-attention-softmax-xe3 between them, after attention-prep-xe3 appends and
-lays V out. With a cache: one sequence and one KV head, no ring. Without
-one: any. Under 64 rows a KV head, and everything else on Xe3, keep the
-kernels below. See prepare().
+Q K^T, the online softmax and P V stay in a subgroup's registers; its
+whole key tiles read V rows past the keys, which the writer zeroes
+(kvZeroTail rows). Smaller grids run three passes: the two products on the Linear
+kernel (linear-cm-xe3) with attention-softmax-xe3 between them, after
+attention-prep-xe3 lays V out. With a key count: one sequence and one KV
+head, no ring. Without one: any. Under 64 rows a KV head, and everything
+else on Xe3, keep the kernels below. See prepare().
 
 Intel's coopmat tiles (Xe2, and Xe3 for the grids the Intel kernel leaves)
 run attention-fa-cm-intel, the kernel Intel was verified with, under the
@@ -208,49 +223,36 @@ tuning it was verified with; the other vendors' tuning moved
 attention-fa-cm on.
 
 The path and tuning are selected per (shape, device) in prepare(); a tuning
-change re-requests the pipeline from the pool. Every path leaves the KV
-cache in the identical state (fused append), so the graph meaning does not
-depend on which one runs.
+change re-requests the pipeline from the pool.
+
+The node does not know whether K / V are a cache. Its keys are the rows of
+K / V: all of them, or with setKeyCount() the first keyCount, a uint the
+GPU writes (CacheManager does) and the kernels read at dispatch time, so
+K / V can be a whole cache whose shape never changes while the count grows.
+Queries and keys align at their ends: query t sits at key keys - Tq + t and
+reaches the keys up to its own mask end from there (Tq queries on Tk keys,
+e.g. a decoder over its encoder's output).
 
 The mask's span bounds a query to its last span keys, a sliding window
-(e.g. Gemma3's local blocks). A ring cache (kvCacheRing) then keeps only the
-last kvCacheSize positions, position p at row p % kvCacheSize; the counter
-keeps counting positions. A dispatch overwrites the rows of its Tkv oldest
-positions, so kvCacheSize >= span + Tkv - 1 keeps every query's span whole.
-The node rounds a ring up to kvRingAlign, so no key tile wraps it.
-
-kvCacheSize = 0 is orthogonal to both: it drops the cache itself, so a
-dispatch attends its own tokens and nothing else (an encoder, e.g. SigLIP).
-Nothing is allocated and no counter is wired — the cache and counter
-descriptors go null, and the 0 a null counter reads back is the whole trick.
-
-Tkv may differ from Tq: queries and keys align at their ends, so query t
-reaches the keys up to its own mask end shifted by Tkv - Tq (e.g. a decoder
-over its encoder's output, Tq queries on Tkv keys).
-With a cache, K / V may stay unwired (Tkv = 0): the dispatch attends the
-cache alone and appends nothing, and the model keeps the counter at the
-rows held (prepare() asserts it is not 0, except on Intel: an empty cache
-leaves no key).
+(e.g. Gemma3's local blocks). With ringKeys the rows keep the last
+positions, position p at row p % rows; the count keeps counting positions.
+The writer holds rows to a multiple of kvRingAlign, so no key tile wraps it.
 
 No mask (setCausalMask never called) binds the mask null: every query
 attends every key it reaches.
 
-Split-K: when the grid would underfill the GPU, the keys a tile reaches (the
-cache and the new rows) are cut into kCount spans accumulating partials
-(partialO/partialML) that a second pass (attention-fa-reduce;
-attention-fa-reduce-intel on Intel or without subgroup arithmetic) folds with
-the online-softmax merge.
+Split-K: when the grid would underfill the GPU, the keys a tile reaches are
+cut into kCount spans accumulating partials (partialO/partialML) that a
+second pass (attention-fa-reduce; attention-fa-reduce-intel on Intel or
+without subgroup arithmetic) folds with the online-softmax merge.
 kCount is the dispatch grid, so it holds for the whole recording: the
-vendor's tuner takes it from the grid's occupancy, the cache capacity and
-the keys prepare() sees. Where the spans fall follows the cache, which grows
-under a recording, so the kernel derives that from kvCacheCount per forward.
-The coopmat kernel's appendBeforeSweep cuts the cache alone and leaves the
-new token to the last split.
+vendor's tuner takes it from the grid's occupancy, the rows a key count
+reaches and the keys prepare() sees. Where the spans fall follows the key
+count, which grows under a recording, so the kernel derives that per forward.
 
 **커널**
 
 - `vai/shaders/attention-cm-xe3.comp`
-- `vai/shaders/attention-append-xe3.comp`
 - `vai/shaders/linear-cm-xe3.comp`
 - `vai/shaders/attention-prep-xe3.comp`
 - `vai/shaders/attention-softmax-xe3.comp`
@@ -261,6 +263,68 @@ new token to the last split.
 - `vai/shaders/attention-fa-reduce-intel.comp`
 - `vai/shaders/attention-fa-reduce.comp`
 - `vai/shaders/attention.comp`
+- `vai/shaders/rope.comp`
+
+---
+
+## CacheManager
+
+K turned by RoPE and K / V written into a KV cache from the start position to the end position, which the node then writes, in one dispatch; without a cache, K turned and K / V laid out for the attention
+
+소스: [`vai/nodes/cache-manager.h`](../../vai/nodes/cache-manager.h)
+
+**시그니처**
+
+- 입력: K / V [..., Tkv, H, Dh] this forward's keys and values, K unrotated; H is Hkv, or more when one sits in a fused projection's rows (kHeadOffset / vHeadOffset place them); K's and V's may differ
+- 파라미터: K_cache / V_cache at Config::kvCacheDtype (a cache only)
+- 출력: outK / outV, for Attention's K / V: K_cache / V_cache with a cache, else K turned and V; [Hkv, rows, Dh] each (headFirst), else [rows, Hkv, Dh], rows the cache's or Tkv
+
+**슬롯**
+
+| 슬롯 | 종류 | 비고 |
+|---|---|---|
+| `K` | Input |  |
+| `V` | Input |  |
+| `outK` | Output |  |
+| `outV` | Output |  |
+| `K_cache` | Persistent |  |
+| `V_cache` | Persistent |  |
+| `freqs` | Persistent |  |
+
+**Config**
+
+| 필드 | 타입 | 기본값 | 설명 |
+|---|---|---|---|
+| `headDim` | `uint32_t` | — |  |
+| `numKVHeads` | `uint32_t` | — |  |
+| `headFirst` | `bool` | `true` | outK / outV head-major; false: token-major, as K / V arrive |
+| `kvCacheSize` | `uint32_t` | `0` | rows, 0 = no cache; a ring rounds them up to Attention::kvRingAlign |
+| `kvCacheDtype` | `vai::Dtype` | `vai::Dtype::None` | required with a cache |
+| `kvCacheRing` | `bool` | `false` | the rows keep the last positions, p at row p % rows |
+| `ropeCfg` | `std::optional<RopeConfig>` | — | K's rotation; absent: K is written as it is |
+| `kHeadOffset` | `uint32_t` | `0` | heads ahead of K's in a K token row |
+| `vHeadOffset` | `uint32_t` | `0` | heads ahead of V's in a V token row |
+
+**동작 및 제약**
+
+Row t of K turns by RoPE at startPos + t (Sequential), by its grid row and
+column (Grid2D, setGridWidth()), by the positions setPositions() binds
+(MRoPE), or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
+with row t of V at cache row startPos + t (ringed: % rows). startPos is the
+uint setStartPos() binds, read at dispatch time; by default the node's own
+endPos, where the last forward ended. The workgroup that finishes last writes
+endPos = startPos + Tkv: with the two the same buffer the advance, with
+another start (pi0.5's action expert over the prefix) the start stays and
+endPos holds the keys the attention reads. Without a cache startPos stays 0,
+and any leading axes are more sequences.
+
+Hand endPos() to the attention (setKeyCount) and startPos() to whatever
+reads this forward's first position before the node runs (a position table).
+Rewrite it on the host only after sync().
+
+**커널**
+
+- `vai/shaders/cache-manager.comp`
 
 ---
 
@@ -279,8 +343,8 @@ join inputs along one axis
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0, in1, …` | input |  |
-| `out0` | output |  |
+| `in0, in1, …` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -327,15 +391,15 @@ Off, every input is required, so a recording that cannot supply one drops this n
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
-| `bias` | persistent |  |
-| `scale` | persistent |  |
-| `weight` | persistent |  |
-| `split` | temporary |  |
-| `winM` | temporary |  |
-| `winV` | temporary |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `bias` | Persistent |  |
+| `scale` | Persistent |  |
+| `weight` | Persistent |  |
+| `split` | Temporary |  |
+| `winM` | Temporary |  |
+| `winV` | Temporary |  |
 
 **Config**
 
@@ -345,7 +409,6 @@ Off, every input is required, so a recording that cannot supply one drops this n
 | `outChannels` | `uint32_t` | — |  |
 | `kernelSize` | `uint32_t` | — |  |
 | `stride` | `uint32_t` | — |  |
-| `acceptResidual` | `bool` | `false` | input "residual" |
 | `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 
@@ -354,7 +417,7 @@ Off, every input is required, so a recording that cannot supply one drops this n
 The "scale" and "bias" slots always exist; each applies only when the weight
 loader filled it. Odd kernels use symmetric same-padding, so each spatial
 output size is ceil(inputSize / stride).
-acceptResidual opens the "residual" input (input dtype), added after the activation
+The "residual" input (input dtype) applies when wired, added after the activation
 or, with ResidualOrder::BeforeActivation, before it.
 The axes ahead of Ci are a batch of images. The plan is one image's; every
 dispatch stacks the images on its z axis, and each kernel offsets its buffers
@@ -366,8 +429,11 @@ to its image.
 - `vai/shaders/conv-k1s1-gemm.comp`
 - `vai/shaders/conv-k3s2-gemm-cm.comp`
 - `vai/shaders/conv-k3s1-implicit-gemm-cm.comp`
+- `vai/shaders/conv-k3s2-implicit-gemm-cm.comp`
 - `vai/shaders/conv-k3s1-implicit-gemm.comp`
 - `vai/shaders/conv-implicit-gemm.comp`
+- `vai/shaders/conv-k7s2-direct.comp`
+- `vai/shaders/conv-k7s2-direct-weight.comp`
 - `vai/shaders/conv-implicit-gemm-cm.comp`
 - `vai/shaders/conv-k3s2-gemm.comp`
 - `vai/shaders/cm-transform.comp`
@@ -396,9 +462,9 @@ read successive table rows, wrapping at the end
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `table` | persistent |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `table` | Persistent |  |
 
 **Config**
 
@@ -410,7 +476,8 @@ read successive table rows, wrapping at the end
 
 Run k after rewind() copies row k % numRows, so a loop whose per-step
 values depend on the step alone (e.g. pi0.5's adaRMS modulation) reads them
-with no host write. rewind() starts over.
+with no host write. rewind() starts over; runs in whole cycles of numRows
+need none.
 
 **커널**
 
@@ -433,22 +500,17 @@ element-wise affine, O = scale * in0 + shift
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-
-**Config**
-
-| 필드 | 타입 | 기본값 | 설명 |
-|---|---|---|---|
-| `scaleAsInput` | `bool` | `false` | input instead of persistent |
-| `shiftAsInput` | `bool` | `false` |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **동작 및 제약**
 
-scale / shift are inputs under scaleAsInput / shiftAsInput, otherwise
-parameters at the loader's dtype. Each applies when present: filled by the
-loader, or wired; at least one has to be. Each may broadcast over any axes as long as the axes it keeps
-are adjacent, e.g. [1, D] over [T, D], or [C, 1, 1] over [C, H, W].
+scale / shift are parameters at the loader's dtype, or inputs once wired. Each
+applies when present, filled or wired; at least one has to be. Each may broadcast
+over any axes as long as the axes it keeps are adjacent, e.g. [1, D] over
+[T, D], or [C, 1, 1] over [C, H, W].
 
 An add is shift alone, a multiply scale alone, and a gated residual x + g * y
 both, EleAffine(in0 = y, scale = g, shift = x) (e.g. pi0.5's adaRMS blocks).
@@ -474,8 +536,8 @@ Flatten tensor to 1D
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -498,9 +560,9 @@ conditional branch (no computation)
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `else` | output |  |
-| `then` | output |  |
+| `in0` | Input |  |
+| `else` | Output |  |
+| `then` | Output |  |
 
 **동작 및 제약**
 
@@ -535,8 +597,8 @@ element-wise multiply with one operand activated (GLU gating)
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -574,9 +636,11 @@ group normalization over a CHW feature map
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **Config**
 
@@ -584,18 +648,16 @@ group normalization over a CHW feature map
 |---|---|---|---|
 | `groups` | `uint32_t` | — |  |
 | `eps` | `float` | `1e-5f` |  |
-| `coeffsAsInputs` | `bool` | `false` | scale / shift are inputs, not parameters |
-| `acceptResidual` | `bool` | `false` | input "residual" |
 | `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
+| `inPlace` | `bool` | `false` | out0 is in0 |
 
 **동작 및 제약**
 
 The channel axis is third from the end; the axes before it are independent
-samples. scale / shift [C] are parameters, or inputs under coeffsAsInputs
-(e.g. AdaGN's timestep modulation); shift applies when present, filled by
-the loader or wired. acceptResidual opens the "residual" input (input
-dtype), added after the activation or, with ResidualOrder::BeforeActivation,
+samples. scale / shift [C] are parameters the loader fills, or inputs wired
+from upstream (e.g. AdaGN's timestep modulation); shift applies when present. The "residual" input (input dtype) applies when wired,
+added after the activation or, with ResidualOrder::BeforeActivation,
 before it. The channels split into `groups` consecutive groups; each group's statistics
 are computed at run time over its C/groups channels and all of their spatial
 positions (unlike BatchNorm, which reads μ/σ² trained offline). One
@@ -613,6 +675,8 @@ element, a specialization-constant one is a shift or a multiply-high. That
 makes the pipeline key per (dtype, group geometry), which is a handful of
 entries for a model — a ResNet-18 stage or a UNet1D level each contribute
 one, and every block inside it reuses that.
+
+inPlace: out0 is in0, at its dtype; in0 must not be read past this node.
 
 **커널**
 
@@ -635,8 +699,8 @@ Pass-through node (no computation)
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -646,43 +710,90 @@ The output aliases the input buffer; no computation or copy occurs.
 
 ## IndexCopy
 
-write source slices at listed indices, as torch.index_copy
+write source slices where an index says, as torch.index_copy
 
 소스: [`vai/nodes/index-copy.h`](../../vai/nodes/index-copy.h)
 
 **시그니처**
 
-- 입력: in0 [d0, .., d(r-1)] in1 in0's shape with d(axis) replaced by N
-- 출력: out0 in0 with out0[.., index[n], ..] = in1[.., n, ..] along axis
+- 입력: in0 [d0, .., d(r-1)] src in0's shape with d(axis) replaced by N index [N] with indexSlot: uint32 in 4-byte slots, as token ids ride
+- 출력: out0 in0 with out0[.., index[n], ..] = src[.., n, ..] along axis
 
 **슬롯**
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `in1` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `index` | Input |  |
+| `src` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
 | 필드 | 타입 | 기본값 | 설명 |
 |---|---|---|---|
 | `axis` | `uint32_t` | `0` |  |
+| `accumulate` | `bool` | `false` | out0[.., index[n], ..] += src[.., n, ..], as torch.index_put_(accumulate=True) |
+| `indexSlot` | `bool` | `false` | the index is the input "index", not setIndex's buffer |
 
 **동작 및 제약**
 
-The index is N uint32 in a host-visible buffer the model owns and hands over
-with setIndex. It is read at dispatch time, so rewriting it after sync() needs
-no re-recording. An index past d(axis) leaves its slice unwritten.
+The index is N uint32: by default in a host-visible buffer the model owns and
+hands over with setIndex, or with indexSlot the input "index" (e.g. one the GPU
+computes). It is read at dispatch time, so rewriting the buffer after sync()
+needs no re-recording. An entry past d(axis) leaves its slice unwritten.
 
 out0 aliases in0 and only the N slices are written (= index_copy_), so no
-other node may read in0 after this one. in1 may be left out of a recording,
-and out0 then aliases in0 with nothing recorded. Bytes move as they are, so
-in0 and in1 share a dtype.
+other node may read in0 after this one. src may be left out of a recording,
+and out0 then aliases in0 with nothing recorded. src is converted to in0's
+dtype when the two differ.
+
+With accumulate, src is added instead, and the index must hold no repeats.
 
 **커널**
 
 - `vai/shaders/index-copy.comp`
+
+---
+
+## IndexSelect
+
+read the rows an index lists, as torch.index_select along axis 0
+
+소스: [`vai/nodes/index-select.h`](../../vai/nodes/index-select.h)
+
+**시그니처**
+
+- 입력: in0 [N, d1, .., dn] (fp32 or fp16) index [K] with indexSlot: uint32 in 4-byte slots, as token ids ride
+- 출력: out0 [K, d1, .., dn] out0[k] = in0[index[k]], in0's dtype
+
+**슬롯**
+
+| 슬롯 | 종류 | 비고 |
+|---|---|---|
+| `index` | Input |  |
+| `out0` | Output |  |
+
+**Config**
+
+| 필드 | 타입 | 기본값 | 설명 |
+|---|---|---|---|
+| `constantInput` | `bool` | `false` | in0 is a parameter, not an input |
+| `indexSlot` | `bool` | `false` | the index is the input "index", not setIndex's buffer |
+
+**동작 및 제약**
+
+The index is K uint32: by default in a host-visible buffer the model owns and
+hands over with setIndex(buffer, K), or with indexSlot the input "index" (e.g.
+one the GPU computes). It is read at dispatch time, so rewriting the buffer
+after sync() needs no re-recording; a new K does, as out0's shape follows it.
+
+Rows come in index order, repeats kept. An entry past N gives a zero row.
+With constantInput, in0 is a parameter the loader fills (e.g. a lookup table).
+
+**커널**
+
+- `vai/shaders/index-select.comp`
 
 ---
 
@@ -701,23 +812,25 @@ layer normalization over the feature axis, single kernel
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **Config**
 
 | 필드 | 타입 | 기본값 | 설명 |
 |---|---|---|---|
 | `eps` | `float` | `1e-5f` |  |
-| `coeffsAsInputs` | `bool` | `false` | scale / shift are inputs, not parameters |
-| `acceptResidual` | `bool` | `false` | input "residual", added to the output |
+| `inPlace` | `bool` | `false` | out0 is in0 |
 
 **동작 및 제약**
 
-scale / shift   [D] (or [1, D] as an input); parameters, or inputs computed
-upstream under Config::coeffsAsInputs (e.g. DiT's adaLN).
-shift applies when present: filled by the loader, or wired.
+scale / shift   [D] (or [1, D] as an input); parameters the loader fills, or
+inputs wired from upstream (e.g. DiT's adaLN). shift applies
+when present.
+residual        [..., D] as out0, added to the output when wired.
 
 O[i, j] = (I[i, j] - mean(I[i, :])) * rsqrt(var(I[i, :]) + eps) * scale[j] + shift[j]
 
@@ -728,12 +841,15 @@ regardless of I/O dtypes. Two spec-selected variants share the kernel:
 - reduction: subgroupAdd two-level when the device has subgroup arithmetic
 (subgroup size pinned to max — Intel varies it otherwise), shared-memory
 tree fallback everywhere else.
-- loads: vec4 when I and O are fp32 and featSize % 4 == 0, scalar otherwise.
+- loads: four features at once (vec4 / f16vec4) when featSize % 4 == 0,
+scalar otherwise.
 
 Geometry / reduction / vec4 are selected per (featSize, device) in
 lnTuning(); the workgroup size depends on featSize, so the pipeline is
 requested in prepare() once the shape is known, and a tuning change
 re-requests it from the pool (no-op while the tuning stays put).
+
+inPlace: out0 is in0, at its dtype; in0 must not be read past this node.
 
 **커널**
 
@@ -756,13 +872,14 @@ O = I · Wᵀ, split between two output decompositions
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input | 옵션에 따라 존재 |
-| `out0` | output |  |
-| `bias` | persistent |  |
-| `weight` | persistent |  |
-| `inputF16` | temporary |  |
-| `partial` | temporary |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `weight` | Persistent |  |
+| `bias` | PersistentOrInput |  |
+| `inQuant` | Temporary |  |
+| `inputF16` | Temporary |  |
+| `partial` | Temporary |  |
 
 **Config**
 
@@ -770,8 +887,6 @@ O = I · Wᵀ, split between two output decompositions
 |---|---|---|---|
 | `inDim` | `uint32_t` | — |  |
 | `outDim` | `uint32_t` | — |  |
-| `acceptResidual` | `bool` | `false` | input "residual" |
-| `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `scalarScale` | `float` | `1.0f` | s, right after the activation |
 | `splitSize` | `uint32_t` | `0` | split-K: K length per split (0: the vendor's count per shape) |
@@ -815,15 +930,20 @@ and folds them in a second pass (linear-reduce); bias / activation / the
 residual live in that reduce pass, unless linear-cm-amd fuses them into an
 unsplit tile.
 
-O = s · activation(I · Wᵀ + bias) + R      residualOrder AfterActivation
-O = s · activation(I · Wᵀ + bias + R)      residualOrder BeforeActivation
+O = s · activation(I · Wᵀ + bias) + R
 
 s is Config::scalarScale (e.g. dt of an Euler step x + dt · v), 1 by default.
 
-"bias" (its own dtype) is a parameter and "residual" R (oDtype) an input. Each is
-[M, N] or rows that repeat over M: [N], or one image's position table under
-a batch. The "bias" slot always exists; the bias applies only when the
-weight loader filled it.
+"bias" (its own dtype) is a parameter the weight loader fills, or an input once
+wired (e.g. a per-step row added ahead of the activation); "residual" R (oDtype)
+is an input. Each is [M, N] or rows that repeat over M: [N], or one image's
+position table under a batch. Both slots always exist and apply only when
+filled or wired.
+
+A quantized "weight" stays [N, K], never packed: the float kernels
+dequantize it as they load it, and the integer ones (linear-slab-q,
+linear-tile-q) take in0 quantized into "inQuant" (useIntegerDot()). Under
+the GLU its rows are permuted like a float W's.
 
 **커널**
 
@@ -831,15 +951,18 @@ weight loader filled it.
 - `vai/shaders/linear-preshuffle.comp`
 - `vai/shaders/linear-pack-xe3.comp`
 - `vai/shaders/linear-glu-rows.comp`
+- `vai/shaders/linear-slab-q.comp`
 - `vai/shaders/linear-slab.comp`
 - `vai/shaders/cast.comp`
 - `vai/shaders/linear-cm-xe3.comp`
 - `vai/shaders/linear-tile-intel.comp`
 - `vai/shaders/linear-cm-amd.comp`
+- `vai/shaders/linear-tile-q.comp`
 - `vai/shaders/linear-cm-nv.comp`
 - `vai/shaders/linear-cm.comp`
 - `vai/shaders/linear-tile.comp`
 - `vai/shaders/linear-reduce.comp`
+- `vai/shaders/quantize.comp`
 
 ---
 
@@ -858,9 +981,9 @@ Element-wise multiplication
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `in1` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `in1` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -887,8 +1010,8 @@ Replicates CHW pixels by an integer scale factor.
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
@@ -909,22 +1032,24 @@ Permutes the axes of a tensor of any rank.
 
 **시그니처**
 
-- 입력: in0 [D0, .., Dr-1], r = perms.size()
-- 출력: axes reordered by perms; reshape-only fast path when layout is unchanged
+- 입력: in0 [..., D0, .., Dk-1], k = perms.size()
+- 출력: [..., the last k axes reordered by perms]; reshape-only fast path when layout is unchanged
 
 **슬롯**
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
-Output dimension i is input dimension perms[i], and perms must be a permutation of
-{0, .., r-1} with r at most PERMUTE_MAX_RANK. When the permutation preserves memory
-order and the dtype is unchanged, the output aliases the input; otherwise it uses new
-contiguous storage.
+perms reorders the last k axes of in0 and the axes ahead of them pass through, so a
+leading batch axis may be there or not. Among the last k, output dimension i is input
+dimension perms[i], and perms must be a permutation of {0, .., k-1}. The leading axes
+fold into one, so k (plus one when there are leading axes) is at most
+PERMUTE_MAX_RANK. When the permutation preserves memory order and the dtype is
+unchanged, the output aliases the input; otherwise it uses new contiguous storage.
 
 The rank is a specialization constant, so the pool holds one pipeline per rank.
 
@@ -949,8 +1074,8 @@ The rank is a specialization constant, so the pool holds one pipeline per rank.
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -983,21 +1108,22 @@ Reshape tensor to specified dimensions
 **시그니처**
 
 - 입력: in0 [any shape]
-- 출력: out0 [dims] (shares buffer with input)
+- 출력: out0 [leading.., dims] (shares buffer with input)
 
 **슬롯**
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **동작 및 제약**
 
-A dim is a size, 0 for the input's dimension at that same position, or -1 for
-whatever the element count leaves over, at most once (= ONNX). 0 carries a size only
-the caller's data knows without the graph naming it. The resolved dims must multiply
-to the input's element count. The output aliases the input buffer.
+The last trailingAxes axes of in0 become dims and the axes ahead of them pass
+through, so a leading batch axis may be there or not (= torch.unflatten /
+flatten). trailingAxes 0 means every axis. A dim is a size, or -1 for whatever
+the replaced axes leave over, at most once. The resolved dims must multiply to
+the replaced axes' element count. The output aliases the input buffer.
 
 ---
 
@@ -1016,30 +1142,39 @@ RMS normalization over the feature axis, single kernel
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `residual` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `residual` | Input |  |
+| `out0` | Output |  |
+| `scale` | PersistentOrInput |  |
+| `shift` | PersistentOrInput |  |
 
 **Config**
 
 | 필드 | 타입 | 기본값 | 설명 |
 |---|---|---|---|
 | `eps` | `float` | `1e-5f` |  |
-| `coeffsAsInputs` | `bool` | `false` | scale / shift are inputs, not parameters |
-| `acceptResidual` | `bool` | `false` | input "residual", added to the output |
+| `inPlace` | `bool` | `false` | out0 is in0 |
+| `rowOffset` | `uint32_t` | `0` | with rowCount: rows of each [N, D] ahead of the first normalized |
+| `rowCount` | `uint32_t` | `0` | rows normalized of each [N, D]; 0: every row |
 
 **동작 및 제약**
 
 scale / shift   [D] (or [1, D] as an input), each applied when present: a
-parameter the loader filled, or an input wired upstream under
-Config::coeffsAsInputs (e.g. pi0.5's adaRMS)
-residual       [..., D] as in0, an input under Config::acceptResidual
+parameter the loader filled, or an input wired from upstream
+(e.g. pi0.5's adaRMS)
+residual       [..., D] as out0, added to the output when wired
 
 O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[j]) (+ residual[i, j])
 
 The row statistic is a 1-pass sum of squares accumulated in fp32 regardless
 of I/O dtypes. The workgroup size depends on D, so the pipeline is requested in
 prepare() once the shape is known.
+
+inPlace: out0 is in0, at its dtype; in0 must not be read past this node.
+rowCount > 0: in0 is [..., N, D] and only rows [rowOffset, rowOffset +
+rowCount) of each N are normalized (e.g. a fused projection's Q and K
+heads), out0 [..., rowCount, D], or in0 with the rest untouched under
+inPlace. scale / shift may then be [rowCount, D], one for each row.
 
 **커널**
 
@@ -1055,17 +1190,17 @@ rotary position embedding (half-split rotation)
 
 **시그니처**
 
-- 입력: in0 [.., H, Tq, Dh] (Q or K, Dh even)
-- 파라미터: freqs [Dh/2] per-dimension angular frequency, built by the constructor
-- 출력: out0 [.., H, Tq, Dh]
+- 입력: in0 [..., H, Tq, Dh] (Q or K, Dh even)
+- 파라미터: freqs [Dh/2] per-pair angular frequency, built by the constructor
+- 출력: out0 [..., H, Tq, Dh]
 
 **슬롯**
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `freqs` | persistent |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `freqs` | Persistent |  |
 
 **Config**
 
@@ -1079,12 +1214,19 @@ rotary position embedding (half-split rotation)
 The rotation depends on the token position alone, so anything ahead of the head
 axis is one more sweep and folds into the head count.
 
-Positions continue from setKvCacheCounter()'s buffer, so a KV-cache decode
-step rotates by the absolute position rather than by its offset in this forward.
+The values in cfg pick how the frequencies are scaled: factor 1 leaves them
+alone, any other divides every one, and a nonzero originalMaxPos makes it
+Llama3's, dividing only the long wavelengths and interpolating the band between
+the two frequency bounds.
 
-cfg.type picks how the frequencies are scaled: Default divides every one by
-factor (1 leaves them alone), and Llama3 divides only the long wavelengths,
-interpolating the band between the two frequency bounds.
+cfg.posType fixes where positions come from:
+Sequential  token tq at startPos + tq, startPos the first token's position, one
+uint setStartPos() binds, read at dispatch time
+Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
+a push constant, so a new width re-records, as a new image size
+does anyway
+MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
+rope.comp picks the pair's axis from the sections
 
 **커널**
 
@@ -1107,9 +1249,9 @@ write slices into rows, as torch.slice_scatter on dim 0
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `in1` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `in1` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -1140,20 +1282,20 @@ Take a run of consecutive indices along one axis
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
 | 필드 | 타입 | 기본값 | 설명 |
 |---|---|---|---|
-| `axis` | `uint32_t` | `0` | the axis to cut; 0 takes a contiguous block |
+| `axis` | `int` | `0` | the axis to cut; negative counts from the end |
 | `start` | `int64_t` | — | first index on the axis; negative counts from the end |
 | `count` | `uint32_t` | `1` | how many consecutive indices to take |
 
 **동작 및 제약**
 
-A negative start counts from the end, with -1 selecting the last index.
+A negative axis or start counts from the end, with -1 selecting the last.
 
 What the axes ahead of the cut multiply to decides the cost, not the axis number.
 At 1 the run is one contiguous block, so out0 aliases it when the offset satisfies
@@ -1183,10 +1325,10 @@ token embedding, optionally fused with positional embedding
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `posWeight` | persistent |  |
-| `weight` | persistent |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `posWeight` | Persistent |  |
+| `weight` | Persistent |  |
 
 **Config**
 
@@ -1210,6 +1352,9 @@ reads the same table. posTableSize > 0 adds a "posWeight" [posTableSize, D] slot
 and needs setKvCacheCounter() to supply cachedCount; positions restart at each
 sequence, which the kernel only has to work out when there is more than one.
 
+A quantized table is the "weight" tensor a Linear takes ([V, D], a quantized
+dtype), so a tied head shares it. The kernel dequantizes the rows it gathers.
+
 **커널**
 
 - `vai/shaders/token-embedding.comp`
@@ -1224,16 +1369,16 @@ row-wise top-k sampling, one kernel run as two passes
 
 **시그니처**
 
-- 입력: logits [.., N]
+- 입력: logits [..., N]
 - 출력: out0 [..] (one raw uint32 sampled index per row, in 4-byte slots)
 
 **슬롯**
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
-| `cands` | temporary |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
+| `cands` | Temporary |  |
 
 **Config**
 
@@ -1241,6 +1386,7 @@ row-wise top-k sampling, one kernel run as two passes
 |---|---|---|---|
 | `k` | `uint32_t` | `40` |  |
 | `temperature` | `float` | `1.0f` |  |
+| `seed` | `uint32_t` | `0` | picks the sequence of uniforms the draws hash to |
 
 **동작 및 제약**
 
@@ -1248,8 +1394,9 @@ Every axis ahead of N is a row, the way a Linear takes its leading axes, and the
 come back on the output where they went in.
 
 Keeps the k largest logits of each row, applies a temperature softmax over
-them, and samples by inverse CDF with a host-provided uniform refreshed
-every forward (setUniform()).
+them, and samples by inverse CDF with a uniform the kernel hashes from the
+seed and a draw counter it advances, so a forward needs no host write. The
+same seed from rewind() gives the same draws.
 
 Two dispatches of one kernel: G workgroups each select the top-k of one
 ceil(N/G)-logit slice — exact while the slice stays register-resident — then
@@ -1283,8 +1430,8 @@ Casts each tensor element to another dtype.
 
 | 슬롯 | 종류 | 비고 |
 |---|---|---|
-| `in0` | input |  |
-| `out0` | output |  |
+| `in0` | Input |  |
+| `out0` | Output |  |
 
 **Config**
 
@@ -1300,5 +1447,37 @@ dispatch.
 **커널**
 
 - `vai/shaders/cast.comp`
+
+---
+
+## Unflatten
+
+Split one axis into several, as torch.unflatten
+
+소스: [`vai/nodes/unflatten.h`](../../vai/nodes/unflatten.h)
+
+**시그니처**
+
+- 입력: in0 [d0, .., d(r-1)]
+- 출력: out0 in0's shape with d(axis) replaced by sizes (shares buffer with input)
+
+**슬롯**
+
+| 슬롯 | 종류 | 비고 |
+|---|---|---|
+| `in0` | Input |  |
+| `out0` | Output |  |
+
+**Config**
+
+| 필드 | 타입 | 기본값 | 설명 |
+|---|---|---|---|
+| `axis` | `int` | — | the axis to split; negative counts from the end |
+| `sizes` | `std::vector<int64_t>` | — | what it splits into; one may be -1 |
+
+**동작 및 제약**
+
+A negative axis counts from the end. Each size is positive, or -1 for whatever
+d(axis) leaves over, at most once. The sizes must multiply to d(axis).
 
 ---

@@ -11,7 +11,8 @@ MNIST 분류기는 모델 정의부터 가중치 로딩, 실행까지 [`examples
 | | |
 |---|---|
 | GPU | Vulkan conformant (NVIDIA / AMD / Intel / Qualcomm) |
-| Vulkan SDK | 1.3 이상, glslc 포함 |
+| Vulkan SDK | 1.3 이상 |
+| glslc | 2024.4 이상 |
 | CMake | 3.20 이상 |
 | 컴파일러 | C++23 (gcc 14 이상) |
 

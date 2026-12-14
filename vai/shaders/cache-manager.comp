@@ -1,0 +1,123 @@
+/*=============================================================================
+ cache-manager.comp:
+     Kc[h, row(startPos + t)] = rope(K[t, h], pos(t)),  Vc[h, row(startPos + t)] = V[t, h]
+     endPos = startPos + Tkv   (the last workgroup to finish)
+     noCache:   Kc[h, t] = rope(K[t, h], pos(t)),  Vc[h, t] = V[t, h]
+
+ - K / V (typeI) [B, Tkv, ., Dh] arrive token-major: token rows kStride /
+   vStride apart, K's first head at kOffset and V's at vOffset (a fused
+   projection's), heads KV heads each. Kc / Vc (typeO) are [B, heads, rows, Dh] (headFirst), else
+   [B, rows, heads, Dh]: the attention's layout. rows are the cache's, or Tkv
+   with noCache; B is 1 with a cache. All are fp32 or fp16 through
+   same-binding aliases; the rotation is fp32.
+ - startPos is the uint where this forward writes, read at dispatch time.
+   endPos is the uint the attention reads; it may be startPos itself, and then
+   the write is the advance.
+ - ropePosType (common/rope_mixin.h): ROPE_SEQUENTIAL turns K row t by
+   startPos + t, ROPE_GRID2D by its grid row / column, ROPE_MROPE by
+   positions[t * 3 + axis], ROPE_NONE copies K.
+ - ring: row(p) = p % rows. Else row(p) = p, and the zeroRows V rows past the
+   new end are zeroed: Xe3's one-pass attention reads whole key tiles.
+ - Every workgroup reads startPos first and counts itself in done last, so the
+   one that sees all the others counted is the last reader too: no workgroup
+   reads startPos after endPos is written, whatever order they run in. Nothing
+   waits.
+ - Dispatch (host): dispatch(Dh / 2 / 64, Tkv + zeroRows, B * heads), one thread per pair.
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "common/spec_constants.h"
+
+layout(local_size_x = 64) in;
+
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;   // K / V dtype
+layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;   // Kc / Vc dtype
+layout(constant_id = 0) const uint ring = 0u;                // 1: row(p) = p % rows
+layout(constant_id = 1) const uint noCache = 0u;             // 1: no cache, K / V only laid out (K turned)
+layout(constant_id = 11) const uint headFirst = 1u;          // Kc / Vc [B, heads, rows, Dh]; 0: [B, rows, heads, Dh]
+
+layout(set = 0, binding = 0) readonly buffer K_BUF_F32 { float bK_f32[]; };   // K [B, Tkv, ., Dh]
+layout(set = 0, binding = 0) readonly buffer K_BUF_F16 { float16_t bK_f16[]; };
+layout(set = 0, binding = 1) readonly buffer V_BUF_F32 { float bV_f32[]; };   // V [B, Tkv, ., Dh]
+layout(set = 0, binding = 1) readonly buffer V_BUF_F16 { float16_t bV_f16[]; };
+//////////////////////////////////////////////////////////////////////////////
+layout(set = 0, binding = 2) buffer KC_BUF_F32 { float bKc_f32[]; };   // Kc, the attention's layout
+layout(set = 0, binding = 2) buffer KC_BUF_F16 { float16_t bKc_f16[]; };
+layout(set = 0, binding = 3) buffer VC_BUF_F32 { float bVc_f32[]; };   // Vc, likewise
+layout(set = 0, binding = 3) buffer VC_BUF_F16 { float16_t bVc_f16[]; };
+//////////////////////////////////////////////////////////////////////////////
+layout(set = 0, binding = 4) uniform START_POS { uint startPos; };
+layout(set = 0, binding = 5) buffer END_POS { uint endPos; };
+layout(set = 0, binding = 6) buffer DONE { uint doneGroups; };
+
+layout(push_constant) uniform PushConstants {
+    uint Dh;         // head dimension (even)
+    uint Tkv;        // K / V rows this forward
+    uint rows;       // cache rows
+    uint zeroRows;   // V rows zeroed past the new end (0 with ring)
+    uint gridW;      // ROPE_GRID2D: tokens per grid row
+    uint heads;      // KV heads of a sequence
+    uint kStride;    // elements from one K token row to the next
+    uint vStride;    // elements from one V token row to the next
+    uint kOffset;    // elements to K's first head in a token row
+    uint vOffset;    // elements to V's first head in a token row
+};
+
+float readK(uint i)           { return (typeI == DTYPE_F32) ? bK_f32[i] : float(bK_f16[i]); }
+float readV(uint i)           { return (typeI == DTYPE_F32) ? bV_f32[i] : float(bV_f16[i]); }
+void writeKc(uint i, float v) { if (typeO == DTYPE_F32) bKc_f32[i] = v; else bKc_f16[i] = float16_t(v); }
+void writeVc(uint i, float v) { if (typeO == DTYPE_F32) bVc_f32[i] = v; else bVc_f16[i] = float16_t(v); }
+
+int ropeStartPos() { return int(startPos); }
+
+#define ROPE_BINDING_START 7
+#include "common/rope_mixin.h"
+
+void main()
+{
+    uint d = gl_GlobalInvocationID.x;   // pair index
+    uint r = gl_GlobalInvocationID.y;   // K / V row, then the zeroed tail
+    uint z = gl_GlobalInvocationID.z;   // b * heads + head
+    uint b = z / heads, h = z % heads;
+    uint halfDh = Dh / 2u;
+    uint c = startPos;
+
+    if (d < halfDh && r < Tkv)
+    {
+        uint kSrc = (b * Tkv + r) * kStride + kOffset + h * Dh;
+        uint vSrc = (b * Tkv + r) * vStride + vOffset + h * Dh;
+        uint row = (noCache != 0u) ? r : ((ring != 0u) ? (c + r) % rows : c + r);
+        uint dst = (headFirst != 0u) ? (z * rows + row) * Dh : ((b * rows + row) * heads + h) * Dh;
+
+        vec2 x = ropeTurn(vec2(readK(kSrc + d), readK(kSrc + d + halfDh)), r, d, halfDh, gridW);
+        writeKc(dst + d, x.x);
+        writeKc(dst + d + halfDh, x.y);
+        writeVc(dst + d, readV(vSrc + d));
+        writeVc(dst + d + halfDh, readV(vSrc + d + halfDh));
+    }
+    else if (noCache == 0u && d < halfDh && r < Tkv + zeroRows)
+    {
+        uint row = c + r;
+        if (row < rows)
+        {
+            uint dst = (headFirst != 0u) ? (h * rows + row) * Dh : (row * heads + h) * Dh;
+            writeVc(dst + d, 0.0);
+            writeVc(dst + d + halfDh, 0.0);
+        }
+    }
+
+    if (noCache != 0u)
+        return;
+    memoryBarrierBuffer();
+    barrier();
+    if (gl_LocalInvocationIndex == 0u)
+    {
+        uint groups = gl_NumWorkGroups.x * gl_NumWorkGroups.y * gl_NumWorkGroups.z;
+        if (atomicAdd(doneGroups, 1u) == groups - 1u)
+        {
+            endPos = c + Tkv;
+            doneGroups = 0u;
+        }
+    }
+}

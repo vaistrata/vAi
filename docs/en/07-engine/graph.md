@@ -1,0 +1,110 @@
+# Graph and execution paths
+
+This document describes the internal implementation that stores node connection information and, from those connections, determines the execution order and the nodes to run.
+
+Graph analysis and GPU command recording require two decisions. First, the order in which nodes must precede one another is determined, and when commands are recorded, the nodes that can run with the given inputs and Gate states are selected.
+
+## 1. Main objects and responsibilities
+
+A model call starts in `NeuralNet`, but storing connection information and choosing execution paths are split among the objects below.
+
+| Object | Responsibility |
+|---|---|
+| `NeuralNet` | Manage named input and output boundaries, sort nodes, select active inputs, prepare resources, and record, submit, and synchronize GPU commands |
+| `Node` | Define and look up named slots, prepare operations with `prepare()`, and record GPU commands with `run(cmd)` |
+| `NodeSlot` | Store the slot type, parent node, list of connected peer slots, and current `Tensor` value |
+| `InputNode` | Pass external input to a graph output slot |
+| `OutputNode` | Retain a reached graph output as a separate handle and record whether it was reached |
+| `NodeFlow`, `NodeGroup` | Describe connections with `-` and `/`; groups expose internal slots under external names |
+| `GraphController` | Determine which nodes to include in command recording based on active inputs and Gate branches |
+
+## 2. NodeSlot
+
+A `NodeSlot` is a connection point in the graph, and a `Tensor` is the data handle currently held in that slot. `Node::slot(name)` returns a `NodeSlot&`, and `Node::operator[]` takes the same name argument and returns the slot's `Tensor&`.
+
+### 2.1 Structure
+
+```cpp
+class NodeSlot {
+public:
+    enum Type { Input, Output, Temporary, Persistent, PersistentOrInput };
+
+private:
+    Type type_;                          // Slot role
+    Node& parent_;                       // Parent node
+    std::vector<NodeSlot*> connections_; // Connected peer slots (non-owning pointers)
+    Tensor value_;                       // Current Tensor handle in the slot
+};
+```
+
+Slots are added with `addSlot(name, type)` in a `Node` subclass constructor. Adding a slot with the same name again does not create a duplicate because it uses `try_emplace`. `slot()` and `operator[]` throw a `std::map::at()` exception if the name does not exist.
+
+For a `PersistentOrInput` slot, `type()` returns a different type depending on whether the slot is connected. It is `Persistent` without a connection and `Input` with one. Buffer preparation and cleanup after recording work from this value.
+
+### 2.2 Common rules
+
+- **Allowed connections**: `NodeSlot::connect(a, b)` allows a connection only when `a` is `Output` and `b` is `Input` or `PersistentOrInput` (`NodeSlot::connectable()`).
+- **Slot values**: Slots hold `Tensor` handles. Connecting an `Output` to an `Input` passes the handle without copying data.
+
+## 3. Connections
+
+### 3.1 Input and output boundaries
+
+`NeuralNet::input(name)` returns a named `InputNode`, and `NeuralNet::output(name)` returns a named `OutputNode`. Both use `std::map::try_emplace()` internally: the first call creates a boundary, and subsequent calls with the same name return the existing one.
+
+`InputNode` has `in0` (`Input`) and `out0` (`Output`) slots, and `OutputNode` has only an `in0` (`Input`) slot.
+
+External inputs are assigned to the corresponding `InputNode`'s `in0` and passed to `out0` in `InputNode::prepare()`. Between ordinary nodes, output slot values propagate to connected input slots. `OutputNode::run()` moves the reached `in0` value to `cachedOutput_` and sets `reached_`.
+
+### 3.2 `NodeSlot::connect()` and disconnection
+
+Inside a model, one node's output slot is connected to the next node's input slot. The function that stores the connection information in both slots is `NodeSlot::connect(a, b)`.
+
+```cpp
+NodeSlot::connect(producer.slot("out0"), consumer.slot("in0"));
+NodeSlot::disconnect(producer.slot("out0"), consumer.slot("in0"));
+```
+
+`connect()` checks the slot types and stores the peer `NodeSlot*` in both `connections_` lists. It does not add duplicate connections in the same direction. `disconnect()` removes the peer pointer from both lists. Neither function updates the graph reanalysis or command buffer re-recording flags.
+
+### 3.3 The `-` and `/` operators
+
+The connection operators used in model code also end up calling `NodeSlot::connect()`.
+
+`NodeFlow` in `graph-flow.h` temporarily holds the nodes to connect and their default slot names. `-` connects the output slot on the left to the input slot on the right, with defaults of `out0` and `in0`. `/` selects a specified slot instead of the default.
+
+`NodeGroup` exposes a **pointer** to a member slot with `defineSlot("groupName", member.slot("slotName"))`. Also, when a `std::optional<Node subclass>` or `std::optional<NodeGroup subclass>` is empty, the corresponding connection point is skipped.
+
+### 3.4 Pointers and object lifetime
+
+`connections_`, `sortedNodes_`, and slots exposed by `NodeGroup` use non-owning pointers. If a node or slot changes address or is destroyed, the connection information may become invalid.
+
+The `Node` constructor stores a non-owning pointer to the current `NeuralNet` through `NeuralNet::current()`. The `NeuralNet` constructor sets the thread-local `currentNet_`, but the destructor does not reset it. Do not access this pointer after the model is destroyed.
+
+## 4. Graph sorting
+
+Connecting slots determines which nodes exchange tensors. When commands are recorded, a node that produces an input must be processed before the nodes that use that input. `sortNodes()` follows the connection information to determine this order.
+
+`NeuralNet::sortNodes()` starts from **all input boundaries** and follows each node's `Output` slot connections with DFS. It computes incoming degrees for the reached nodes and edges, performs a topological sort with **Kahn's algorithm**, and stores the result in `sortedNodes_`. If the number of sorted nodes differs from the number visited, it raises a cycle error.
+
+The sort includes all nodes reachable from input boundaries, regardless of whether they are used for an output. After the topological sort, `GraphController::build(sortedNodes_, totalInputs)` runs and checks for multiple producers on input slots that are not Gate merges. If the weight loader also filled in a value for a connected `PersistentOrInput` slot, an exception is thrown.
+
+`sortNodes()` analyzes only the structure; weight preparation and command buffer recording are done separately in later steps.
+
+### 4.1 When sorting happens
+
+`needToRebuildGraph_` starts as `true` and becomes `false` after `sortNodes()` runs during the first execution. There is no path that detects connection changes and sets this flag back to `true`.
+
+Although `sortNodes()` is public, calling it directly does not also invalidate resources and commands. `invalidateCommandBuffer()` leaves the sort as is and requests only command re-recording.
+
+## 5. Execution path selection
+
+The sorted list contains every node reachable from the model inputs. Which of these nodes are included in the current recording depends on the given inputs and Gate states. `GraphController` handles this selection.
+
+`GraphController::build()` reads the sorted graph and computes the Gate branches that reach each node and the **minimal combinations of active inputs** needed to execute it. There can be up to 64 Gates and up to 64 input boundaries.
+
+When recording a command buffer, `beginRecord(activeInputs)` incorporates each Gate's current `isOpen()` state and the inputs supplied for this call. `prepare()` and `run(cmd)` are called for a node only when `hasNeedsFed(nodeIdx)` is `true`.
+
+If an input slot has no producer connection at all, that slot is excluded from `GraphController`'s input dependency combinations.
+
+When graph analysis and path selection are used during a call is described in [Execution flow: step-by-step behavior](execution-pipeline.md#2-step-by-step-behavior-of-a-single-call), and the criteria for re-recording existing commands in [Re-recording conditions](execution-pipeline.md#32-conditions-for-re-recording-commands).

@@ -15,31 +15,31 @@
 #include "vai/nodes/topk-sampling.h"
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 
 
 namespace model::production::paligemma {
 
 
 using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic>;
-
-
 using LanguageTransformer = vai::group::Transformer<vai::TransformerType::Default>;
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - PaliGemma (3B, 224 / 448) - SigLIP So400m/14 and the Gemma 2B decoder
-/////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
-    const char* variant;   // checkpoint folder under data/ckpts/paligemma/google/
-    VisionTransformerConfig visionTrf;
-    vai::TransformerConfig languageTrf = common::gemma("2B");
-    uint32_t vocabSize = 257152;   // 256000 text, 1024 <loc*> and 128 <seg*>
-    uint32_t maxTrainedContext = 8192;
+    const char* variant;                 // checkpoint folder under data/ckpts/paligemma/google/
+    uint32_t imageSize;                  // the square image's side, fixed by the position table
+    uint32_t patchSize = 14;
+    uint32_t vocabSize = 257152;         // tokenizer vocabulary: 256000 text, 1024 <loc*> and 128 <seg*>
+    uint32_t maxTrainedContext = 8192;   // the trained context, which caps the KV cache
 
-    static constexpr ModelConfig _3B_224() { return { .variant = "3B-224", .visionTrf = common::so400m14(224) }; }
-    static constexpr ModelConfig _3B_448() { return { .variant = "3B-448", .visionTrf = common::so400m14(448) }; }
+    vai::TransformerConfig vision = common::so400m();
+    vai::TransformerConfig language = common::gemma("2B");
+
+    // Soft tokens one image adds to the context.
+    constexpr uint32_t numPatches() const { return (imageSize / patchSize) * (imageSize / patchSize); }
+
+    static constexpr ModelConfig _3B_224() { return { .variant = "3B-224", .imageSize = 224 }; }
+    static constexpr ModelConfig _3B_448() { return { .variant = "3B-448", .imageSize = 448 }; }
 };
 
 
@@ -66,34 +66,28 @@ struct Net : public vai::NeuralNet
     vai::node::Linear lmHead;   // Weights are shared with embedding.
     vai::node::TopKSampling topkSampling;
 
-    eva::Buffer kvCacheCounter;
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
     : NeuralNet(netCfg)
     , modelCfg(modelCfg)
     , runtimeCfg(runtimeCfg)
     , maxRuntimeContext(std::min(runtimeCfg.maxRuntimeContext, modelCfg.maxTrainedContext))
-    , patchEmbed({
-          .imageChannels = modelCfg.visionTrf.imageChannels,
-          .imageSize = modelCfg.visionTrf.imageSize,
-          .patchSize = modelCfg.visionTrf.patchSize,
-          .embedDim = modelCfg.visionTrf.embedDim,
-      })
-    , encoder({ .base = modelCfg.visionTrf })
-    , projector({ .inDim = modelCfg.visionTrf.embedDim, .outDim = modelCfg.languageTrf.embedDim })
+    , patchEmbed({ .patchSize = modelCfg.patchSize, .embedDim = modelCfg.vision.embedDim })
+    , encoder({ .base = modelCfg.vision })
+    , projector({ .inDim = modelCfg.vision.embedDim, .outDim = modelCfg.language.embedDim })
     , catTokens({ .allowPartialInputs = true })
     , embedding({
           .vocabSize = modelCfg.vocabSize,
-          .embedDim = modelCfg.languageTrf.embedDim,
-          .scale = std::sqrt(float(modelCfg.languageTrf.embedDim)),
+          .embedDim = modelCfg.language.embedDim,
+          .scale = std::sqrt(float(modelCfg.language.embedDim)),
       })
     , decoder({
-          .base = modelCfg.languageTrf,
+          .base = modelCfg.language,
           .kvCacheSize = maxRuntimeContext,
           .kvCacheDtype = runtimeCfg.kvCacheDtype,
           .sliceLastRow = true,
       })
-    , lmHead({ .inDim = modelCfg.languageTrf.embedDim, .outDim = modelCfg.vocabSize })
+    , lmHead({ .inDim = modelCfg.language.embedDim, .outDim = modelCfg.vocabSize })
     {
         this->runtimeCfg.maxRuntimeContext = maxRuntimeContext;
 
@@ -102,12 +96,7 @@ struct Net : public vai::NeuralNet
         input("inTokenIds")                      - embedding - "in1"/catTokens;
         catTokens - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
-
-        kvCacheCounter = vai::createKvCacheCounter(device());
-        decoder.setKvCacheCounter(kvCacheCounter);
     }
-
-    uint32_t tokensSoFar_ = 0;
 
     // Input: image [C, S, S] (or empty), promptTokenIds [T].
     // Output: nextTokenId [1], the first generated token.
@@ -126,21 +115,14 @@ struct Net : public vai::NeuralNet
 
     void resetCache()
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
-        tokensSoFar_ = 0;
-        *(uint32_t*)kvCacheCounter.map() = 0;
+        sync();   // The GPU may still be reading the caches' counts.
+        decoder.resetCache();
     }
 
 private:
+    // Each call continues after the cached tokens: the caches advance their counts on the GPU.
     void step(const vai::Tensor& inImage, const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
-
-        *(uint32_t*)kvCacheCounter.map() = tokensSoFar_;
-        tokensSoFar_ += inTokenIds.shape()[0] + (inImage.validShape() ? modelCfg.visionTrf.numPatches() : 0);
-
-        topkSampling.setUniform((float)std::rand() / ((float)RAND_MAX + 1.0f));
-
         vai::TensorRefDict outputs = { { "nextTokenId", nextTokenId } };
 
         vai::TensorDict inputs = { { "inTokenIds", inTokenIds } };
@@ -154,4 +136,4 @@ private:
 
 }   // namespace model::production::paligemma
 
-#endif
+#endif   // PRODUCTION_PALIGEMMA_NET_H

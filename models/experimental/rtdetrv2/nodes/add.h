@@ -40,9 +40,9 @@ inline Add::Add()
 inline Add::Add(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::output);
-    addSlot("in0", vai::NodeSlot::input);
-    addSlot("in1", config_.constantIn1 ? vai::NodeSlot::persistent : vai::NodeSlot::input);
+    addSlot("out0", vai::NodeSlot::Output);
+    addSlot("in0", vai::NodeSlot::Input);
+    addSlot("in1", config_.constantIn1 ? vai::NodeSlot::Persistent : vai::NodeSlot::Input);
 }
 
 inline void Add::prepare()

@@ -19,6 +19,10 @@ using namespace vai;
 namespace llama3 = model::production::llama3;
 
 
+/////////////////////////////////////////////////////////////////////////////////////////
+// Tag nodes for profiling — group by kernel shape, so identical-shape ops across
+// a tower collapse to one row per distinct kernel.
+/////////////////////////////////////////////////////////////////////////////////////////
 void setProfileTags(llama3::Net& net)
 {
     const auto& trf = net.modelCfg.trf;
@@ -38,8 +42,8 @@ void setProfileTags(llama3::Net& net)
         b.mhAttn.projQ.setProfileTag(lin(D, D));
         b.mhAttn.projK.setProfileTag(lin(D, Dkv));
         b.mhAttn.projV.setProfileTag(lin(D, Dkv));
-        b.mhAttn.ropeQ->setProfileTag("Rope");
-        b.mhAttn.ropeK->setProfileTag("Rope");
+        if (b.mhAttn.cacheMgr)
+            b.mhAttn.cacheMgr->setProfileTag("CacheManager");
         b.mhAttn.attn.setProfileTag("Attn");
         b.mhAttn.projOut.setProfileTag(lin(D, D));
         b.norm2.setProfileTag("RmsNorm");
@@ -47,7 +51,8 @@ void setProfileTags(llama3::Net& net)
         b.ffn.gatedMul.setProfileTag("GatedMul");
         b.ffn.out.setProfileTag(lin(Dff, D));
     }
-    net.decoder.finalNorm.setProfileTag("RmsNorm");
+    if (auto& norm = net.decoder.finalNorm)
+        norm->setProfileTag("RmsNorm");
     net.lmHead.setProfileTag(lin(D, V));
     net.topkSampling.setProfileTag("Sampling");
 }
@@ -58,6 +63,7 @@ int main()
     // Load model
     auto modelCfg = llama3::ModelConfig::_3_2_1B();
     printf("Loading Llama-%s model...\n", modelCfg.variant);
+
     // clang-format off
     llama3::Net net({
         .wDefaultDtype = Dtype::Fp16,

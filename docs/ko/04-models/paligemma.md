@@ -21,23 +21,22 @@ paligemma::Net net({
 ### NeuralNetConfig
 
 PaliGemma는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터만 fp32로 읽습니다.
-세부사항은 [신경망](../03-usage/neural-net.md) 참조.
 
 ### ModelConfig
 
 두 팩토리는 입력 해상도만 다릅니다.
 
-| 팩토리 | `variant` | `visionTrf.imageSize` | 이미지 토큰 수 |
+| 팩토리 | `variant` | `imageSize` | 이미지 토큰 수 |
 |---|---|---|---|
 | `_3B_224()` | `"3B-224"` | 224 | 256 (16 × 16) |
 | `_3B_448()` | `"3B-448"` | 448 | 1024 (32 × 32) |
 
-`visionTrf`는 [`models/common.h`](../../../models/common.h)의 `so400m14(224)` 또는 `so400m14(448)`이 만드는 `VisionTransformerConfig`이고, `languageTrf`는 `gemma("2B")`가 만드는 `TransformerConfig`입니다.
+`vision`은 [`models/common.h`](../../../models/common.h)의 `so400m()`이 만드는 `TransformerConfig`이고, `patchSize` 14 패치로 읽습니다. `language`는 `gemma("2B")`가 만드는 `TransformerConfig`입니다.
 
 | 멤버 | `nBlocks` | `embedDim` | `headDim` | `numQHeads` | `numKVHeads` | `ffnHiddenDim` |
 |---|---|---|---|---|---|---|
-| `visionTrf` (SigLIP So400m/14) | 27 | 1152 | 72 | 16 | 16 | 4304 |
-| `languageTrf` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
+| `vision` (SigLIP So400m) | 27 | 1152 | 72 | 16 | 16 | 4304 |
+| `language` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
 
 `vocabSize` 257,152, `maxTrainedContext` 8,192는 공통입니다.
 
@@ -54,7 +53,7 @@ KV 캐시의 dtype과 크기를 정합니다. `maxRuntimeContext`를 생략하�
 
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은 [노드](../03-usage/node.md)와 [노드그룹](../03-usage/node-group.md) 문서를 참조.
+vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다.
 
 *`N`: 이미지 토큰 수, `T` 프롬프트 토큰 수, `Dv` 비전 임베딩 차원(1152), `D` 언어 임베딩 차원(2048), `S` 입력 해상도.*
 
@@ -66,7 +65,7 @@ input("inTokenIds")                      - embedding - "in1"/catTokens;
 catTokens - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
-`patchEmbed`가 `[3, S, S]` 이미지를 `[N, Dv]` 패치 토큰으로 바꾸고, `encoder`(SigLIP)를 거친 뒤 `projector`가 `[N, D]`로 투영합니다. `catTokens`([`Concat`](../06-nodes.md#concat))는 이미지 토큰 뒤에 프롬프트 임베딩을 이어 `[N + T, D]`를 만듭니다. `allowPartialInputs`가 켜져 있어, 이미지 없이 직전 토큰만 넣는 decode 스텝에서는 `in1`만 받고 비전 쪽 노드는 실행하지 않습니다.
+`patchEmbed`가 `[3, S, S]` 이미지를 `[N, Dv]` 패치 토큰으로 바꾸고, `encoder`(SigLIP)를 거친 뒤 `projector`가 `[N, D]`로 투영합니다. `catTokens`(`Concat`)는 이미지 토큰 뒤에 프롬프트 임베딩을 이어 `[N + T, D]`를 만듭니다. `allowPartialInputs`가 켜져 있어, 이미지 없이 직전 토큰만 넣는 decode 스텝에서는 `in1`만 받고 비전 쪽 노드는 실행하지 않습니다.
 
 `embedding`은 출력에 `sqrt(D)`를 곱하고, `lmHead`는 임베딩 가중치를 함께 씁니다.
 
@@ -83,8 +82,8 @@ blocks.back() - finalNorm;
 
 ### NodeGroup
 
-PaliGemma가 사용하는 [노드그룹](../03-usage/node-group.md)입니다. 모두 [공통 그룹](../../../vai/groups/)에 있습니다.
-`Transformer`가 `TransformerBlock`를 쌓고, `TransformerBlock`가 `MultiHeadAttention`과 `FeedForward`(비전) 또는 `GatedFeedForward`(언어)를 담는 중첩 구조입니다.
+PaliGemma가 사용하는 노드그룹입니다. 모두 [공통 그룹](../../../vai/groups/)에 있습니다.
+`Transformer`가 `TransformerBlock`을 쌓고, `TransformerBlock`이 `MultiHeadAttention`과 `FeedForward`(비전) 또는 `GatedFeedForward`(언어)를 담는 중첩 구조입니다.
 
 #### PatchEmbedding
 
@@ -105,21 +104,21 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `acceptResidual`로 받아 커널 안에서 더합니다.
+별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `residual` 슬롯으로 받아 커널 안에서 더합니다.
 `lastRow`와 `gate`는 설정에 따라 생기는 `optional` 멤버이고, 없으면 연결에서 빠집니다. PaliGemma는 `decoder`의 마지막 블록에만 `lastRow`를 두어, 다음 토큰을 정하는 마지막 행만 FFN으로 보냅니다. `gate`는 쓰지 않습니다.
 
 #### MultiHeadAttention
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-- **`encoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE가 없어 `ropeQ`, `ropeK`가 생기지 않습니다.
+- **`encoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE도 KV 캐시도 없어 `cacheMgr`가 생기지 않습니다.
 - **`decoder`**: GQA로 쿼리 8개 헤드가 K/V 1개 헤드를 공유합니다. RoPE(base 10,000)는 Q와 K에만 적용됩니다.
 
-두 경우 모두 QK 정규화를 쓰지 않으므로 `normQ`, `normK`는 생기지 않습니다. `projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
+두 경우 모두 QK 정규화를 쓰지 않으므로 `normQ`, `normK`는 생기지 않습니다. `projOut`이 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
 
 `Rope`는 KV 캐시 토큰 카운터를 공유해서, decode 스텝에서도 이번 forward 안의 오프셋이 아니라 누적 절대 위치로 회전합니다.
 
@@ -131,32 +130,32 @@ input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
 fc1 - fc2;   // 1152 -> 4304 -> 1152
 ```
 
-`fc2`는 `acceptResidual = true`로 블록의 잔차를 `residual`로 받습니다.
+`fc2`는 블록의 잔차를 `residual`로 받습니다.
 
 #### GatedFeedForward
 
-`decoder`의 FFN입니다. `gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`가 앞 절반에 GELU(tanh 근사)를 걸어 뒤 절반과 곱합니다(GeGLU).
+`decoder`의 FFN입니다. `gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`이 앞 절반에 GELU(tanh 근사)를 걸어 뒤 절반과 곱합니다(GeGLU).
 
 ```cpp
 gateValue - gatedMul - out;   // 2048 -> 32768 -> 16384 -> 2048
 ```
 
-`out`도 `acceptResidual = true`로 블록의 잔차를 `residual`로 받습니다.
+`out`도 블록의 잔차를 `residual`로 받습니다.
 
 ### 사용 노드
 
-[`TokenEmbedding`](../06-nodes.md#tokenembedding) ·
-[`LayerNorm`](../06-nodes.md#layernorm) ·
-[`RmsNorm`](../06-nodes.md#rmsnorm) ·
-[`Linear`](../06-nodes.md#linear) ·
-[`Reshape`](../06-nodes.md#reshape) ·
-[`Permute`](../06-nodes.md#permute) ·
-[`Slice`](../06-nodes.md#slice) ·
-[`Concat`](../06-nodes.md#concat) ·
-[`Rope`](../06-nodes.md#rope) ·
-[`Attention`](../06-nodes.md#attention) ·
-[`GatedMul`](../06-nodes.md#gatedmul) ·
-[`Identity`](../06-nodes.md#identity) ·
+[`TokenEmbedding`](../06-nodes.md#tokenembedding),
+[`LayerNorm`](../06-nodes.md#layernorm),
+[`RmsNorm`](../06-nodes.md#rmsnorm),
+[`Linear`](../06-nodes.md#linear),
+[`Reshape`](../06-nodes.md#reshape),
+[`Permute`](../06-nodes.md#permute),
+[`Slice`](../06-nodes.md#slice),
+[`Concat`](../06-nodes.md#concat),
+[`Rope`](../06-nodes.md#rope),
+[`Attention`](../06-nodes.md#attention),
+[`GatedMul`](../06-nodes.md#gatedmul),
+[`Identity`](../06-nodes.md#identity),
 [`TopKSampling`](../06-nodes.md#topksampling)
 
 ## 체크포인트
@@ -198,7 +197,7 @@ HuggingFace 저장소의 **Files and versions** 탭에서 직접 내려받거나
 ### 가중치 로딩
 
 체크포인트를 그래프 슬롯에 매핑하는 코드는 [`models/production/paligemma/google-weights.h`](../../../models/production/paligemma/google-weights.h)에 있습니다.
-실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립하므로(`VAI_DATA_DIR "/ckpts/paligemma/google/" + modelCfg.variant`) 해상도만 정하면 됩니다. 배포명 태그의 원리는 [커스텀 모델 작성의 가중치 로딩 함수 작성](../contributing/models.md#33-가중치-로딩-함수-작성) 참조.
+실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립하므로(`VAI_DATA_DIR "/ckpts/paligemma/google/" + modelCfg.variant`) 해상도만 정하면 됩니다.
 
 ```cpp
 loadWeights<"google">(net);

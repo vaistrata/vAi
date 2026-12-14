@@ -26,7 +26,6 @@ act::Net net({
 ### NeuralNetConfig
 
 ACT uses the defaults; the loader reads only each `LayerNorm`'s coefficients at fp32. The action output (`actionHead`) is pinned to fp32 regardless of `oDefaultDtype`.
-For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
@@ -53,7 +52,7 @@ The rest of the architecture is fixed to LeRobot ACT's defaults.
 | `numEncoderBlocks` | `n_encoder_layers` | 4 |
 | `normEps` | (none) | 1e-5 |
 
-There is one decoder block (`n_decoder_layers`), and the FFN activation is ReLU. ResNet-18 strides the image by 32, so one camera's feature map is `ceil(H / 32) × ceil(W / 32)` (15 × 20 at 480 × 640), and the number of encoder tokens (`encoderTokens()`) is the latent and state tokens, 2, plus the cells of every camera's feature map.
+There is one decoder block (`n_decoder_layers`), and the FFN activation is ReLU. ResNet-18 strides the image by 32, so one camera's feature map is `ceil(H / 32) × ceil(W / 32)` (15 × 20 at 480 × 640). The number of encoder tokens (`encoderTokens()`) is the latent token and the state token, 2 in total, plus the cells of every camera's feature map.
 
 ### RuntimeConfig
 
@@ -73,9 +72,9 @@ The output of `predict()` is in normalized units; `denormalizeActions()` turns i
 
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
-*`B`: number of cameras, `H × W`: input resolution, `h × w`: feature map size, `D`: embedding dimension (512), `Dh`: head dimension (64), `T`, `Tk`: number of encoder tokens (`encoderTokens()`), `C`: chunk length, `S`: state dimension, `A`: action dimension.*
+*`B`: number of cameras, `H × W`: input resolution, `h × w`: feature map size, `D`: embedding dimension (512), `Dh`: head dimension (64), `T` and `Tk`: number of encoder tokens (`encoderTokens()`), `C`: chunk length, `S`: state dimension, `A`: action dimension.*
 
 ### Model architecture
 
@@ -94,12 +93,12 @@ decoder - decoderNorm - actionHead - output("outActions");
 
 - **State**: `latentStateProj` projects the state `[1, S]` to `[1, 2D]`, and `splitLatentState` splits it into `[2, D]`. The first row is the latent token and the second the state token. The latent is zero at inference, so the latent token is the bias the loader put in.
 - **Images**: `imageEncoder` (ResNet-18) processes the `B` cameras as a batch, turning `[B, 3, H, W]` into `[B, 512, h, w]`. `flatten`, `transpose` and `imageProj` turn each cell into a token, `[B, h*w, D]`, and `mergeCameras` joins the cameras in order into `[B*h*w, D]`.
-- **Encoder**: `catTokens` puts the image tokens after the latent and state tokens to form `[2 + B*h*w, D]`, and 4 `EncoderBlock`s process it in order.
+- **Encoder**: `catTokens` puts the image tokens after the latent token and the state token to form `[2 + B*h*w, D]`, and 4 `EncoderBlock`s process it in order.
 - **Decoder**: `DecoderBlock` cross-attends to the encoder output (`memory`), and `decoderNorm` and `actionHead` produce the action chunk `[C, A]`. `query` is the `decoderQuery` `[8, C, Dh]` the loader precomputes, which `predict()` feeds on every call.
 
 ### NodeGroup
 
-ACT uses these [node groups](../03-usage/node-group.md). `EncoderBlock` and `DecoderBlock` are in [`models/production/act/groups/`](../../../models/production/act/groups/); the rest are [shared groups](../../../vai/groups/).
+ACT uses these node groups. `EncoderBlock` and `DecoderBlock` are in [`models/production/act/groups/`](../../../models/production/act/groups/); the rest are [shared groups](../../../vai/groups/).
 `ResNet18` stacks `BasicBlock` groups, `EncoderBlock` contains `MultiHeadAttention` and `FeedForward`, and `DecoderBlock` contains `FeedForward`.
 
 #### ResNet18
@@ -133,19 +132,21 @@ input -            mhAttn - norm1 -            ffn - norm2;
 input - "residual"/mhAttn;  norm1 - "residual"/ffn;
 ```
 
-Instead of a separate `Add`, the last projections of `mhAttn` and `ffn` accept the residual through `acceptResidual` and add it, and `norm1` and `norm2` normalize the sums.
+Instead of a separate `Add`, the last projections of `mhAttn` and `ffn` take the residual through their `residual` slot and add it, and `norm1` and `norm2` normalize the sums.
 
 #### MultiHeadAttention
 
-`EncoderBlock`'s `mhAttn` is `MultiHeadAttention<Fused>`. It computes Q, K and V with a single projection whose weight is `[3D, D]`, then cuts them into three pieces along the head axis.
+`EncoderBlock`'s `mhAttn` is `MultiHeadAttention<Fused>`. It computes Q, K and V with a single projection whose weight is `[3D, D]`. `attn` reads Q, and `cacheMgr` K and V, where each sits in the projection's token rows.
 
 ```cpp
-projQKV - splitHeads - perQKV - sliceQ - normQ - ropeQ - "Q"/attn;
-perQKV - sliceK - normK - ropeK - "K"/attn;
-perQKV - sliceV                 - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-ACT uses neither QK normalization nor RoPE, so `normQ`, `normK`, `ropeQ` and `ropeK` are not created.
+ACT uses neither QK normalization, RoPE nor a KV cache, so `normQK` is not created, and `cacheMgr` only lays K and V out for `attn`.
 
 DETR adds the position to Q and K only, which read `x + pos`, while V reads `x`. Since `(x + pos)Wᵀ + b = xWᵀ + (b + pos·Wᵀ)`, the loader makes `projQKV`'s bias a `[T, 3D]` matrix of per-token rows with `pos·Wᵀ` already added to the Q and K parts. One projection then reads `x` alone and produces all three. There is no KV cache and no mask, so every token attends to every other.
 
@@ -164,13 +165,14 @@ Of ACT's one decoder block, only the cross-attention and the FFN are in the grap
 ```cpp
 query                                      - "Q"/attn;
 memory - projKV - splitKV - perKV - sliceK - "K"/attn;
-perKV - sliceV - "V"/attn - mergeOut - projOut - norm1 -            ffn - norm2;
-                                                 norm1 - "residual"/ffn;
-// projKV [Tk, 2D] -> splitKV [Tk, 16, 64] -> perKV [16, Tk, 64] -> sliceK/V [8, Tk, 64]
+                            perKV - sliceV - "V"/attn - mergeOut - projOut;
+projOut - norm1 -            ffn - norm2;
+          norm1 - "residual"/ffn;
+// projKV [Tk, 2D] -> splitKV [Tk, 16, 64] -> perKV [16, Tk, 64] -> sliceK / sliceV [8, Tk, 64]
 // attn [C, 8, 64] -> mergeOut [C, D]
 ```
 
-- `projKV` projects K and V at once. As in the encoder, the position is already added to the bias of its K half.
+- `projKV` projects K and V at once. As in the encoder, the position is already added to the bias of its K half. `perKV` lays both out head-major, and `sliceK` and `sliceV` take K's and V's heads apart without a copy.
 - The decoder's input is zeros, so the self-attention and the norm ahead of the cross-attention depend on the weights alone. The loader computes their output `x1` once, projects `x1` plus the query positions into `query`, and adds `x1` (the cross-attention's residual) into `projOut`'s bias.
 
 ### Nodes used
@@ -182,6 +184,7 @@ perKV - sliceV - "V"/attn - mergeOut - projOut - norm1 -            ffn - norm2;
 [`Linear`](../06-nodes.md#linear),
 [`Concat`](../06-nodes.md#concat),
 [`Slice`](../06-nodes.md#slice),
+[`CacheManager`](../06-nodes.md#cachemanager),
 [`Attention`](../06-nodes.md#attention),
 [`LayerNorm`](../06-nodes.md#layernorm),
 [`Identity`](../06-nodes.md#identity)
@@ -224,7 +227,7 @@ The loader supports the following.
 ### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/act/lerobot-weights.h`](../../../models/production/act/lerobot-weights.h).
-Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/act/" + modelCfg.variant`). For distribution tags, see [Writing the weight-loading function in Writing custom models](../contributing/models.md#33-writing-the-weight-loading-function).
+Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/act/" + modelCfg.variant`).
 
 ```cpp
 loadWeights<"lerobot">(net);

@@ -44,8 +44,8 @@ struct EncoderLayer : public vai::NodeGroup
             .headDim = config.headDim,
             .numQHeads = config.numHeads,
             .posCfg = node::Add::Config{ .constantIn1 = true } })
-    , norm1({ .eps = config.eps })
-    , norm2({ .eps = config.eps })
+    , norm1({ .eps = config.eps, .inPlace = true })
+    , norm2({ .eps = config.eps, .inPlace = true })
     , fc1({ .inDim = config.embedDim, .outDim = config.ffnHiddenDim })
     , fc2({ .inDim = config.ffnHiddenDim, .outDim = config.embedDim })
     , gelu({ .actType = vai::ActType::GeluTanh })

@@ -17,6 +17,7 @@
 
 !external/
 !external/**
+external/eha/
 
 !models/
 !models/**
@@ -44,6 +45,9 @@ benchmarks/yolov8/
 !data/images/cam_right_wrist.jpg
 !data/images/paper_captured0.jpg
 !data/images/dog.jpg
+
+!data/audio/
+!data/audio/jfk.wav
 
 !docs/
 !docs/**

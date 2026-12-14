@@ -49,20 +49,21 @@ void usage(const char* argv0)
     fprintf(
         stderr,
         "  --engineDir    prebuilt Edge-LLM engines (default: PI05_ENGINE_DIR or %s)\n",
-        (common::vlaConfigs::openpiLibero.dataDir() / "engines").string().c_str());
+        (common::vlaConfigs::lerobotLibero.dataDir() / "engines").string().c_str());
     fprintf(stderr, "  EDGELLM_PLUGIN_PATH overrides the Edge-LLM plugin library\n");
     fprintf(stderr, "  --showActions  print the first five actions after the table\n");
     fprintf(
         stderr,
         "  --atol/--rtol  tolerances against %s (default: 0.002 / 0.001)\n",
-        common::vlaConfigs::openpiLibero.referencePath().string().c_str());
+        common::vlaConfigs::lerobotLibero.referencePath().string().c_str());
 }
 
 
 int main(int argc, char** argv)
 {
-    // Edge-LLM serves openpi's pi05_libero, as its pi0.5 guide builds it.
-    const common::VlaConfig& config = common::vlaConfigs::openpiLibero;
+    // The checkpoint's own policy, as the other comparisons run it. Edge-LLM exports pi05_libero at
+    // 10 actions, so its engines must be exported at the checkpoint's 50.
+    const common::VlaConfig& config = common::vlaConfigs::lerobotLibero;
     VLABenchOptions options;
     const char* engineDir = std::getenv("PI05_ENGINE_DIR");
 

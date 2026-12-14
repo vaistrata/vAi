@@ -10,10 +10,11 @@
                                     .chw();
     Tensor image = Tensor({3, 896, 896}).setFloats(pixels);
 
-  resize() and letterbox() run in call order. normalize(), standardize(), bgr()
-  and chw() describe the output, so where and how often they are called does not
-  matter; they ride on the writes of the last resize or letterbox, and
-  without one a single pass turns the decoded bytes into the output.
+  resize(), resizeShorter(), letterbox() and centerCrop() run in call order.
+  normalize(), standardize(), bgr() and chw() describe the output, so where and
+  how often they are called does not matter; they ride on the writes of the last
+  resize or letterbox, and without one a single pass turns the decoded bytes into
+  the output.
 
   The steps only record; converting to std::vector<float> runs them. Pixels are RGB,
   HWC and 0~255 unless bgr(), chw(), normalize() or standardize() says otherwise,
@@ -32,12 +33,24 @@
 
 namespace vai::utils {
 
-enum class Resize
-{
-    Bilinear,                   // half-pixel centres, as cv2 and torchvision without antialias
-    BilinearAlignCorners,       // corner pixels map to corner pixels
-    BilinearAntialias,          // Pillow: 22-bit integer coefficients, rounded to 0~255 after each axis
-    BilinearAntialiasInt16,     // torchvision uint8 antialias: as above, coefficients capped to fit int16
+// Each mode reproduces one reference resampler, named by what it matches.
+enum class Resize {
+    // torch F.interpolate / cv2 on a float image: fixed taps, float arithmetic.
+    Nearest,                // floor(i * scale), as torch's nearest and cv2 INTER_NEAREST
+    Bilinear,               // half-pixel centres, as cv2 and torchvision without antialias
+    BilinearAlignCorners,   // corner pixels map to corner pixels
+    Bicubic,                // torch bicubic without antialias: Keys a = -0.75, borders clamped
+
+    // Pillow / torchvision on uint8: the kernel widens with the downscale, fixed-point
+    // coefficients, rounded to 0~255 after each axis.
+    BilinearAntialias,        // Pillow BILINEAR, 22-bit coefficients
+    BilinearAntialiasInt16,   // torchvision uint8 antialias: as above, coefficients capped to fit int16
+    BicubicAntialias,         // Pillow BICUBIC, Keys a = -0.5
+    BicubicAntialiasInt16,    // torchvision uint8 antialias, bicubic
+    LanczosAntialias,         // Pillow LANCZOS, three lobes
+
+    // cv2 on uint8, rounded to 0~255 once.
+    Area,   // cv2 INTER_AREA: covered pixels averaged when both axes shrink, else area-weighted bilinear
 };
 
 enum class Align
@@ -57,6 +70,34 @@ struct ImageGeometry
     float padY = 0.0f;
 };
 
+// width x height in pixels; one value makes a square, so a step takes 224 or { 320, 180 }.
+struct ImageSize
+{
+    uint32_t width = 0;
+    uint32_t height = 0;
+
+    constexpr ImageSize() = default;
+    constexpr ImageSize(uint32_t size)
+    : width(size)
+    , height(size)
+    {
+    }
+    constexpr ImageSize(uint32_t width, uint32_t height)
+    : width(width)
+    , height(height)
+    {
+    }
+};
+
+// A rectangle of an image, in pixels.
+struct Window
+{
+    uint32_t x = 0;
+    uint32_t y = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
 
 class ImageProcessor
 {
@@ -70,17 +111,43 @@ public:
     // l-value and a temporary chain as an r-value, so the conversion below
     // knows whether it may take the buffer.
 
-    // Squashes the image to size x size, ignoring the aspect ratio.
-    auto&& resize(this auto&& self, uint32_t size, Resize mode = Resize::Bilinear)
+    // Squashes the image to size, ignoring the aspect ratio.
+    auto&& resize(this auto&& self, ImageSize size, Resize mode = Resize::Bilinear)
     {
-        self.recordResize(size, mode);
+        self.recordResize(size.width, size.height, mode);
         return std::forward<decltype(self)>(self);
     }
 
-    // Scales the longer side to size and fills the rest of the square with padValue.
-    auto&& letterbox(this auto&& self, uint32_t size, Align align, float padValue, Resize mode = Resize::Bilinear)
+    // Scales the shorter side to size and the longer one by the same ratio, truncated
+    // as torchvision's Resize(int) and HF's shortest_edge do.
+    auto&& resizeShorter(this auto&& self, uint32_t size, Resize mode = Resize::Bilinear)
     {
-        self.recordLetterbox(size, align, padValue, mode);
+        self.recordResizeShorter(size, mode);
+        return std::forward<decltype(self)>(self);
+    }
+
+    // Scales the image to fit inside size, its aspect kept, and fills the rest with padValue.
+    auto&& letterbox(
+        this auto&& self, ImageSize size, Resize mode = Resize::Bilinear, Align align = Align::Center,
+        float padValue = 0.0f)
+    {
+        self.recordLetterbox(size.width, size.height, mode, align, padValue);
+        return std::forward<decltype(self)>(self);
+    }
+
+    // Keeps the size rectangle at the centre, its offset rounded down as HF's
+    // center_crop does.
+    auto&& centerCrop(this auto&& self, ImageSize size)
+    {
+        self.recordCenterCrop(size.width, size.height);
+        return std::forward<decltype(self)>(self);
+    }
+
+    // Keeps factor of each side at the centre, each truncated as Isaac-GR00T's
+    // FractionalCenterCrop does.
+    auto&& centerCropByFactor(this auto&& self, double factor)
+    {
+        self.recordCenterCrop(uint32_t(self.width * factor), uint32_t(self.height * factor));
         return std::forward<decltype(self)>(self);
     }
 
@@ -119,20 +186,28 @@ public:
 
     const ImageGeometry& geometry() const { return imageGeometry; }
 
+    // The output's size after the steps recorded so far.
+    uint32_t outputWidth() const { return width; }
+    uint32_t outputHeight() const { return height; }
+
 private:
     struct Resample
     {
         uint32_t width;             // the resized image
         uint32_t height;
-        uint32_t canvas;            // square it sits in, 0 for none
+        Window keep;                // the part of it written, narrowed by a crop after it
+        uint32_t canvasWidth;       // the rectangle it sits in, 0 for none
+        uint32_t canvasHeight;
         uint32_t padX;
         uint32_t padY;
         float padValue;
         Resize mode;
     };
 
-    void recordResize(uint32_t size, Resize mode);
-    void recordLetterbox(uint32_t size, Align align, float padValue, Resize mode);
+    void recordResize(uint32_t width, uint32_t height, Resize mode);
+    void recordResizeShorter(uint32_t size, Resize mode);
+    void recordLetterbox(uint32_t canvasWidth, uint32_t canvasHeight, Resize mode, Align align, float padValue);
+    void recordCenterCrop(uint32_t cropWidth, uint32_t cropHeight);
     void recordNormalize(float min, float max);
     void recordStandardize(const std::array<float, 3>& mean, const std::array<float, 3>& std);
     void recordBgr();
@@ -159,6 +234,7 @@ private:
     std::array<float, 4> normStd{};
     uint32_t bufWidth;              // size of the image held now
     uint32_t bufHeight;
+    Window view;                    // the part of it the next pass reads, narrowed by a crop
     uint32_t width;                 // size after every recorded step
     uint32_t height;
     uint32_t channels;

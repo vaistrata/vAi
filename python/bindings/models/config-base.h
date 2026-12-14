@@ -92,23 +92,12 @@ void checkLanguageConfig(const Config& c, const std::string& who)
     if constexpr (requires { c.trf; })
         checkTransformerConfig(c.trf, who, "config.trf");
     else
-        checkTransformerConfig(c.languageTrf, who, "config.language_trf");
+        checkTransformerConfig(c.language, who, "config.language_trf");
     if (c.vocabSize == 0)
         configError(who, "config.vocab_size must be >= 1");
     if constexpr (requires { c.maxTrainedContext; })
         if (c.maxTrainedContext == 0)
             configError(who, "config.max_trained_context must be >= 1: the KV cache is clamped to it");
-}
-
-// The towers here carry a position table of num_patches rows, so the image
-// size is fixed.
-inline void checkVisionConfig(const VisionTransformerConfig& v, const std::string& who, const std::string& path)
-{
-    if (v.imageChannels == 0)
-        configError(who, path + ".image_channels must be >= 1");
-    if (v.patchSize == 0 || v.imageSize < v.patchSize)
-        configError(who, path + ".image_size must hold at least one patch_size patch");
-    checkTransformerConfig(v, who, path);
 }
 
 }   // namespace pyvai

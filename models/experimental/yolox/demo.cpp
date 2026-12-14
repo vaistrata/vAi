@@ -121,7 +121,7 @@ int main(int argc, char** argv)
     for (const auto& path : paths)
     {
         utils::ImageProcessor image(path);
-        image.letterbox(sz, utils::Align::TopLeft, 114.0f).bgr().chw();
+        image.letterbox(sz, utils::Resize::Bilinear, utils::Align::TopLeft, 114.0f).bgr().chw();
         const std::vector<float>& data = image;
         pixels.insert(pixels.end(), data.begin(), data.end());
         geometry.push_back(image.geometry());

@@ -52,7 +52,7 @@ struct ActionTransformerBlock : public vai::NodeGroup
                   { { .start = 3 } },
                   { { .start = 4 } },
                   { { .start = 5 } } }, }
-    , norm1({ .eps = config.base.normEps, .coeffsAsInputs = true })
+    , norm1({ .eps = config.base.normEps })
     , mhAttn({
           .embedDim = config.base.embedDim,
           .headDim = config.base.headDim,
@@ -63,8 +63,7 @@ struct ActionTransformerBlock : public vai::NodeGroup
           .qkNormEps = config.base.withQkNorm ? config.base.normEps : 0.0f,
           .ropeCfg = config.base.ropeCfg,
       })
-    , fma1({ .scaleAsInput = true, .shiftAsInput = true })
-    , norm2({ .eps = config.base.normEps, .coeffsAsInputs = true })
+    , norm2({ .eps = config.base.normEps })
     , ffn({
           .inDim = config.base.embedDim,
           .hiddenDim = config.base.ffnHiddenDim,
@@ -72,7 +71,6 @@ struct ActionTransformerBlock : public vai::NodeGroup
           .actType = config.base.ffnActType,
           .fuseGlu = config.base.ffnFuseGlu,
       })
-    , fma2({ .scaleAsInput = true, .shiftAsInput = true })
     {
         // clang-format off
         cond - condRows[0] - "scale"/norm1;
@@ -119,7 +117,7 @@ struct ActionDecoder : public vai::NodeGroup
     };
 
     ActionDecoder(Config config)
-    : finalNorm({ .eps = config.base.normEps, .coeffsAsInputs = true })
+    : finalNorm({ .eps = config.base.normEps, .inPlace = true })
     {
         const uint32_t L = config.base.nBlocks;
         VAI_ASSERT(L >= 1);
@@ -154,12 +152,6 @@ struct ActionDecoder : public vai::NodeGroup
         defineSlot("in0", blocks[0].slot("in0"));
         defineSlot("cond", cond.slot("in0"));
         defineSlot("out0", finalNorm.slot("out0"));
-    }
-
-    void setKvCacheCounter(eva::Buffer buffer)
-    {
-        for (auto& block : blocks)
-            block.mhAttn.setKvCacheCounter(buffer);
     }
 };
 

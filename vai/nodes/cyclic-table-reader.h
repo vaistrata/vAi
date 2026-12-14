@@ -13,7 +13,8 @@ namespace vai::node {
 
   Run k after rewind() copies row k % numRows, so a loop whose per-step
   values depend on the step alone (e.g. pi0.5's adaRMS modulation) reads them
-  with no host write. rewind() starts over.
+  with no host write. rewind() starts over; runs in whole cycles of numRows
+  need none.
 =============================================================================*/
 class CyclicTableReader : public vai::Node
 {
@@ -46,9 +47,9 @@ private:
 inline CyclicTableReader::CyclicTableReader(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
-    addSlot("table", NodeSlot::persistent);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
+    addSlot("table", NodeSlot::Persistent);
 
     VAI_ASSERT(config_.numRows >= 1);
 

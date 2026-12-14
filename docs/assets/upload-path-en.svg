@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1030 140" width="1030" height="140"
+     font-family="Archivo, ui-sans-serif, system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif"
+     role="img" aria-label="Input upload path. Host data in TensorData is copied by CPU memcpy into a HOST_VISIBLE Staging Buffer, then by GPU copyBuffer into a DEVICE_LOCAL Device Buffer used by GPU computation.">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#948c8a"/>
+    </marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#db6253"/>
+    </marker>
+    <style>
+      .t      { font-size: 16px; font-weight: 600; fill: #ede7e4; text-anchor: middle; }
+      .tc     { font-size: 16px; fill: #bfb7b4; text-anchor: middle; }
+      .d      { font-size: 13px; fill: #948c8a; text-anchor: middle; }
+      .m      { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 13px; fill: #948c8a; text-anchor: middle; }
+      .call   { fill: #161514; stroke: #403c3b; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .caller { fill: #0e0d0d; stroke: #948c8a; stroke-width: 1.5; }
+      .step   { fill: #201e1d; stroke: #db6253; stroke-width: 1.5; }
+      .tensor { fill: #0e0d0d; stroke: #948c8a; stroke-width: 1.5; }
+      .branch { fill: #221412; stroke: #db6253; stroke-width: 2; }
+      .gpu    { fill: #221412; stroke: #f58476; stroke-width: 1.5; stroke-dasharray: 5 3; }
+      .note   { fill: #221412; stroke: #441f1a; stroke-width: 1; }
+      .frame  { fill: none; stroke: #403c3b; stroke-width: 1.5; }
+      .wire   { stroke: #948c8a; stroke-width: 1.5; fill: none; }
+      .dash   { stroke: #948c8a; stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+      .wgpu   { stroke: #db6253; stroke-width: 1.5; fill: none; }
+      .life   { stroke: #403c3b; stroke-width: 1.5; stroke-dasharray: 4 4; fill: none; }
+      .slot   { fill: #db6253; }
+      .el     { font-size: 13px; fill: #bfb7b4; }
+      .elm    { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 13px; fill: #bfb7b4; }
+      .elg    { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 13px; fill: #db6253; }
+      .label  { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 14px; fill: #ede7e4; }
+      .lg     { font-size: 14px; fill: #bfb7b4; }
+    </style>
+  </defs>
+  <rect class="step" x="10" y="20" width="150" height="64" rx="4"/>
+  <text class="t" x="85.0" y="46">TensorData</text>
+  <text class="d" x="85.0" y="68">Host data</text>
+  <rect class="step" x="290" y="20" width="150" height="64" rx="4"/>
+  <text class="t" x="365.0" y="46">Staging Buffer</text>
+  <text class="m" x="365.0" y="68">HOST_VISIBLE</text>
+  <rect class="step" x="570" y="20" width="150" height="64" rx="4"/>
+  <text class="t" x="645.0" y="46">Device Buffer</text>
+  <text class="m" x="645.0" y="68">DEVICE_LOCAL</text>
+  <rect class="gpu" x="850" y="28" width="172" height="48" rx="24.0"/>
+  <text class="t" x="936.0" y="57">GPU computation</text>
+  <polyline class="wire" points="160,52.0 288,52.0" marker-end="url(#a)"/>
+  <text class="elm" x="224" y="44.0" text-anchor="middle">CPU memcpy</text>
+  <polyline class="wgpu" points="440,52.0 568,52.0" marker-end="url(#g)"/>
+  <text class="elg" x="504" y="44.0" text-anchor="middle">GPU copyBuffer</text>
+  <polyline class="wgpu" points="720,52.0 848,52.0" marker-end="url(#g)"/>
+  <polyline class="wire" points="10,120 46,120" marker-end="url(#a)"/>
+  <text class="lg" x="58" y="125">Done by the CPU</text>
+  <polyline class="wgpu" points="215.60000000000002,120 251.60000000000002,120" marker-end="url(#g)"/>
+  <text class="lg" x="263.6" y="125">Done by the GPU</text>
+  <rect class="gpu" x="421.20000000000005" y="110" width="38" height="20" rx="10"/>
+  <text class="lg" x="469.20000000000005" y="125">GPU computation</text>
+</svg>

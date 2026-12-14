@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 270" width="1010" height="270"
+     font-family="Archivo, ui-sans-serif, system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif"
+     role="img"
+     aria-label="Graph in which the input token ID tensor passes through the embedding node, the decoder node group, the lmHead node and the topkSampling node inside the Llama model (NeuralNet) and becomes the next token ID tensor">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#948c8a"/>
+    </marker>
+    <style>
+      .name   { font-size: 17px; font-weight: 600; fill: #ede7e4; text-anchor: middle; }
+      .type   { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 13px; fill: #948c8a; text-anchor: middle; }
+      .net    { fill: #161514; stroke: #403c3b; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .tensor { fill: #0e0d0d; stroke: #948c8a; stroke-width: 1.5; }
+      .node   { fill: #201e1d; stroke: #db6253; stroke-width: 1.5; }
+      .group  { fill: #221412; stroke: #db6253; stroke-width: 2; }
+      .stack  { fill: #221412; stroke: #9d3c30; stroke-width: 1.5; }
+      .wire   { stroke: #948c8a; stroke-width: 1.5; fill: none; }
+      .label  { font-size: 16px; font-weight: 600; fill: #ede7e4; }
+      .lg     { font-size: 14px; fill: #bfb7b4; }
+      .lg-t   { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 14px; fill: #ede7e4; }
+    </style>
+  </defs>
+
+  <!-- ── NeuralNet container ── -->
+  <rect class="net" x="186" y="30" width="634" height="166" rx="10"/>
+  <text x="206" y="60"><tspan class="label">Llama model</tspan><tspan class="lg-t" dx="10" fill="#948c8a">NeuralNet</tspan></text>
+
+  <!-- ── Input tensor ── -->
+  <rect class="tensor" x="10" y="96" width="150" height="64" rx="32"/>
+  <text class="name" x="85" y="124">Input token IDs</text>
+  <text class="type" x="85" y="146">Tensor</text>
+
+  <!-- ── embedding: Node ── -->
+  <rect class="node" x="206" y="96" width="120" height="64" rx="4"/>
+  <text class="name" x="266" y="124">embedding</text>
+  <text class="type" x="266" y="146">Node</text>
+
+  <!-- ── decoder: NodeGroup (stacked cards show a bundle) ── -->
+  <rect class="stack" x="370" y="84" width="108" height="64" rx="4"/>
+  <rect class="stack" x="362" y="90" width="124" height="64" rx="4"/>
+  <rect class="group" x="354" y="96" width="140" height="64" rx="4"/>
+  <text class="name" x="424" y="124">decoder</text>
+  <text class="type" x="424" y="146">NodeGroup</text>
+
+  <!-- ── lmHead: Node ── -->
+  <rect class="node" x="522" y="96" width="110" height="64" rx="4"/>
+  <text class="name" x="577" y="124">lmHead</text>
+  <text class="type" x="577" y="146">Node</text>
+
+  <!-- ── topkSampling: Node ── -->
+  <rect class="node" x="660" y="96" width="140" height="64" rx="4"/>
+  <text class="name" x="730" y="124">topkSampling</text>
+  <text class="type" x="730" y="146">Node</text>
+
+  <!-- ── Output tensor ── -->
+  <rect class="tensor" x="846" y="96" width="154" height="64" rx="32"/>
+  <text class="name" x="923" y="124">Next token IDs</text>
+  <text class="type" x="923" y="146">Tensor</text>
+
+  <!-- ── Connections ── -->
+  <line class="wire" x1="160" y1="128" x2="204" y2="128" marker-end="url(#arrow)"/>
+  <line class="wire" x1="326" y1="128" x2="352" y2="128" marker-end="url(#arrow)"/>
+  <line class="wire" x1="494" y1="128" x2="520" y2="128" marker-end="url(#arrow)"/>
+  <line class="wire" x1="632" y1="128" x2="658" y2="128" marker-end="url(#arrow)"/>
+  <line class="wire" x1="800" y1="128" x2="844" y2="128" marker-end="url(#arrow)"/>
+
+  <!-- ── Legend ── -->
+  <rect class="tensor" x="10" y="232" width="38" height="20" rx="10"/>
+  <text x="58" y="247"><tspan class="lg-t">Tensor</tspan><tspan class="lg" dx="8">Data</tspan></text>
+
+  <rect class="node" x="200" y="232" width="38" height="20" rx="3"/>
+  <text x="248" y="247"><tspan class="lg-t">Node</tspan><tspan class="lg" dx="8">One operation</tspan></text>
+
+  <rect class="stack" x="446" y="226" width="26" height="20" rx="3"/>
+  <rect class="group" x="440" y="232" width="38" height="20" rx="3"/>
+  <text x="488" y="247"><tspan class="lg-t">NodeGroup</tspan><tspan class="lg" dx="8">Bundle of nodes</tspan></text>
+
+  <rect class="net" x="730" y="232" width="38" height="20" rx="3"/>
+  <text x="778" y="247"><tspan class="lg-t">NeuralNet</tspan><tspan class="lg" dx="8">Model</tspan></text>
+</svg>

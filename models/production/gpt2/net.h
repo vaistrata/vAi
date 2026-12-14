@@ -12,7 +12,6 @@
 #include "vai/nodes/token-embedding.h"
 #include "vai/groups/transformer.h"
 #include <algorithm>
-#include <cstdlib>
 
 
 namespace model::production::gpt2 {
@@ -21,15 +20,13 @@ namespace model::production::gpt2 {
 using Transformer = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
 
 
-/////////////////////////////////////////////////////////////////////////////////////////
-// ModelConfig - GPT-2 (124M / 355M / 774M / 1.5B)
-/////////////////////////////////////////////////////////////////////////////////////////
 struct ModelConfig
 {
-    const char* variant;   // checkpoint folder under data/
-    vai::TransformerConfig trf;
+    const char* variant;                 // checkpoint folder under data/ckpts/gpt2/openai/
     uint32_t vocabSize = 50257;
-    uint32_t maxTrainedContext = 1024;
+    uint32_t maxTrainedContext = 1024;   // the trained context, which caps the KV cache
+
+    vai::TransformerConfig trf;   // the decoder
 
     static constexpr ModelConfig _124M() { return { .variant = "124M", .trf = lm(12, 768) }; }
     static constexpr ModelConfig _355M() { return { .variant = "355M", .trf = lm(24, 1024) }; }
@@ -45,8 +42,6 @@ private:
             .nBlocks = nBlocks,
             .embedDim = embedDim,
             .headDim = 64,
-            .numQHeads = embedDim / 64,
-            .numKVHeads = embedDim / 64,
             .ffnHiddenDim = embedDim * 4,
             .ffnActType = vai::ActType::GeluTanh,
         };
@@ -72,7 +67,6 @@ struct Net : public vai::NeuralNet
     vai::node::Linear lmHead;
     vai::node::TopKSampling topkSampling;
 
-    eva::Buffer kvCacheCounter;
     eva::Buffer causalMask;
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
@@ -99,15 +93,13 @@ struct Net : public vai::NeuralNet
         input("inTokenIds") - embedding - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
 
-        kvCacheCounter = vai::createKvCacheCounter(device());
-        embedding.setKvCacheCounter(kvCacheCounter);
-        decoder.setKvCacheCounter(kvCacheCounter);
+        // The position table offsets by the tokens ahead of this forward: the first block's count,
+        // which its cacheMgr advances only after the table has run.
+        embedding.setKvCacheCounter(decoder.kvCacheCounter());
 
         causalMask = vai::createCausalMask(device(), 1);
         decoder.setCausalMask(causalMask);
     }
-
-    uint32_t tokensSoFar_ = 0;
 
     // Input: promptTokenIds [T].
     // Output: nextTokenId [1], the first generated token.
@@ -126,20 +118,14 @@ struct Net : public vai::NeuralNet
 
     void resetCache()
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
-        tokensSoFar_ = 0;
-        *(uint32_t*)kvCacheCounter.map() = 0;
+        sync();   // The GPU may still be reading the caches' counts.
+        decoder.resetCache();
     }
 
 private:
+    // Each call continues after the cached tokens: the caches advance their counts on the GPU.
     void step(const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
-        sync();   // The GPU may still be reading kvCacheCounter.
-
-        *(uint32_t*)kvCacheCounter.map() = tokensSoFar_;
-        tokensSoFar_ += inTokenIds.shape()[0];
-
-        topkSampling.setUniform((float)std::rand() / ((float)RAND_MAX + 1.0f));
         (*this)({ { "inTokenIds", inTokenIds } }, { { "nextTokenId", nextTokenId } }, false);
     }
 };
@@ -147,4 +133,4 @@ private:
 
 }   // namespace model::production::gpt2
 
-#endif
+#endif   // PRODUCTION_GPT2_NET_H

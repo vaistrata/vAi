@@ -9,21 +9,22 @@
 ```cpp
 namespace pi0 = model::production::pi0;
 
-auto modelCfg = pi0::ModelConfig::_3B();
+auto modelCfg = pi0::ModelConfig::get();
 
 pi0::Net net({
     .wDefaultDtype = Dtype::Fp16,
-}, modelCfg);
+}, modelCfg, {
+    .numCameras = 3,
+});
 ```
 
 ### NeuralNetConfig
 
 π0는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터와 스텝별 시간 테이블(`stepTimeBias`)만 fp32로 읽습니다. 행동 출력(`velocityHead`)은 `oDefaultDtype`과 상관없이 fp32로 고정합니다.
-세부사항은 [신경망](../03-usage/neural-net.md) 참조.
 
 ### ModelConfig
 
-팩토리는 `_3B()` 하나이고, `variant`는 `"3B"`입니다.
+팩토리는 `get()` 하나이고, `variant`는 `"3B"`입니다.
 
 | 필드 | 값 | 설명 |
 |---|---|---|
@@ -33,15 +34,15 @@ pi0::Net net({
 | `actionDim` | 32 | 행동 하나의 차원. 상태도 같은 폭으로 패딩 |
 | `actionChunk` | 50 | 한 청크에 담기는 행동 수 |
 
-`visionTrf`는 [`models/common.h`](../../../models/common.h)의 `so400m14(224)`가 만드는 `VisionTransformerConfig`이고, `languageTrf`와 `actionTrf`는 `gemma("2B")`, `gemma("300M")`이 만드는 `TransformerConfig`입니다.
+`vision`은 [`models/common.h`](../../../models/common.h)의 `so400m()`이 만드는 `TransformerConfig`이고, `imageSize` 224 정사각형을 `patchSize` 14 패치로 읽습니다. `language`와 `action`은 `gemma("2B")`, `gemma("300M")`이 만드는 `TransformerConfig`입니다.
 
 | 멤버 | `nBlocks` | `embedDim` | `headDim` | `numQHeads` | `numKVHeads` | `ffnHiddenDim` |
 |---|---|---|---|---|---|---|
-| `visionTrf` (SigLIP So400m/14) | 27 | 1152 | 72 | 16 | 16 | 4304 |
-| `languageTrf` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
-| `actionTrf` (Gemma 300M) | 18 | 1024 | 256 | 8 | 1 | 4096 |
+| `vision` (SigLIP So400m) | 27 | 1152 | 72 | 16 | 16 | 4304 |
+| `language` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
+| `action` (Gemma 300M) | 18 | 1024 | 256 | 8 | 1 | 4096 |
 
-`languageTrf`와 `actionTrf`는 폭만 다르고 블록 수, `headDim`, KV 헤드 수가 같아서, 두 스택이 블록마다 하나의 KV 캐시를 함께 씁니다. `maxContext()`는 KV 캐시가 담는 최대 위치 수로, 카메라 3대의 이미지 토큰(3 × 256), 지시문 48개, 상태 토큰 1개, 행동 50개를 더한 867입니다.
+`language`와 `action`은 폭만 다르고 블록 수, `headDim`, KV 헤드 수가 같아서, 두 스택이 블록마다 하나의 KV 캐시를 함께 씁니다. KV 캐시는 `RuntimeConfig::numCameras`대 카메라의 이미지 토큰(대당 256), 지시문 48개, 상태 토큰 1개, 행동 청크 하나를 담습니다. 카메라 3대와 학습된 50개 청크면 867입니다.
 
 ### RuntimeConfig
 
@@ -56,7 +57,7 @@ pi0::Net net({
 
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은 [노드](../03-usage/node.md)와 [노드그룹](../03-usage/node-group.md) 문서를 참조.
+vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다.
 
 *`B`: 카메라 수, `T` 지시문 토큰 수, `D` 언어 임베딩 차원(2048), `Da` 행동 임베딩 차원(1024), `A` 행동 차원(32), `C` 청크 길이(50).*
 
@@ -64,7 +65,7 @@ vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은
 
 ```cpp
 input("inImages") - patchEmbed - visionEncoder - projector - mergeCameras - "in0"/catCamsPrompt;
-input("inPromptTokens")                                     - promptEmbed - "in1"/catCamsPrompt;
+input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
 catCamsPrompt - languageEncoder;
 
 input("inState") - stateProj - output("outStateToken");
@@ -110,7 +111,7 @@ blocks.back() - finalNorm;
 체크포인트의 `action_time_mlp_in`은 `[행동 임베딩, 시간 임베딩]`을 이어 받는 `[Da, 2Da]` 투영입니다. 로더가 이를 입력 방향으로 둘로 나눕니다.
 
 - 행동 절반은 `actionTimeIn`의 가중치 `[Da, Da]`가 됩니다.
-- 시간 절반과 bias는 스텝 `k`마다 `W_t · emb(t_k) + b`(`t_k = 1 - k / denoiseSteps`)를 미리 계산해 `stepTimeBias`([`CyclicTableReader`](../06-nodes.md#cyclictablereader))의 테이블 `[denoiseSteps, 1, Da]`에 넣습니다.
+- 시간 절반과 bias는 스텝 `k`마다 `W_t · emb(t_k) + b`(`t_k = 1 - k / denoiseSteps`)를 미리 계산해 `stepTimeBias`(`CyclicTableReader`)의 테이블 `[denoiseSteps, 1, Da]`에 넣습니다.
 
 `stepTimeBias`는 실행될 때마다 다음 행을 내보내므로, decode 루프가 호스트에서 시간 값을 쓰지 않아도 스텝마다 맞는 시간 항이 들어갑니다.
 
@@ -125,10 +126,10 @@ blocks.back() - finalNorm;
 
 ### NodeGroup
 
-π0가 사용하는 [노드그룹](../03-usage/node-group.md)입니다. 모두 [공통 그룹](../../../vai/groups/)에 있습니다.
-`Transformer`가 `TransformerBlock`를 쌓고, `TransformerBlock`가 `MultiHeadAttention`과 `FeedForward`(비전) 또는 `GatedFeedForward`(언어, 행동)를 담는 중첩 구조입니다.
+π0가 사용하는 노드그룹입니다. 모두 [공통 그룹](../../../vai/groups/)에 있습니다.
+`Transformer`가 `TransformerBlock`을 쌓고, `TransformerBlock`이 `MultiHeadAttention`과 `FeedForward`(비전) 또는 `GatedFeedForward`(언어, 행동)를 담는 중첩 구조입니다.
 
-비전 인코더와 언어 인코더는 PaliGemma 3B와 같은 구조입니다([PaliGemma](paligemma.md)).
+비전 인코더와 언어 인코더는 PaliGemma 3B와 같은 구조입니다.
 
 #### PatchEmbedding
 
@@ -149,21 +150,21 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `acceptResidual`로 받아 커널 안에서 더합니다.
+별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `residual` 슬롯으로 받아 커널 안에서 더합니다.
 `lastRow`와 `gate`는 설정에 따라 생기는 `optional` 멤버이고, 없으면 연결에서 빠집니다. π0는 `lastRow`를 쓰지 않고, `gate`는 `languageEncoder`의 마지막 블록에만 둡니다.
 
 #### MultiHeadAttention
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-- **`visionEncoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE가 없어 `ropeQ`, `ropeK`가 생기지 않습니다.
+- **`visionEncoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE도 KV 캐시도 없어 `cacheMgr`가 생기지 않습니다.
 - **`languageEncoder`, `actionDecoder`**: GQA로 쿼리 8개 헤드가 K/V 1개 헤드를 공유하고, RoPE는 Q와 K에만 적용됩니다. `actionDecoder`는 입력 폭이 1024라 `projQ`가 1024 → 2048, `projK`와 `projV`가 1024 → 256으로 투영하고, `projOut`이 2048 → 1024로 되돌립니다.
 
-세 스택 모두 QK 정규화를 쓰지 않으므로 `normQ`, `normK`는 생기지 않습니다. `projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
+세 스택 모두 QK 정규화를 쓰지 않으므로 `normQ`, `normK`는 생기지 않습니다. `projOut`이 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
 
 `Rope`는 KV 캐시 토큰 카운터를 읽으므로, decode의 상태 토큰과 행동 토큰은 프리픽스 뒤의 절대 위치로 회전합니다.
 
@@ -175,34 +176,34 @@ input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
 fc1 - fc2;   // 1152 -> 4304 -> 1152
 ```
 
-`fc2`는 `acceptResidual = true`로 블록의 잔차를 `residual`로 받습니다.
+`fc2`는 블록의 잔차를 `residual`로 받습니다.
 
 #### GatedFeedForward
 
-`languageEncoder`와 `actionDecoder`의 FFN입니다. `gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`가 앞 절반에 GELU(tanh 근사)를 걸어 뒤 절반과 곱합니다(GeGLU).
+`languageEncoder`와 `actionDecoder`의 FFN입니다. `gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`이 앞 절반에 GELU(tanh 근사)를 걸어 뒤 절반과 곱합니다(GeGLU).
 
 ```cpp
 gateValue - gatedMul - out;   // languageEncoder: 2048 -> 32768 -> 16384 -> 2048
                               // actionDecoder:   1024 -> 8192  -> 4096  -> 1024
 ```
 
-`out`도 `acceptResidual = true`로 블록의 잔차를 `residual`로 받습니다.
+`out`도 블록의 잔차를 `residual`로 받습니다.
 
 ### 사용 노드
 
-[`TokenEmbedding`](../06-nodes.md#tokenembedding) ·
-[`LayerNorm`](../06-nodes.md#layernorm) ·
-[`RmsNorm`](../06-nodes.md#rmsnorm) ·
-[`Linear`](../06-nodes.md#linear) ·
-[`Reshape`](../06-nodes.md#reshape) ·
-[`Permute`](../06-nodes.md#permute) ·
-[`Slice`](../06-nodes.md#slice) ·
-[`Concat`](../06-nodes.md#concat) ·
-[`Rope`](../06-nodes.md#rope) ·
-[`Attention`](../06-nodes.md#attention) ·
-[`GatedMul`](../06-nodes.md#gatedmul) ·
-[`Identity`](../06-nodes.md#identity) ·
-[`Gate`](../06-nodes.md#gate) ·
+[`TokenEmbedding`](../06-nodes.md#tokenembedding),
+[`LayerNorm`](../06-nodes.md#layernorm),
+[`RmsNorm`](../06-nodes.md#rmsnorm),
+[`Linear`](../06-nodes.md#linear),
+[`Reshape`](../06-nodes.md#reshape),
+[`Permute`](../06-nodes.md#permute),
+[`Slice`](../06-nodes.md#slice),
+[`Concat`](../06-nodes.md#concat),
+[`Rope`](../06-nodes.md#rope),
+[`Attention`](../06-nodes.md#attention),
+[`GatedMul`](../06-nodes.md#gatedmul),
+[`Identity`](../06-nodes.md#identity),
+[`Gate`](../06-nodes.md#gate),
 [`CyclicTableReader`](../06-nodes.md#cyclictablereader)
 
 ## 체크포인트
@@ -218,7 +219,7 @@ data/
     └── tokenizer.json
 ```
 
-LeRobot이 옮긴 [`lerobot/pi0_base`](https://huggingface.co/lerobot/pi0_base)에서 받아 별도 변환 없이 그대로 씁니다. 가중치는 [Gemma Terms of Use](https://ai.google.dev/gemma/terms)를 따릅니다.
+LeRobot이 옮긴 `lerobot/pi0_base`에서 받아 별도 변환 없이 그대로 씁니다. 가중치는 [Gemma Terms of Use](https://ai.google.dev/gemma/terms)를 따릅니다.
 
 `lerobot/pi0_base`에는 토크나이저가 없어, `tokenizer.json`은 [`google/paligemma-3b-mix-224`](https://huggingface.co/google/paligemma-3b-mix-224)에서 받습니다. 이 저장소는 게이트가 걸려 있어, 저장소 페이지에서 라이선스에 동의한 뒤 HuggingFace 액세스 토큰(`HF_TOKEN`)을 넘겨야 합니다.
 
@@ -235,7 +236,7 @@ HuggingFace 저장소의 **Files and versions** 탭에서 직접 내려받거나
 ### 가중치 로딩
 
 체크포인트를 그래프 슬롯에 매핑하는 코드는 [`models/production/pi0/lerobot-weights.h`](../../../models/production/pi0/lerobot-weights.h)에 있습니다.
-실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립합니다(`VAI_DATA_DIR "/ckpts/pi0/lerobot/" + modelCfg.variant`). 배포명 태그의 원리는 [커스텀 모델 작성의 가중치 로딩 함수 작성](../contributing/models.md#33-가중치-로딩-함수-작성) 참조.
+실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립합니다(`VAI_DATA_DIR "/ckpts/pi0/lerobot/" + modelCfg.variant`).
 
 ```cpp
 loadWeights<"lerobot">(net);

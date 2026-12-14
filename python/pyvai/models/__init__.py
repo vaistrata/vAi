@@ -28,10 +28,7 @@ from .yolox import YOLOXModel
 
 # Supporting types: configs, enums, detection records. The tokenizer and a
 # TransformerConfig's RopeConfig are engine-wide: pyvai.Tokenizer, pyvai.RopeConfig.
-from .._pyvai import (
-    TransformerConfig,
-    VisionTransformerConfig,
-)
+from .._pyvai import TransformerConfig
 from .gpt2 import GPT2Config
 from .llama3 import Llama3Config, LLAMA3_CHAT_TEMPLATE
 from .gemma3 import Gemma3Config, GEMMA3_CHAT_TEMPLATE, Gemma3ChatSession
@@ -70,7 +67,6 @@ __all__ = [
     "YOLOXModel",
     # Supporting types
     "TransformerConfig",
-    "VisionTransformerConfig",
     "GPT2Config",
     "Llama3Config",
     "LLAMA3_CHAT_TEMPLATE",

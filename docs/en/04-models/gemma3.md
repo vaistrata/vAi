@@ -20,8 +20,7 @@ gemma3::Net net({
 
 ### NeuralNetConfig
 
-Gemma 3 uses the defaults; the loader reads each norm's parameters at fp32.
-For details, see [NeuralNet](../03-usage/neural-net.md).
+Gemma 3 uses the defaults; the loader reads each norm's parameters at fp32. The outputs of the nodes on the residual stream (`embedding`, each block's `mhAttn.projOut`, `norm2`, `ffn.out` and `norm4`, and the last block's `lastRow`) are pinned to fp32 regardless of `oDefaultDtype`: the stream's values pass the fp16 range (65504).
 
 ### ModelConfig
 
@@ -38,19 +37,29 @@ All sizes use `headDim` 256. 270M and 1B are text-only, with `maxTrainedContext`
 
 ### RuntimeConfig
 
-This determines the dtype and the amount of KV cache to allocate, and the unit in which a prompt is fed. If `maxRuntimeContext` is omitted, it uses `maxTrainedContext`; specifying a value allocates only that amount to save memory. The demo and the chat example reduce it to 4,096.
+This determines the dtype and the amount of KV cache to allocate, the unit in which a prompt is fed, and whether the language model's weights are quantized as they are loaded. If `maxRuntimeContext` is omitted, it uses `maxTrainedContext`; specifying a value allocates only that amount to save memory. The demo and the chat example reduce it to 4,096.
 
 | Field | Default |
 |---|---|
 | `kvCacheDtype` | `Dtype::Fp16` |
 | `maxRuntimeContext` | `uint32_t(-1)`: up to `maxTrainedContext` |
 | `prefillChunk` | `512` (`0`: `slidingWindow`) |
+| `langLinearQuantType` | `Dtype::None`: weights are loaded at `wDefaultDtype` |
 
 A prompt is fed in chunks of `prefillChunk` tokens. A chunk never splits an image, so with `vision` set, `prefillChunk` must be at least 256, the number of tokens one image takes.
 
+Setting `langLinearQuantType` to `Dtype::Qint8` or `Dtype::Qint4` makes the loader quantize the language model's Linear weights as it reads the checkpoint (see [Quantized dtypes](../03-usage/tensor.md#23-quantized-dtypes)). The checkpoint is the same float file, so no separately quantized file is needed. The weight of `embedding`, which `lmHead` shares, is loaded as Qint8 with either value, and each norm's parameters remain Fp32. `visionEncoder` and `projector` keep `wDefaultDtype`.
+
+```cpp
+gemma3::Net net({ .device = device }, modelCfg, {
+    .maxRuntimeContext    = 4096,
+    .langLinearQuantType = Dtype::Qint4,
+});
+```
+
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
 *`D`: embedding dimension, `H`: number of query heads, `Hkv`: number of KV heads, `B`: number of images.*
 
@@ -58,11 +67,11 @@ In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [N
 
 ```cpp
 input("inTokenIds") - embedding -                           "in0"/imageCopy;
-input("inImages") - visionEncoder - projector - imageRows - "in1"/imageCopy;
+input("inImages") - visionEncoder - projector - imageRows - "src"/imageCopy;
 imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
-`visionEncoder` and `projector` are `optional` members created only for 4B and 12B. `imageRows` ([`Reshape`](../06-nodes.md#reshape)) flattens the image tokens from `[B, 256, D]` to `[B * 256, D]`, and `imageCopy` ([`IndexCopy`](../06-nodes.md#indexcopy)) writes them over the rows of the `<image_soft_token>` placeholders in the prompt; a step without images passes the embeddings through. `embedding` scales its output by `sqrt(D)`, and `lmHead` shares the embedding's weights.
+`visionEncoder` and `projector` are `optional` members created only for 4B and 12B. `imageRows` (`Reshape`) flattens the image tokens from `[B, 256, D]` to `[B * 256, D]`, and `imageCopy` (`IndexCopy`) writes them over the rows of the `<image_soft_token>` placeholders in the prompt; a step without images passes the embeddings through. `embedding` scales its output by `sqrt(D)`, and `lmHead` shares the embedding's weights.
 
 `decoder` is Gemma 3's own [`Transformer`](../../../models/production/gemma3/groups/transformer.h) group. It connects the blocks in order and ends with `finalNorm`.
 
@@ -89,7 +98,7 @@ input - norm1 - mhAttn - norm2 - lastRow - gate/"then" - norm3 - ffn - norm4;
 input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
 ```
 
-Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output (`norm2`, `norm4`). The output norms accept the residual through `acceptResidual` and add it after normalizing, within the kernel and without a separate `Add`.
+Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output (`norm2`, `norm4`). The output norms take the residual through their `residual` slot and add it after normalizing, within the kernel and without a separate `Add`.
 `lastRow` and `gate` exist only in the last block. `lastRow` sends only the last row, which determines the next token, to the FFN. `gate` closes for a chunk that produces no token and skips the computation from `norm3` on.
 
 #### MultiHeadAttention
@@ -97,14 +106,14 @@ Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output 
 With GQA, K and V are projected into fewer heads than the queries (`H == 8`, `Hkv == 4` in 4B). RoPE applies only to Q and K; V passes through unchanged.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 Gemma 3 creates `normQ` and `normK`, which RMS-normalize Q and K per head before RoPE. `projOut` does not take the residual; `norm2` adds it.
 
-`Rope` shares the KV cache token counter, so rotation uses the cumulative absolute position even during decode steps, rather than the offset within the current forward pass.
+The model supplies the position of the first input token through `Rope::setStartPos()`. RoPE adds the index of each token within the input to that starting position.
 
 #### GatedFeedForward
 
@@ -126,7 +135,7 @@ patchEmbed - encoder - toGrid - pool - toTokens - imageNorm;
 //                  -> [B, 16, 16, 1152] -> [B, 256, 1152] -> [B, 256, 1152]
 ```
 
-The net's `projector` then maps the image tokens to `D`.
+The model's `projector` then maps the image tokens to `D`.
 
 ### Nodes used
 
@@ -185,7 +194,7 @@ Download the files directly from the HuggingFace repository's **Files and versio
 ### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/gemma3/google-weights.h`](../../../models/production/gemma3/google-weights.h).
-Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/gemma3/google/" + modelCfg.variant`), so only the size needs to be selected. For distribution tags, see [Writing the weight-loading function in Writing custom models](../contributing/models.md#33-writing-the-weight-loading-function).
+Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/gemma3/google/" + modelCfg.variant`), so only the size needs to be selected.
 
 ```cpp
 loadWeights<"google">(net);

@@ -44,11 +44,11 @@ inline TopK::TopK(Config config)
 {
     VAI_ASSERT(config_.k >= 1 && config_.k <= 512);
 
-    addSlot("in0", vai::NodeSlot::input);
-    addSlot("values", vai::NodeSlot::output);
-    addSlot("indices", vai::NodeSlot::output);
-    addSlot("scratch0", vai::NodeSlot::temporary);
-    addSlot("scratch1", vai::NodeSlot::temporary);
+    addSlot("in0", vai::NodeSlot::Input);
+    addSlot("values", vai::NodeSlot::Output);
+    addSlot("indices", vai::NodeSlot::Output);
+    addSlot("scratch0", vai::NodeSlot::Temporary);
+    addSlot("scratch1", vai::NodeSlot::Temporary);
 }
 
 inline void TopK::prepare()

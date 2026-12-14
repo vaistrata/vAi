@@ -27,7 +27,7 @@ void setProfileTags(pi05::Net& net)
 
     // Vision tower — SigLIP, one shape for every block.
     const auto& modelCfg = net.modelCfg;
-    const auto& vitCfg = modelCfg.visionTrf;
+    const auto& vitCfg = modelCfg.vision;
     const uint32_t Dv = vitCfg.embedDim;         // 1152
     const uint32_t Dvff = vitCfg.ffnHiddenDim;   // 4304
 
@@ -44,12 +44,13 @@ void setProfileTags(pi05::Net& net)
         b.ffn.fc2.setProfileTag(lin("Vision", Dvff, Dv));
     }
     net.patchEmbed.perPatches.setProfileTag("Vision.Permute");
-    net.patchEmbed.project.setProfileTag(lin("Vision", vitCfg.imageChannels * vitCfg.patchSize * vitCfg.patchSize, Dv));
-    net.visionEncoder.finalNorm.setProfileTag("Vision.LayerNorm");
-    net.projector.setProfileTag(lin("Vision", Dv, modelCfg.languageTrf.embedDim));
+    net.patchEmbed.project.setProfileTag(lin("Vision", net.patchEmbed.K, Dv));
+    if (auto& norm = net.visionEncoder.finalNorm)
+        norm->setProfileTag("Vision.LayerNorm");
+    net.projector.setProfileTag(lin("Vision", Dv, modelCfg.language.embedDim));
 
     // The two Gemma stacks — same tag scheme, and their widths tell them apart.
-    const auto& langCfg = modelCfg.languageTrf;
+    const auto& langCfg = modelCfg.language;
     const uint32_t Dq = langCfg.numQHeads * langCfg.headDim;     // 2048  (Q projection)
     const uint32_t Dkv = langCfg.numKVHeads * langCfg.headDim;   //  256  (K/V projection)
 
@@ -60,8 +61,8 @@ void setProfileTags(pi05::Net& net)
             b.mhAttn.projQ.setProfileTag(lin(tower, D, Dq));
             b.mhAttn.projK.setProfileTag(lin(tower, D, Dkv));
             b.mhAttn.projV.setProfileTag(lin(tower, D, Dkv));
-            b.mhAttn.ropeQ->setProfileTag(std::string(tower) + ".Rope");
-            b.mhAttn.ropeK->setProfileTag(std::string(tower) + ".Rope");
+            if (b.mhAttn.cacheMgr)
+                b.mhAttn.cacheMgr->setProfileTag(std::string(tower) + ".CacheManager");
             b.mhAttn.attn.setProfileTag(std::string(tower) + ".Attn");
             b.mhAttn.projOut.setProfileTag(lin(tower, Dq, D));
             b.norm2.setProfileTag(std::string(tower) + ".RmsNorm");
@@ -69,11 +70,13 @@ void setProfileTags(pi05::Net& net)
             b.ffn.gatedMul.setProfileTag(std::string(tower) + ".GatedMul");
             b.ffn.out.setProfileTag(lin(tower, Dff, D));
         }
-        gemma.finalNorm.setProfileTag(std::string(tower) + ".RmsNorm");
     };
 
     tagGemma(net.languageEncoder, "Language", langCfg.embedDim, langCfg.ffnHiddenDim);
-    tagGemma(net.actionDecoder, "Action", modelCfg.actionTrf.embedDim, modelCfg.actionTrf.ffnHiddenDim);
+    tagGemma(net.actionDecoder, "Action", modelCfg.action.embedDim, modelCfg.action.ffnHiddenDim);
+    if (auto& norm = net.languageEncoder.finalNorm)
+        norm->setProfileTag("Language.RmsNorm");
+    net.actionDecoder.finalNorm.setProfileTag("Action.RmsNorm");
 
     // The expert's gated residuals, EleAffine in place of Gemma's folded adds.
     for (auto& b : net.actionDecoder.blocks)

@@ -33,8 +33,6 @@ loadWeights<"openai">(net);
 
 [`vai/engine/weights.h`](../../../vai/engine/weights.h)가 `loadWeights<Name, Model>`를 선언만 해두고 각 모델이 배포명별 특수화를 제공합니다.
 
-새로운 모델 작성은 [커스텀 모델 작성](../contributing/models.md) 참조.
-
 ## 목록
 
 ### 비전
@@ -42,6 +40,12 @@ loadWeights<"openai">(net);
 | 모델 | 모델 크기 |
 |---|---|
 | [YOLOX](yolox.md) | SMALL(s), MEDIUM(m), LARGE(l), XLARGE(x) |
+
+### 음성
+
+| 모델 | 지원 모델 크기 |
+|---|---|
+| [Whisper](whisper.md) | tiny, base, small, medium, large-v3, large-v3-turbo |
 
 ### LLM / VLM
 
@@ -51,6 +55,7 @@ loadWeights<"openai">(net);
 | [Llama 3](llama3.md) | 3.2-1B, 3.2-3B |
 | [Gemma 3](gemma3.md) | 270M, 1B, 4B, 12B (4B, 12B는 이미지 입력 가능) |
 | [PaliGemma](paligemma.md) | 3B-224, 3B-448 (이미지 입력) |
+| [LFM2.5-VL](lfm2vl.md) (experimental) | 450M, 1.6B, 3B (이미지 입력) |
 
 ### VLA
 

@@ -58,8 +58,8 @@ inline std::vector<float> condTable(const Net& net, const vai::Checkpoint& ckpt)
 {
     const auto& modelCfg = net.modelCfg;
     const uint32_t S = net.runtimeCfg.denoiseSteps;
-    const uint32_t D = modelCfg.actionTrf.embedDim;
-    const uint32_t L = modelCfg.actionTrf.nBlocks;
+    const uint32_t D = modelCfg.action.embedDim;
+    const uint32_t L = modelCfg.action.nBlocks;
     const uint32_t R = modelCfg.condRows();
 
     // out[s] = W x[s] + b for every step, W [outDim, inDim] as the checkpoint stores it.
@@ -71,17 +71,29 @@ inline std::vector<float> condTable(const Net& net, const vai::Checkpoint& ckpt)
         const uint32_t outDim = wTen.shape()[0];
         const uint32_t inDim = wTen.shape()[1];
 
-        std::vector<std::vector<float>> out(x.size(), std::vector<float>(outDim));
+        // The steps run innermost, one lane each, so the loop vectorizes while every
+        // output still sums over i in order: x is laid out [inDim][steps] for it.
+        const size_t steps = x.size();
+        std::vector<float> xT(size_t(inDim) * steps);
+        for (size_t s = 0; s < steps; ++s)
+            for (uint32_t i = 0; i < inDim; ++i)
+                xT[i * steps + s] = x[s][i];
+
+        std::vector<std::vector<float>> out(steps, std::vector<float>(outDim));
+        std::vector<float> acc(steps);
         for (uint32_t j = 0; j < outDim; ++j)
         {
             const float* row = w + size_t(j) * inDim;
-            for (size_t s = 0; s < x.size(); ++s)
+            acc.assign(steps, 0.0f);
+            for (uint32_t i = 0; i < inDim; ++i)
             {
-                float acc = 0.0f;
-                for (uint32_t i = 0; i < inDim; ++i)
-                    acc += row[i] * x[s][i];
-                out[s][j] = acc + b[j];
+                const float wi = row[i];
+                const float* xi = xT.data() + i * steps;
+                for (size_t s = 0; s < steps; ++s)
+                    acc[s] += wi * xi[s];
             }
+            for (size_t s = 0; s < steps; ++s)
+                out[s][j] = acc[s] + b[j];
         }
         return out;
     };
@@ -174,14 +186,11 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         auto& patch = net.patchEmbed;
         patch.project["weight"] =
             vai::Tensor(ckpt[root + "embeddings.patch_embedding.weight"], wDt)
-                .reshape({
-                    modelCfg.visionTrf.embedDim,
-                    modelCfg.visionTrf.imageChannels * modelCfg.visionTrf.patchSize * modelCfg.visionTrf.patchSize,
-                });
+                .reshape({ modelCfg.vision.embedDim, patch.K });
         patch.project["bias"] = vai::sum(
             ckpt[root + "embeddings.position_embedding.weight"], ckpt[root + "embeddings.patch_embedding.bias"], wDt);
 
-        for (uint32_t i = 0; i < modelCfg.visionTrf.nBlocks; ++i)
+        for (uint32_t i = 0; i < modelCfg.vision.nBlocks; ++i)
         {
             std::string prefix = root + "encoder.layers." + std::to_string(i) + ".";
             auto& block = net.visionEncoder.blocks[i];
@@ -189,16 +198,20 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadLayerNorm(block.norm1, prefix + "layer_norm1");
             loadLayerNorm(block.norm2, prefix + "layer_norm2");
 
-            loadLin(block.mhAttn.projQ, prefix + "self_attn.q_proj");
-            loadLin(block.mhAttn.projK, prefix + "self_attn.k_proj");
-            loadLin(block.mhAttn.projV, prefix + "self_attn.v_proj");
+            for (const char* param : { "weight", "bias" })
+                block.mhAttn.projQKV[param] = vai::concat(
+                    { ckpt[prefix + "self_attn.q_proj." + param],
+                      ckpt[prefix + "self_attn.k_proj." + param],
+                      ckpt[prefix + "self_attn.v_proj." + param] },
+                    wDt);
             loadLin(block.mhAttn.projOut, prefix + "self_attn.out_proj");
 
             loadLin(block.ffn.fc1, prefix + "mlp.fc1");
             loadLin(block.ffn.fc2, prefix + "mlp.fc2");
         }
 
-        loadLayerNorm(net.visionEncoder.finalNorm, root + "post_layernorm");
+        if (auto& norm = net.visionEncoder.finalNorm)
+            loadLayerNorm(*norm, root + "post_layernorm");
     }
 
     // Multimodal projector
@@ -211,10 +224,13 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     // Both Gemma stacks share the attention and FFN key names. Only the
     // language stack has norm weights; the expert's norms are the condition.
     auto loadGemmaBlock = [&](auto& block, const std::string& prefix) {
-        // Self attention projections
-        loadLinNoBias(block.mhAttn.projQ, prefix + "self_attn.q_proj");
-        loadLinNoBias(block.mhAttn.projK, prefix + "self_attn.k_proj");
-        loadLinNoBias(block.mhAttn.projV, prefix + "self_attn.v_proj");
+        block.mhAttn.projQKV["weight"] = vai::concat(
+            {
+                ckpt[prefix + "self_attn.q_proj.weight"],
+                ckpt[prefix + "self_attn.k_proj.weight"],
+                ckpt[prefix + "self_attn.v_proj.weight"],
+            },
+            wDt);
         loadLinNoBias(block.mhAttn.projOut, prefix + "self_attn.o_proj");
 
         // FFN projections (GeGLU). gate and value are one projection here, so
@@ -224,7 +240,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         loadLinNoBias(block.ffn.out, prefix + "mlp.down_proj");
     };
 
-    for (uint32_t i = 0; i < net.modelCfg.languageTrf.nBlocks; ++i)
+    for (uint32_t i = 0; i < net.modelCfg.language.nBlocks; ++i)
     {
         std::string prefix = vlm + "language_model.layers." + std::to_string(i) + ".";
         auto& block = net.languageEncoder.blocks[i];
@@ -233,9 +249,10 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         loadRMSNorm(block.norm2, prefix + "post_attention_layernorm.weight");
         loadGemmaBlock(block, prefix);
     }
-    loadRMSNorm(net.languageEncoder.finalNorm, vlm + "language_model.norm.weight");
+    if (auto& norm = net.languageEncoder.finalNorm)
+        loadRMSNorm(*norm, vlm + "language_model.norm.weight");
 
-    for (uint32_t i = 0; i < net.modelCfg.actionTrf.nBlocks; ++i)
+    for (uint32_t i = 0; i < net.modelCfg.action.nBlocks; ++i)
     {
         std::string prefix = "paligemma_with_expert.gemma_expert.model.layers." + std::to_string(i) + ".";
         loadGemmaBlock(net.actionDecoder.blocks[i], prefix);
@@ -248,7 +265,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
     const auto& modelCfg = net.modelCfg;
     net.condTable["table"] =
-        vai::Tensor({ net.runtimeCfg.denoiseSteps, modelCfg.condRows(), modelCfg.actionTrf.embedDim }, vai::Dtype::Fp32)
+        vai::Tensor({ net.runtimeCfg.denoiseSteps, modelCfg.condRows(), modelCfg.action.embedDim }, vai::Dtype::Fp32)
             .setFloats(condTable(net, ckpt));
 }
 

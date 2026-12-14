@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1010 522" width="1010" height="522"
+     font-family="Archivo, ui-sans-serif, system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif"
+     role="img" aria-label="Relationships between Vulkan objects. A Compute Shader is compiled into a Compute Pipeline, and Specialization Constants are set at creation. A Buffer range is connected to a Descriptor Set, which must be compatible with the pipeline's resource configuration. The Pipeline and Descriptor Set are bound into a Command Buffer, which also records Push Constant values and Barrier synchronization commands. The Command Buffer is submitted to a Queue and the GPU executes it, signaling a Timeline Semaphore on completion; the CPU waits with sync until the value is reached.">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#948c8a"/>
+    </marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#db6253"/>
+    </marker>
+    <style>
+      .t      { font-size: 16px; font-weight: 600; fill: #ede7e4; text-anchor: middle; }
+      .tc     { font-size: 16px; fill: #bfb7b4; text-anchor: middle; }
+      .d      { font-size: 13px; fill: #948c8a; text-anchor: middle; }
+      .m      { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 13px; fill: #948c8a; text-anchor: middle; }
+      .call   { fill: #161514; stroke: #403c3b; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .caller { fill: #0e0d0d; stroke: #948c8a; stroke-width: 1.5; }
+      .step   { fill: #201e1d; stroke: #db6253; stroke-width: 1.5; }
+      .tensor { fill: #0e0d0d; stroke: #948c8a; stroke-width: 1.5; }
+      .branch { fill: #221412; stroke: #db6253; stroke-width: 2; }
+      .gpu    { fill: #221412; stroke: #f58476; stroke-width: 1.5; stroke-dasharray: 5 3; }
+      .note   { fill: #221412; stroke: #441f1a; stroke-width: 1; }
+      .frame  { fill: none; stroke: #403c3b; stroke-width: 1.5; }
+      .wire   { stroke: #948c8a; stroke-width: 1.5; fill: none; }
+      .dash   { stroke: #948c8a; stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+      .wgpu   { stroke: #db6253; stroke-width: 1.5; fill: none; }
+      .life   { stroke: #403c3b; stroke-width: 1.5; stroke-dasharray: 4 4; fill: none; }
+      .slot   { fill: #db6253; }
+      .el     { font-size: 13px; fill: #bfb7b4; }
+      .elm    { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 13px; fill: #bfb7b4; }
+      .elg    { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 13px; fill: #db6253; }
+      .label  { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 14px; fill: #ede7e4; }
+      .lg     { font-size: 14px; fill: #bfb7b4; }
+    </style>
+  </defs>
+  <rect class="step" x="210.0" y="20" width="160" height="56" rx="4"/>
+  <text class="t" x="290.0" y="42">Specialization</text>
+  <text class="t" x="290.0" y="64">Constant</text>
+  <rect class="step" x="440.0" y="20" width="130" height="56" rx="4"/>
+  <text class="t" x="505.0" y="42">Push</text>
+  <text class="t" x="505.0" y="64">Constant</text>
+  <rect class="step" x="20.0" y="140" width="110" height="56" rx="4"/>
+  <text class="t" x="75.0" y="162">Compute</text>
+  <text class="t" x="75.0" y="184">Shader</text>
+  <rect class="step" x="225.0" y="140" width="130" height="56" rx="4"/>
+  <text class="t" x="290.0" y="162">Compute</text>
+  <text class="t" x="290.0" y="184">Pipeline</text>
+  <rect class="step" x="440.0" y="140" width="130" height="56" rx="4"/>
+  <text class="t" x="505.0" y="162">Command</text>
+  <text class="t" x="505.0" y="184">Buffer</text>
+  <rect class="step" x="640.0" y="140" width="120" height="56" rx="4"/>
+  <text class="t" x="700.0" y="173">Queue</text>
+  <rect class="gpu" x="800.0" y="140" width="180" height="56" rx="28.0"/>
+  <text class="t" x="890.0" y="162">GPU</text>
+  <text class="t" x="890.0" y="184">Execute commands</text>
+  <rect class="step" x="20.0" y="260" width="110" height="56" rx="4"/>
+  <text class="t" x="75.0" y="293">Buffer</text>
+  <rect class="step" x="225.0" y="260" width="130" height="56" rx="4"/>
+  <text class="t" x="290.0" y="282">Descriptor</text>
+  <text class="t" x="290.0" y="304">Set</text>
+  <rect class="step" x="440.0" y="260" width="130" height="56" rx="4"/>
+  <text class="t" x="505.0" y="293">Barrier</text>
+  <rect class="step" x="800.0" y="260" width="180" height="56" rx="4"/>
+  <text class="t" x="890.0" y="282">Timeline</text>
+  <text class="t" x="890.0" y="304">Semaphore</text>
+  <rect class="caller" x="790.0" y="380" width="200" height="76" rx="4"/>
+  <text class="t" x="890.0" y="402">CPU</text>
+  <text class="tc" x="890.0" y="423">Wait for completion</text>
+  <text class="tc" x="890.0" y="444">with sync</text>
+  <polyline class="wire" points="130.0,168.0 223.0,168.0" marker-end="url(#a)"/>
+  <text class="el" x="177.5" y="160.0" text-anchor="middle">Compile</text>
+  <polyline class="wire" points="355.0,168.0 438.0,168.0" marker-end="url(#a)"/>
+  <text class="el" x="397.5" y="160.0" text-anchor="middle">Bind</text>
+  <polyline class="wire" points="570.0,168.0 638.0,168.0" marker-end="url(#a)"/>
+  <text class="el" x="605.0" y="160.0" text-anchor="middle">Submit</text>
+  <polyline class="wire" points="760.0,168.0 798.0,168.0" marker-end="url(#a)"/>
+  <polyline class="wire" points="130.0,288.0 223.0,288.0" marker-end="url(#a)"/>
+  <text class="el" x="177.5" y="280.0" text-anchor="middle">Connect range</text>
+  <polyline class="wire" points="290,76 290,138" marker-end="url(#a)"/>
+  <text class="el" x="298" y="113.0">Set at creation</text>
+  <polyline class="wire" points="505,76 505,138" marker-end="url(#a)"/>
+  <text class="el" x="513" y="113.0">Record values</text>
+  <polyline class="dash" points="290,196 290,258" marker-end="url(#a)"/>
+  <text class="el" x="282" y="233.0" text-anchor="end">Compatible resource configuration</text>
+  <polyline class="wire" points="345.0,260 450.0,198" marker-end="url(#a)"/>
+  <text class="el" x="405.5" y="250.0">Bind</text>
+  <polyline class="wire" points="505,260 505,198" marker-end="url(#a)"/>
+  <text class="el" x="513" y="233.0">Record synchronization commands</text>
+  <polyline class="wire" points="890,196 890,258" marker-end="url(#a)"/>
+  <text class="el" x="882" y="233.0" text-anchor="end">Signal on completion</text>
+  <polyline class="dash" points="890,316 890,378" marker-end="url(#a)"/>
+  <text class="el" x="882" y="353.0" text-anchor="end">Resume when value is reached</text>
+  <rect class="step" x="10" y="492" width="38" height="20" rx="3"/>
+  <text class="lg" x="58" y="507">Vulkan object or value</text>
+  <rect class="gpu" x="270.48" y="492" width="38" height="20" rx="10"/>
+  <text class="lg" x="318.48" y="507">GPU execution</text>
+  <rect class="caller" x="460.40000000000003" y="492" width="38" height="20" rx="3"/>
+  <text class="lg" x="508.40000000000003" y="507">CPU</text>
+  <polyline class="dash" points="571.9200000000001,502 607.9200000000001,502" marker-end="url(#a)"/>
+  <text class="lg" x="619.9200000000001" y="507">Compatibility, wait</text>
+</svg>

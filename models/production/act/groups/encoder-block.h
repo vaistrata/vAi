@@ -42,17 +42,15 @@ struct EncoderBlock : public vai::NodeGroup
           .embedDim = config.embedDim,
           .headDim = config.embedDim / config.numHeads,
           .numQHeads = config.numHeads,
-          .acceptResidual = true,
       })
-    , norm1({ .eps = config.normEps })
+    , norm1({ .eps = config.normEps, .inPlace = true })
     , ffn({
           .inDim = config.embedDim,
           .hiddenDim = config.ffnHiddenDim,
           .outDim = config.embedDim,
           .actType = vai::ActType::Relu,
-          .acceptResidual = true,
       })
-    , norm2({ .eps = config.normEps })
+    , norm2({ .eps = config.normEps, .inPlace = true })
     {
         // clang-format off
         input -            mhAttn - norm1 -            ffn - norm2;

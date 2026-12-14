@@ -1,0 +1,108 @@
+/*=============================================================================
+ interp-pos-embed.comp:
+     O[b, t, d] += table[t, d]                                (t < prefixTokens)
+     O[b, t, d] += bicubic(grid, row(t), col(t))[d]           (the patches)
+
+ - table [prefixTokens + S * S, D]: a row per token ahead of the grid, then an
+   S x S grid of rows. Patch n = t - prefixTokens sits at (n / gridW, n % gridW).
+ - A grid index i maps to scale * (i + 0.5) - 0.5 of the table; the four rows
+   around it weigh in by the cubic convolution kernel (A = -0.75), the index and
+   its fraction clamped as torch's upsample_bicubic2d does. Each of the four table
+   rows is interpolated along the columns first, then the four results along the
+   rows. A gridH x gridW of S x S reads the grid as it is.
+ - scaleH, scaleW are push constants the host computes in double, as torch does.
+ - O (typeO) and table (typeW) are fp32 or fp16 through same-binding buffer
+   aliases; the sample is fp32.
+
+ Dispatch (host): dispatch(ceil(D / 64), T, planes), x an element of a token,
+ y the token, z the sequence.
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+#include "common/spec_constants.h"
+
+layout(local_size_x = 64) in;
+
+layout(constant_id = 0) const uint prefixTokens = 0u;        // tokens ahead of the grid
+layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;   // O (in place) dtype
+layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0;   // table dtype
+
+layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };   // O [planes, T, D]
+layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
+layout(set = 0, binding = 1) readonly buffer T_BUF_F32 { float bT_f32[]; };   // table [prefixTokens + S * S, D]
+layout(set = 0, binding = 1) readonly buffer T_BUF_F16 { float16_t bT_f16[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint D;         // embedding width
+    uint T;         // tokens of a sequence, prefixTokens + gridH * gridW
+    uint S;         // table grid side
+    uint gridW;     // patches per grid row
+    uint gridH;     // patch rows
+    float scaleH;   // S / (gridH + 0.1)
+    float scaleW;   // S / (gridW + 0.1)
+};
+
+float readO(uint i)          { return (typeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }
+void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readT(uint i)          { return (typeW == DTYPE_F32) ? bT_f32[i] : float(bT_f16[i]); }
+
+// Grid index i -> the first of its four table indices (unclamped) and the cubic weights.
+int taps(uint i, float scale, out vec4 w)
+{
+    const float A = -0.75;
+    const float real = scale * (float(i) + 0.5) - 0.5;
+    const int base = min(int(floor(real)), int(S) - 1);
+    const float t = clamp(real - float(base), 0.0, 1.0);
+
+    // Cubic convolution: x in [0, 1] for the inner pair, [1, 2] for the outer.
+    const float x0 = t + 1.0, x1 = t, x2 = 1.0 - t, x3 = 2.0 - t;
+    w.x = ((A * x0 - 5.0 * A) * x0 + 8.0 * A) * x0 - 4.0 * A;
+    w.y = ((A + 2.0) * x1 - (A + 3.0)) * x1 * x1 + 1.0;
+    w.z = ((A + 2.0) * x2 - (A + 3.0)) * x2 * x2 + 1.0;
+    w.w = ((A * x3 - 5.0 * A) * x3 + 8.0 * A) * x3 - 4.0 * A;
+    return base - 1;
+}
+
+uint clampIndex(int i) { return uint(clamp(i, 0, int(S) - 1)); }
+
+void main()
+{
+    const uint d = gl_GlobalInvocationID.x;
+    const uint t = gl_WorkGroupID.y;
+    const uint plane = gl_WorkGroupID.z;
+    if (d >= D)
+        return;
+
+    float v;
+    if (t < prefixTokens)
+        v = readT(t * D + d);
+    else
+    {
+        const uint n = t - prefixTokens;
+        const uint row = n / gridW, col = n % gridW;
+        const uint grid = prefixTokens;   // the table's first grid row
+
+        if (gridH == S && gridW == S)
+            v = readT((grid + n) * D + d);
+        else
+        {
+            vec4 wr, wc;
+            const int r0 = taps(row, scaleH, wr);
+            const int c0 = taps(col, scaleW, wc);
+
+            float rows[4];
+            [[unroll]] for (int i = 0; i < 4; ++i)
+            {
+                const uint r = grid + clampIndex(r0 + i) * S;
+                rows[i] = wc.x * readT((r + clampIndex(c0)) * D + d) + wc.y * readT((r + clampIndex(c0 + 1)) * D + d) +
+                          wc.z * readT((r + clampIndex(c0 + 2)) * D + d) + wc.w * readT((r + clampIndex(c0 + 3)) * D + d);
+            }
+            v = wr.x * rows[0] + wr.y * rows[1] + wr.z * rows[2] + wr.w * rows[3];
+        }
+    }
+
+    const uint i = (plane * T + t) * D + d;
+    writeO(i, readO(i) + v);
+}

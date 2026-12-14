@@ -6,37 +6,18 @@
 #include <string_view>
 
 
-struct VisionTransformerConfig : public vai::TransformerConfig
-{
-    uint32_t imageSize = 0;   // 0: the weights pin no resolution, so a pass brings its own
-    uint32_t imageChannels;
-    uint32_t patchSize;
-
-    constexpr uint32_t patchesPerSide() const { return imageSize / patchSize; }
-
-    constexpr uint32_t numPatches() const { return patchesPerSide() * patchesPerSide(); }
-};
-
-
 namespace model::common {
 
-// SigLIP So400m/14. imageSize must be the checkpoint's: its position table holds one row per patch.
-constexpr VisionTransformerConfig so400m14(uint32_t imageSize = 0)
+// SigLIP So400m's encoder, whichever patch size it was trained over.
+constexpr vai::TransformerConfig so400m()
 {
     return {
-        vai::TransformerConfig{
-            .nBlocks = 27,
-            .embedDim = 1152,
-            .headDim = 72,
-            .numQHeads = 16,
-            .numKVHeads = 16,
-            .ffnHiddenDim = 4304,
-            .ffnActType = vai::ActType::GeluTanh,
-            .normEps = 1e-6f,
-        },
-        imageSize,
-        3,   // imageChannels
-        14   // patchSize
+        .nBlocks = 27,
+        .embedDim = 1152,
+        .headDim = 72,
+        .ffnHiddenDim = 4304,
+        .ffnActType = vai::ActType::GeluTanh,
+        .normEps = 1e-6f,
     };
 }
 

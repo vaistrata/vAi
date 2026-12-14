@@ -16,8 +16,8 @@ class Identity : public Node
 {
 public:
     Identity() {
-        addSlot("in0", NodeSlot::input);
-        addSlot("out0", NodeSlot::output);
+        addSlot("in0", NodeSlot::Input);
+        addSlot("out0", NodeSlot::Output);
     }
 
     void prepare() override {

@@ -1,27 +1,27 @@
-# Code owners. One of them must approve a PR that touches these paths once the
-# master branch rule turns on "Require review from Code Owners"; until then
-# they are only requested as reviewers.
+# Code owners. A PR that touches these paths needs an approval from one member
+# of the code-owners team. GitHub ignores the team unless it has write access
+# to this repository.
 
 # The core engine: graph, tensors, buffers, pipelines, weight loading
-/vai/engine/                             @Q-Kyu-Queue @jroooot @meta-manifold
+/vai/engine/                             @vaistrata/code-owners
 
 # The files below decide what CI checks. A pull_request run uses them as the
 # PR carries them, so a PR that edits them changes its own checks.
 
 # Workflows, and this file
-/.github/                                @Q-Kyu-Queue @jroooot @meta-manifold
+/.github/                                @vaistrata/code-owners
 
 # Format and lint rules
-/.clang-format                           @Q-Kyu-Queue @jroooot @meta-manifold
-/.clang-format-ignore                    @Q-Kyu-Queue @jroooot @meta-manifold
-/vai/shaders/.clang-format               @Q-Kyu-Queue @jroooot @meta-manifold
-/.pre-commit-config.yaml                 @Q-Kyu-Queue @jroooot @meta-manifold
-/pyproject.toml                          @Q-Kyu-Queue @jroooot @meta-manifold
+/.clang-format                           @vaistrata/code-owners
+/.clang-format-ignore                    @vaistrata/code-owners
+/vai/shaders/.clang-format               @vaistrata/code-owners
+/.pre-commit-config.yaml                 @vaistrata/code-owners
+/pyproject.toml                          @vaistrata/code-owners
 
 # Node test rules: the shared check, the completeness check and its UNTESTED list
-/python/tests/conftest.py                @Q-Kyu-Queue @jroooot @meta-manifold
-/python/tests/node_check.py              @Q-Kyu-Queue @jroooot @meta-manifold
-/python/tests/test_node_completeness.py  @Q-Kyu-Queue @jroooot @meta-manifold
+/python/tests/conftest.py                @vaistrata/code-owners
+/python/tests/node_check.py              @vaistrata/code-owners
+/python/tests/test_node_completeness.py  @vaistrata/code-owners
 
 # The node reference generator the docs check runs
-/docs/tools/                             @Q-Kyu-Queue @jroooot @meta-manifold
+/docs/tools/                             @vaistrata/code-owners

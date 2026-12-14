@@ -9,21 +9,22 @@
 ```cpp
 namespace pi0 = model::production::pi0;
 
-auto modelCfg = pi0::ModelConfig::_3B();
+auto modelCfg = pi0::ModelConfig::get();
 
 pi0::Net net({
     .wDefaultDtype = Dtype::Fp16,
-}, modelCfg);
+}, modelCfg, {
+    .numCameras = 3,
+});
 ```
 
 ### NeuralNetConfig
 
 π0 uses the defaults; the loader reads only each norm's parameters and the per-step time table (`stepTimeBias`) at fp32. The action output (`velocityHead`) is pinned to fp32 regardless of `oDefaultDtype`.
-For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
-There is one factory, `_3B()`, with `variant` `"3B"`.
+There is one factory, `get()`, with `variant` `"3B"`.
 
 | Field | Value | Description |
 |---|---|---|
@@ -33,15 +34,15 @@ There is one factory, `_3B()`, with `variant` `"3B"`.
 | `actionDim` | 32 | Width of one action; the state is padded to the same width |
 | `actionChunk` | 50 | Actions one chunk carries |
 
-`visionTrf` is the `VisionTransformerConfig` built by `so400m14(224)` in [`models/common.h`](../../../models/common.h); `languageTrf` and `actionTrf` are the `TransformerConfig`s built by `gemma("2B")` and `gemma("300M")`.
+`vision` is the `TransformerConfig` built by `so400m()` in [`models/common.h`](../../../models/common.h), over `patchSize` 14 patches of the `imageSize` 224 square; `language` and `action` are the ones built by `gemma("2B")` and `gemma("300M")`.
 
 | Member | `nBlocks` | `embedDim` | `headDim` | `numQHeads` | `numKVHeads` | `ffnHiddenDim` |
 |---|---|---|---|---|---|---|
-| `visionTrf` (SigLIP So400m/14) | 27 | 1152 | 72 | 16 | 16 | 4304 |
-| `languageTrf` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
-| `actionTrf` (Gemma 300M) | 18 | 1024 | 256 | 8 | 1 | 4096 |
+| `vision` (SigLIP So400m) | 27 | 1152 | 72 | 16 | 16 | 4304 |
+| `language` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
+| `action` (Gemma 300M) | 18 | 1024 | 256 | 8 | 1 | 4096 |
 
-`languageTrf` and `actionTrf` differ only in width; their block count, `headDim` and number of KV heads are the same, which lets the two stacks share one KV cache block for block. `maxContext()` is the most positions the KV cache holds: the image tokens of three cameras (3 × 256), 48 instruction tokens, 1 state token and 50 actions, 867 in all.
+`language` and `action` differ only in width; their block count, `headDim` and number of KV heads are the same, which lets the two stacks share one KV cache block for block. The KV cache holds the image tokens of `RuntimeConfig::numCameras` cameras (256 each), 48 instruction tokens, 1 state token and one action chunk: 867 for three cameras and the trained 50 actions.
 
 ### RuntimeConfig
 
@@ -56,7 +57,7 @@ This determines the number of denoising steps and the KV cache dtype.
 
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
 *`B`: number of cameras, `T`: number of instruction tokens, `D`: language embedding dimension (2048), `Da`: action embedding dimension (1024), `A`: action dimension (32), `C`: chunk length (50).*
 
@@ -64,7 +65,7 @@ In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [N
 
 ```cpp
 input("inImages") - patchEmbed - visionEncoder - projector - mergeCameras - "in0"/catCamsPrompt;
-input("inPromptTokens")                                     - promptEmbed - "in1"/catCamsPrompt;
+input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
 catCamsPrompt - languageEncoder;
 
 input("inState") - stateProj - output("outStateToken");
@@ -110,7 +111,7 @@ blocks.back() - finalNorm;
 The checkpoint's `action_time_mlp_in` is a `[Da, 2Da]` projection over `[action embedding, time embedding]`. The loader splits it along its input.
 
 - The action half becomes `actionTimeIn`'s `[Da, Da]` weight.
-- The time half and the bias are precomputed for each step `k` as `W_t · emb(t_k) + b` (`t_k = 1 - k / denoiseSteps`) and stored in the `[denoiseSteps, 1, Da]` table of `stepTimeBias` ([`CyclicTableReader`](../06-nodes.md#cyclictablereader)).
+- The time half and the bias are precomputed for each step `k` as `W_t · emb(t_k) + b` (`t_k = 1 - k / denoiseSteps`) and stored in the `[denoiseSteps, 1, Da]` table of `stepTimeBias` (`CyclicTableReader`).
 
 `stepTimeBias` emits the next row each time it runs, so each step gets its time term without the decode loop writing a time value from the host.
 
@@ -125,10 +126,10 @@ The checkpoint's `action_time_mlp_in` is a `[Da, 2Da]` projection over `[action 
 
 ### NodeGroup
 
-π0 uses these [node groups](../03-usage/node-group.md), all of them [shared groups](../../../vai/groups/).
+π0 uses these node groups. All of them are [shared groups](../../../vai/groups/).
 `Transformer` stacks `TransformerBlock` groups, and each `TransformerBlock` contains nested `MultiHeadAttention` and `FeedForward` (vision) or `GatedFeedForward` (language, action) groups.
 
-The vision and language encoders have the same structure as PaliGemma 3B ([PaliGemma](paligemma.md)).
+The vision and language encoders have the same structure as PaliGemma 3B.
 
 #### PatchEmbedding
 
@@ -149,21 +150,21 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-Instead of a separate `Add`, the last projection of each sublayer accepts the residual through `acceptResidual` and adds it within the kernel.
+Instead of a separate `Add`, the last projection of each sublayer takes the residual through its `residual` slot and adds it within the kernel.
 `lastRow` and `gate` are `optional` members created by configuration; when absent, they drop out of the connection. π0 does not use `lastRow`, and places `gate` only in `languageEncoder`'s last block.
 
 #### MultiHeadAttention
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-- **`visionEncoder`**: Q, K and V all have 16 heads. It has no RoPE, so `ropeQ` and `ropeK` are not created.
-- **`languageEncoder`, `actionDecoder`**: with GQA, 8 query heads share 1 K/V head, and RoPE applies only to Q and K. With an input width of 1024, `actionDecoder`'s `projQ` maps 1024 → 2048, `projK` and `projV` map 1024 → 256, and `projOut` maps 2048 back to 1024.
+- **`visionEncoder`**: Q, K and V all have 16 heads. It has neither RoPE nor a KV cache, so `cacheMgr` is not created.
+- **`languageEncoder`, `actionDecoder`**: with GQA, 8 query heads share 1 K/V head, and RoPE applies only to Q and K. With an input width of 1024, `actionDecoder`'s `projQ` maps 1024 -> 2048, `projK` and `projV` map 1024 -> 256, and `projOut` maps 2048 back to 1024.
 
-None of the three uses QK normalization, so `normQ` and `normK` are not created. Because `projOut` has `acceptResidual = true`, it receives the block residual through `residual` and adds it to the projection result.
+None of the three uses QK normalization, so `normQ` and `normK` are not created. `projOut` receives the block residual through `residual` and adds it to the projection result.
 
 `Rope` reads the KV cache token counter, so in a decode the state and action tokens rotate by their absolute positions after the prefix.
 
@@ -175,7 +176,7 @@ The FFN of `visionEncoder`. It connects two `Linear` nodes, and GELU (tanh appro
 fc1 - fc2;   // 1152 -> 4304 -> 1152
 ```
 
-`fc2` has `acceptResidual = true` and receives the block residual through `residual`.
+`fc2` receives the block residual through `residual`.
 
 #### GatedFeedForward
 
@@ -186,7 +187,7 @@ gateValue - gatedMul - out;   // languageEncoder: 2048 -> 32768 -> 16384 -> 2048
                               // actionDecoder:   1024 -> 8192  -> 4096  -> 1024
 ```
 
-`out` also has `acceptResidual = true` and receives the block residual through `residual`.
+`out` also receives the block residual through `residual`.
 
 ### Nodes used
 
@@ -218,7 +219,7 @@ data/
     └── tokenizer.json
 ```
 
-Download the checkpoint from [`lerobot/pi0_base`](https://huggingface.co/lerobot/pi0_base), LeRobot's port, and use it without conversion. The weights are subject to the [Gemma Terms of Use](https://ai.google.dev/gemma/terms).
+Download the checkpoint from `lerobot/pi0_base`, LeRobot's port, and use it without conversion. The weights are subject to the [Gemma Terms of Use](https://ai.google.dev/gemma/terms).
 
 `lerobot/pi0_base` has no tokenizer, so download `tokenizer.json` from [`google/paligemma-3b-mix-224`](https://huggingface.co/google/paligemma-3b-mix-224). That repository is gated: accept the license on the repository page, then pass a HuggingFace access token (`HF_TOKEN`).
 
@@ -235,7 +236,7 @@ Download the files directly from the HuggingFace repository's **Files and versio
 ### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/pi0/lerobot-weights.h`](../../../models/production/pi0/lerobot-weights.h).
-Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/pi0/lerobot/" + modelCfg.variant`). For distribution tags, see [Writing the weight-loading function in Writing custom models](../contributing/models.md#33-writing-the-weight-loading-function).
+Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/pi0/lerobot/" + modelCfg.variant`).
 
 ```cpp
 loadWeights<"lerobot">(net);

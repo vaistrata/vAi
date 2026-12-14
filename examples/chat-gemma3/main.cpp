@@ -64,6 +64,7 @@ struct ChatSession
     gemma3::Net& net;
     const utils::Tokenizer& tokenizer;
     std::vector<int> eogIds;
+    uint32_t tokensSoFar = 0;   // the tokens the KV cache holds
 
     ChatSession(gemma3::Net& net, const utils::Tokenizer& tokenizer)
     : net(net)
@@ -78,23 +79,24 @@ struct ChatSession
     std::optional<std::string> generate(const std::string& prompt, const Tensor& images = {})
     {
         // The rendered delta already starts with BOS on the first turn.
-        std::vector<int> tokens =
-            tokenizer.encode(gemma3::expandImagePlaceholders(prompt, gemma3::group::VisionEncoder::tokensPerImage));
+        std::vector<int> tokens = tokenizer.encode(
+            gemma3::expandImagePlaceholders(prompt, net.visionEncoder ? net.visionEncoder->tokensPerImage : 0));
 
-        if (net.tokensSoFar_ + tokens.size() > net.runtimeCfg.maxRuntimeContext)
+        if (tokensSoFar + tokens.size() > net.runtimeCfg.maxRuntimeContext)
             return std::nullopt;
 
         Tensor inTokens = Tensor({ (uint32_t)tokens.size() }).setData(tokens.data());
         Tensor outToken;
 
         net.prefill(images, inTokens, &outToken);
+        tokensSoFar += (uint32_t)tokens.size();
         int nextToken = outToken.getData<uint32_t>()[0];
 
         std::string reply;
 
         while (std::find(eogIds.begin(), eogIds.end(), nextToken) == eogIds.end())
         {
-            if (net.tokensSoFar_ + 1 > net.runtimeCfg.maxRuntimeContext)
+            if (tokensSoFar + 1 > net.runtimeCfg.maxRuntimeContext)
                 return std::nullopt;
 
             // A character can span several tokens, so its bytes leave in pieces.
@@ -105,6 +107,7 @@ struct ChatSession
             reply += piece;
 
             net.decode(&outToken);
+            ++tokensSoFar;
             nextToken = outToken.getData<uint32_t>()[0];
         }
 
@@ -147,9 +150,11 @@ void chat(gemma3::Net& net, const utils::Tokenizer& tokenizer)
         {
             if (!imagePaths.empty())
             {
+                if (!net.modelCfg.vision)
+                    throw std::runtime_error("This checkpoint has no vision encoder");
                 const uint32_t B = (uint32_t)imagePaths.size();
-                const uint32_t C = gemma3::group::VisionEncoder::config.imageChannels;
-                const uint32_t S = gemma3::group::VisionEncoder::config.imageSize;
+                const uint32_t C = 3;
+                const uint32_t S = net.modelCfg.imageSize;
                 for (std::string& path : imagePaths)
                     path = VAI_DATA_DIR "/images/" + path;
                 images = Tensor({ B, C, S, S }).setFloats(gemma3::loadImages(imagePaths, S));
@@ -172,7 +177,7 @@ void chat(gemma3::Net& net, const utils::Tokenizer& tokenizer)
         std::optional<std::string> reply = session.generate(delta, images);
         if (!reply)
         {
-            printf("\n[context full — %u of %u tokens used]\n", net.tokensSoFar_, net.runtimeCfg.maxRuntimeContext);
+            printf("\n[context full — %u of %u tokens used]\n", session.tokensSoFar, net.runtimeCfg.maxRuntimeContext);
             break;
         }
         printf("\n");
@@ -185,7 +190,7 @@ void chat(gemma3::Net& net, const utils::Tokenizer& tokenizer)
 int main()
 {
     // Load model
-    auto modelCfg = gemma3::ModelConfig::get("4B");
+    auto modelCfg = gemma3::ModelConfig::_4B();
     printf("Loading Gemma-%s model...\n", modelCfg.variant);
     // clang-format off
     gemma3::Net net({

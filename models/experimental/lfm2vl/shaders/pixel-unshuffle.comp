@@ -1,0 +1,53 @@
+/*=============================================================================
+ pixel-unshuffle.comp: space-to-depth downsample of a patch grid.
+     in  [gh, gw, C]                    (patch grid, row-major; gh*gw rows)
+     out [gh/f, gw/f, f*f*C]            (f x f neighbourhood folded into channels)
+   out[oh, ow, (dh*f + dw)*C + c] = in[oh*f + dh, ow*f + dw, c]
+   (HF's reshape(gh2, f, gw2, f, C).transpose(0, 2, 1, 3, 4): dh outer, dw, then c)
+
+ Pure gather; I / O fp32 or fp16 each (typeI / typeO).
+ Bindings: O=0, I=1. Dispatch (host): dispatch2(gh2 * gw2 * f * f * C).
+=============================================================================*/
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "common/spec_constants.h"
+
+layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = DTYPE_F32;
+layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = DTYPE_F32;
+
+layout(local_size_x = 256) in;
+
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float     bufferO_f32[]; };
+layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F16 { float16_t bufferO_f16[]; };
+layout(set = 0, binding = 1) restrict readonly  buffer I_BUF_F32 { float     bufferI_f32[]; };
+layout(set = 0, binding = 1) restrict readonly  buffer I_BUF_F16 { float16_t bufferI_f16[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint gh2;   // gh / f
+    uint gw2;   // gw / f
+    uint f;     // downsample factor
+    uint C;     // channels
+};
+
+void main()
+{
+    const uint idx = gl_GlobalInvocationID.x;
+    const uint fC  = f * C;
+    const uint ffC = f * fC;
+    if (idx >= gh2 * gw2 * ffC) return;
+
+    const uint c  = idx % C;
+    const uint dd = (idx / C) % (f * f);   // dh*f + dw
+    const uint o  = idx / ffC;             // oh*gw2 + ow
+    const uint dh = dd / f;
+    const uint dw = dd % f;
+    const uint oh = o / gw2;
+    const uint ow = o % gw2;
+
+    const uint src = ((oh * f + dh) * (gw2 * f) + ow * f + dw) * C + c;
+    const float v = typeI == DTYPE_F32 ? bufferI_f32[src] : float(bufferI_f16[src]);
+    if (typeO == DTYPE_F32) bufferO_f32[idx] = v;
+    else                    bufferO_f16[idx] = float16_t(v);
+}

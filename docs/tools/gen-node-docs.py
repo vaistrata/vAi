@@ -33,8 +33,7 @@ SHADER_DIR = ROOT / "vai" / "shaders"
 STRINGS = {
     "ko": {
         "title": "제공 노드들",
-        "intro": "빌트인 노드 {n}종. 개념은 [노드(Node)](03-usage/node.md)를, "
-        "새 노드를 만드는 법은 [커스텀 노드와 커널](contributing/nodes.md)을 참조하세요.",
+        "intro": "기본 제공 노드 {n}종입니다.",
         "list": "목록",
         "list_head": "| 노드 | 요약 | 커널 |",
         "source": "소스:",
@@ -52,7 +51,7 @@ STRINGS = {
     "en": {
         "title": "Built-in nodes",
         "intro": "{n} built-in nodes. See [Node](03-usage/node.md) for the concept and "
-        "[Writing custom nodes and kernels](contributing/nodes.md) for instructions "
+        "[Writing custom nodes and kernels](05-build/nodes.md) for instructions "
         "on creating new nodes.",
         "list": "List",
         "list_head": "| Node | Summary | Kernel |",
@@ -85,7 +84,7 @@ SIGNATURE = re.compile(r"^(Input|Inputs|Params|Param|Output|Outputs)\s*:\s*(.*)$
 # 클래스 선언: vai:: 접두사는 있을 수도 없을 수도
 CLASS_DECL = re.compile(r"^\s*(?:class|struct)\s+([A-Za-z0-9_]+)\s*:\s*public\s+(?:vai::)?Node\b")
 # addSlot("name", NodeSlot::kind) — 조건부/동적 호출도 잡아서 뒤에서 구분한다
-ADD_SLOT = re.compile(r'addSlot\(\s*("(?:[^"]*)"(?:\s*\+[^,]*)?)\s*,\s*NodeSlot::([a-z]+)\s*\)')
+ADD_SLOT = re.compile(r'addSlot\(\s*("(?:[^"]*)"(?:\s*\+[^,]*)?)\s*,\s*NodeSlot::([A-Za-z]+)\s*\)')
 CONFIG_OPEN = re.compile(r"^\s*struct\s+Config\s*\{?\s*$")
 # Config 필드: `<타입> <이름>[ = <기본값>];   // <주석>`
 OPT_FIELD = re.compile(
@@ -103,7 +102,7 @@ PIPELINE_REQUEST = re.compile(
 SHADER_ALIAS = re.compile(r"const\s+char\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?);", re.S)
 STRING_LITERAL = re.compile(r'"([^"]+)"')
 
-SLOT_ORDER = {"input": 0, "output": 1, "persistent": 2, "temporary": 3}
+SLOT_ORDER = {"Input": 0, "Output": 1, "Persistent": 2, "PersistentOrInput": 3, "Temporary": 4}
 
 
 class ParseError(Exception):

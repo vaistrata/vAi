@@ -72,12 +72,15 @@ add_library(vAi STATIC
     vai/engine/tensor.h
     vai/engine/buffer-pool.h
     vai/engine/error.h
+    vai/engine/quantize.h
     vai/engine/safetensors-parser.h
     vai/engine/weights.h
     vai/utils/image-processor.h
     vai/utils/tokenizer.h
+    vai/utils/unicode-nfc.h
 
     vai/engine/neural-net.cpp
+    vai/engine/quantize.cpp
     vai/engine/safetensors-parser.cpp
     vai/engine/tensor.cpp
     vai/utils/image-processor.cpp
@@ -137,6 +140,9 @@ if(VAI_BUILD_BENCH)
     add_subdirectory(benchmarks/gpt2)
     add_subdirectory(benchmarks/llama3)
     add_subdirectory(benchmarks/gemma3)
+
+    # VLM benchmarks
+    add_subdirectory(benchmarks/lfm2vl)
 
     # VLA benchmarks
     add_subdirectory(benchmarks/pi05)

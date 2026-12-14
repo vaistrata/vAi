@@ -20,8 +20,7 @@ gemma3::Net net({
 
 ### NeuralNetConfig
 
-Gemma 3는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터만 fp32로 읽습니다.
-세부사항은 [신경망](../03-usage/neural-net.md) 참조.
+Gemma 3는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터만 fp32로 읽습니다. 잔차 스트림에 놓인 노드(`embedding`, 블록마다 `mhAttn.projOut`, `norm2`, `ffn.out`, `norm4`, 마지막 블록의 `lastRow`)의 출력은 `oDefaultDtype`과 상관없이 fp32로 고정합니다. 스트림의 값이 fp16 범위(65504)를 넘기 때문입니다.
 
 ### ModelConfig
 
@@ -38,19 +37,29 @@ Gemma 3는 기본값을 그대로 쓰고, 로더가 각 norm의 파라미터만 
 
 ### RuntimeConfig
 
-KV 캐시의 dtype과 크기, 프롬프트를 나눠 넣는 단위를 정합니다. `maxRuntimeContext`를 생략하면 `maxTrainedContext` 값을 그대로 쓰고, 값을 지정하면 그만큼만 할당해 메모리를 아낍니다. 데모와 채팅 예제는 4,096으로 낮춰 잡습니다.
+KV 캐시의 dtype과 크기, 프롬프트를 나눠 넣는 단위, 언어 모델의 가중치를 로드하면서 양자화할지를 정합니다. `maxRuntimeContext`를 생략하면 `maxTrainedContext` 값을 그대로 쓰고, 값을 지정하면 그만큼만 할당해 메모리를 아낍니다. 데모와 채팅 예제는 4,096으로 낮춰 잡습니다.
 
 | 필드 | 기본값 |
 |---|---|
 | `kvCacheDtype` | `Dtype::Fp16` |
 | `maxRuntimeContext` | `uint32_t(-1)`: `maxTrainedContext`까지 |
 | `prefillChunk` | `512` (`0`이면 `slidingWindow`) |
+| `langLinearQuantType` | `Dtype::None`: 가중치를 `wDefaultDtype`으로 로드 |
 
 프롬프트는 `prefillChunk` 토큰씩 조각으로 나눠 넣습니다. 조각은 이미지를 가르지 않으므로, `vision`이 켜진 크기에서는 `prefillChunk`가 이미지 한 장의 토큰 수인 256 이상이어야 합니다.
 
+`langLinearQuantType`을 `Dtype::Qint8` 또는 `Dtype::Qint4`로 지정하면 로더가 체크포인트를 읽으면서 언어 모델의 Linear 가중치를 양자화합니다 ([양자화 dtype](../03-usage/tensor.md#23-양자화-dtype) 참조). 체크포인트는 같은 float 파일을 그대로 쓰므로 따로 양자화한 파일이 필요하지 않습니다. `lmHead`가 공유하는 `embedding`의 가중치는 두 값 모두에서 Qint8로 로드하고, 각 norm의 파라미터는 Fp32로 유지합니다. `visionEncoder`와 `projector`는 `wDefaultDtype`을 그대로 씁니다.
+
+```cpp
+gemma3::Net net({ .device = device }, modelCfg, {
+    .maxRuntimeContext    = 4096,
+    .langLinearQuantType = Dtype::Qint4,
+});
+```
+
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은 [노드](../03-usage/node.md)와 [노드그룹](../03-usage/node-group.md) 문서를 참조.
+vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다.
 
 *`D`: 임베딩 차원, `H` 쿼리 헤드 수, `Hkv` KV 헤드 수, `B` 이미지 수.*
 
@@ -58,11 +67,11 @@ vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은
 
 ```cpp
 input("inTokenIds") - embedding -                           "in0"/imageCopy;
-input("inImages") - visionEncoder - projector - imageRows - "in1"/imageCopy;
+input("inImages") - visionEncoder - projector - imageRows - "src"/imageCopy;
 imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
-`visionEncoder`와 `projector`는 4B와 12B에서만 생기는 `optional` 멤버입니다. `imageRows`([`Reshape`](../06-nodes.md#reshape))가 이미지 토큰을 `[B, 256, D]`에서 `[B * 256, D]`로 펴고, `imageCopy`([`IndexCopy`](../06-nodes.md#indexcopy))가 이를 프롬프트에서 `<image_soft_token>` 자리표시자가 있는 행 위에 덮어씁니다. 이미지가 없는 스텝에서는 임베딩을 그대로 넘깁니다. `embedding`은 출력에 `sqrt(D)`를 곱하고, `lmHead`는 임베딩 가중치를 함께 씁니다.
+`visionEncoder`와 `projector`는 4B와 12B에서만 생기는 `optional` 멤버입니다. `imageRows`(`Reshape`)가 이미지 토큰을 `[B, 256, D]`에서 `[B * 256, D]`로 펴고, `imageCopy`(`IndexCopy`)가 이를 프롬프트에서 `<image_soft_token>` 자리표시자가 있는 행 위에 덮어씁니다. 이미지가 없는 스텝에서는 임베딩을 그대로 넘깁니다. `embedding`은 출력에 `sqrt(D)`를 곱하고, `lmHead`는 임베딩 가중치를 함께 씁니다.
 
 `decoder`는 Gemma 3 전용 [`Transformer`](../../../models/production/gemma3/groups/transformer.h) 그룹입니다. 블록을 차례로 잇고 마지막에 `finalNorm`을 둡니다.
 
@@ -80,7 +89,7 @@ blocks.back() - finalNorm;
 ### NodeGroup
 
 Gemma 3가 사용하는 [노드그룹](../03-usage/node-group.md)입니다. `Transformer`, `TransformerBlock`, `VisionEncoder`는 [`models/production/gemma3/groups/`](../../../models/production/gemma3/groups/)에, 나머지는 [공통 그룹](../../../vai/groups/)에 있습니다.
-`Transformer`가 `TransformerBlock`를 쌓고, `TransformerBlock`가 `MultiHeadAttention`과 `GatedFeedForward`를 담는 중첩 구조입니다.
+`Transformer`가 `TransformerBlock`을 쌓고, `TransformerBlock`이 `MultiHeadAttention`과 `GatedFeedForward`를 담는 중첩 구조입니다.
 
 #### TransformerBlock
 
@@ -89,7 +98,7 @@ input - norm1 - mhAttn - norm2 - lastRow - gate/"then" - norm3 - ffn - norm4;
 input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
 ```
 
-각 서브층은 입력(`norm1`, `norm3`)과 출력(`norm2`, `norm4`) 양쪽에서 정규화합니다. 출력 쪽 norm이 `acceptResidual`로 잔차를 받아, 별도 `Add` 없이 커널 안에서 정규화한 뒤에 더합니다.
+각 서브층은 입력(`norm1`, `norm3`)과 출력(`norm2`, `norm4`) 양쪽에서 정규화합니다. 출력 쪽 norm이 `residual` 슬롯으로 잔차를 받아, 별도 `Add` 없이 커널 안에서 정규화한 뒤에 더합니다.
 `lastRow`와 `gate`는 마지막 블록에만 있습니다. `lastRow`는 다음 토큰을 정하는 마지막 행만 FFN으로 보내고, `gate`는 토큰을 내지 않는 조각에서 닫혀서 `norm3` 이후의 계산을 건너뜁니다.
 
 #### MultiHeadAttention
@@ -97,18 +106,18 @@ input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
 GQA를 쓰기 때문에 K와 V는 쿼리보다 적은 수의 헤드로 투영됩니다(4B는 `H == 8`, `Hkv == 4`). RoPE는 Q와 K에만 적용되고 V는 그대로 통과합니다.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 Gemma 3에서는 `normQ`와 `normK`가 생겨 RoPE 전에 Q와 K를 헤드별로 RMS 정규화합니다. `projOut`은 잔차를 받지 않고, `norm2`가 더합니다.
 
-`Rope`는 KV 캐시 토큰 카운터를 공유해서, decode 스텝에서도 이번 forward 안의 오프셋이 아니라 누적 절대 위치로 회전합니다.
+모델은 이번 입력의 첫 토큰 위치를 `Rope::setStartPos()`로 연결합니다. RoPE는 이 시작 위치에 입력 안의 토큰 인덱스를 더해 회전 위치를 구합니다.
 
 #### GatedFeedForward
 
-`gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`가 앞 절반에 GELU(tanh 근사)를 걸어 뒤 절반과 곱합니다(GeGLU).
+`gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`이 앞 절반에 GELU(tanh 근사)를 걸어 뒤 절반과 곱합니다(GeGLU).
 
 ```cpp
 gateValue - gatedMul - out;   // 2560 -> 20480 -> 10240 -> 2560
@@ -126,24 +135,24 @@ patchEmbed - encoder - toGrid - pool - toTokens - imageNorm;
 //                  -> [B, 16, 16, 1152] -> [B, 256, 1152] -> [B, 256, 1152]
 ```
 
-그다음 신경망의 `projector`가 이미지 토큰을 `D`로 투영합니다.
+그다음 모델의 `projector`가 이미지 토큰을 `D`로 투영합니다.
 
 ### 사용 노드
 
-[`TokenEmbedding`](../06-nodes.md#tokenembedding) ·
-[`RmsNorm`](../06-nodes.md#rmsnorm) ·
-[`LayerNorm`](../06-nodes.md#layernorm) ·
-[`Linear`](../06-nodes.md#linear) ·
-[`Reshape`](../06-nodes.md#reshape) ·
-[`Permute`](../06-nodes.md#permute) ·
-[`Rope`](../06-nodes.md#rope) ·
-[`Attention`](../06-nodes.md#attention) ·
-[`GatedMul`](../06-nodes.md#gatedmul) ·
-[`Identity`](../06-nodes.md#identity) ·
-[`Slice`](../06-nodes.md#slice) ·
-[`Gate`](../06-nodes.md#gate) ·
-[`IndexCopy`](../06-nodes.md#indexcopy) ·
-[`Pool2d`](../06-nodes.md#pool2d) ·
+[`TokenEmbedding`](../06-nodes.md#tokenembedding),
+[`RmsNorm`](../06-nodes.md#rmsnorm),
+[`LayerNorm`](../06-nodes.md#layernorm),
+[`Linear`](../06-nodes.md#linear),
+[`Reshape`](../06-nodes.md#reshape),
+[`Permute`](../06-nodes.md#permute),
+[`Rope`](../06-nodes.md#rope),
+[`Attention`](../06-nodes.md#attention),
+[`GatedMul`](../06-nodes.md#gatedmul),
+[`Identity`](../06-nodes.md#identity),
+[`Slice`](../06-nodes.md#slice),
+[`Gate`](../06-nodes.md#gate),
+[`IndexCopy`](../06-nodes.md#indexcopy),
+[`Pool2d`](../06-nodes.md#pool2d),
 [`TopKSampling`](../06-nodes.md#topksampling)
 
 ## 체크포인트
@@ -185,7 +194,7 @@ HuggingFace 저장소의 **Files and versions** 탭에서 직접 내려받거나
 ### 가중치 로딩
 
 체크포인트를 그래프 슬롯에 매핑하는 코드는 [`models/production/gemma3/google-weights.h`](../../../models/production/gemma3/google-weights.h)에 있습니다.
-실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립하므로(`VAI_DATA_DIR "/ckpts/gemma3/google/" + modelCfg.variant`) 사이즈만 정하면 됩니다. 배포명 태그의 원리는 [커스텀 모델 작성의 가중치 로딩 함수 작성](../contributing/models.md#33-가중치-로딩-함수-작성) 참조.
+실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립하므로(`VAI_DATA_DIR "/ckpts/gemma3/google/" + modelCfg.variant`) 사이즈만 정하면 됩니다.
 
 ```cpp
 loadWeights<"google">(net);

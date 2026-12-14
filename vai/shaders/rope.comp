@@ -4,6 +4,8 @@
 
  - O (typeO) / I (typeI) [H, Tq, Dh] are fp32 or fp16, accessed through
    same-binding buffer aliases. The rotation itself is always fp32.
+ - tokenMajor: the H heads are seqHeads per sequence, I's token rows iStride
+   apart (Attention's Q) and O packed token-major [.., Tq, seqHeads, Dh].
  - freqs [Dh/2] is always fp32: it is tiny and the angles are precision
    critical, so it does not follow the parameter dtype.
  - freqs[d] already carries whatever frequency scaling the model wants; the
@@ -11,8 +13,16 @@
  - Half-split rotation (same as HuggingFace LLaMA):
      x1 = x[..., :Dh/2]   x2 = x[..., Dh/2:]
      result = x * cos + rotate_half(x) * sin
- - The angle is offset by kvCacheCount so a KV-cache decode step continues
-   where the previous forward stopped.
+ - posType picks how pair d of token tq gets its position (common/rope_mixin.h):
+     ROPE_SEQUENTIAL: posBase + posOffset + tq. posBase is a uint read at
+                      dispatch time: Rope's start position, or Attention's key
+                      count with posOffset -Tq (its queries end where the keys
+                      do); without one (hasPosBase 0) posOffset alone
+     ROPE_GRID2D:     tokens are a grid gridW wide (push constant), in
+                      ropeTileSize x ropeTileSize tiles
+     ROPE_MROPE:      positions[tq * 3 + axis], (t, h, w) rows the model writes
+   Only ROPE_SEQUENTIAL reads posBase and only ROPE_MROPE positions; the
+   binding a type does not read stays null.
 
  Dispatch (host): dispatch2(Dh / 2, Tq, H) -- one thread per rotated pair.
 =============================================================================*/
@@ -25,43 +35,52 @@ layout(local_size_x = 32) in;
 
 layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
 layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
+layout(constant_id = 0) const uint hasPosBase = 1u;        // ROPE_SEQUENTIAL: 0 = posOffset alone, binding 2 null
+layout(constant_id = 1) const uint tokenMajor = 0u;        // 1: token-major I / O (see the header)
 
-layout(set = 0, binding = 0) buffer O_BUF_F32 { float bufferO_f32[]; };
-layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bufferO_f16[]; };
+layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };
+layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
-layout(set = 0, binding = 1) buffer I_BUF_F32 { float bufferI_f32[]; };
-layout(set = 0, binding = 1) buffer I_BUF_F16 { float16_t bufferI_f16[]; };
+layout(set = 0, binding = 1) buffer I_BUF_F32 { float bI_f32[]; };
+layout(set = 0, binding = 1) buffer I_BUF_F16 { float16_t bI_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
-layout(set = 0, binding = 2) readonly buffer FREQS_BUF { float bufferFreqs[]; };
-layout(set = 0, binding = 3) uniform UB { uint kvCacheCount; };
+layout(set = 0, binding = 2) uniform POS_BASE { uint posBase; };
 
 layout(push_constant) uniform PushConstants {
-    uint H;     // number of heads
-    uint Tq;    // query tokens this forward
-    uint Dh;    // head dimension (even)
+    uint H;         // number of heads
+    uint Tq;        // query tokens this forward
+    uint Dh;        // head dimension (even)
+    uint gridW;     // ROPE_GRID2D: tokens per grid row
+    int posOffset;  // ROPE_SEQUENTIAL: added to posBase
+    uint seqHeads;  // tokenMajor: heads of one sequence
+    uint iStride;   // tokenMajor: elements from one I token row to the next
 };
 
-float readI(uint i)          { return (typeI == DTYPE_F32) ? bufferI_f32[i] : float(bufferI_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bufferO_f32[i] = v; else bufferO_f16[i] = float16_t(v); }
+float readI(uint i)          { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+
+int ropeStartPos() { return int((hasPosBase != 0u) ? posBase : 0u) + posOffset; }
+
+#define ROPE_BINDING_START 3
+#include "common/rope_mixin.h"
 
 void main()
 {
-    uint d = gl_GlobalInvocationID.x;    // dimension index (coalesced)
-    uint n = gl_GlobalInvocationID.y;    // position index
+    uint d = gl_GlobalInvocationID.x;    // pair index (coalesced)
+    uint tq = gl_GlobalInvocationID.y;    // token index
     uint h = gl_GlobalInvocationID.z;    // head index
 
     uint halfDh = Dh / 2;
-    if (d >= halfDh || n >= Tq || h >= H) return;
+    if (d >= halfDh || tq >= Tq || h >= H) return;
 
-    float angle = float(kvCacheCount + n) * bufferFreqs[d];
-    float cos_ = cos(angle);
-    float sin_ = sin(angle);
-
-    uint idx1 = (h * Tq + n) * Dh + d;
-    uint idx2 = idx1 + halfDh;
-    float x1 = readI(idx1);
-    float x2 = readI(idx2);
-
-    writeO(idx1, cos_ * x1 - sin_ * x2);
-    writeO(idx2, sin_ * x1 + cos_ * x2);
+    uint in1 = (h * Tq + tq) * Dh + d, out1 = in1;
+    if (tokenMajor != 0u)
+    {
+        uint b = h / seqHeads, hh = h % seqHeads;
+        in1 = (b * Tq + tq) * iStride + hh * Dh + d;
+        out1 = ((b * Tq + tq) * seqHeads + hh) * Dh + d;
+    }
+    vec2 y = ropeTurn(vec2(readI(in1), readI(in1 + halfDh)), tq, d, halfDh, gridW);
+    writeO(out1, y.x);
+    writeO(out1 + halfDh, y.y);
 }

@@ -4,33 +4,9 @@
 
 **Host**는 CPU에서 실행되는 프로그램 측, **Device**는 GPU에서 작업을 수행하는 장치 측을 뜻합니다.
 
-vAi는 Vulkan을 감싼 C++ 라이브러리인 [EVA](https://github.com/vaistrata/eva)를 사용합니다. 각 절에서는 Vulkan 개념을 먼저 설명하고 EVA 코드와 연결합니다. vAi의 추론 호출 순서는 [실행 파이프라인](03-usage/execution-pipeline.md), 텐서의 데이터 공유와 버퍼 관리는 [Tensor](03-usage/tensor.md)에서 다룹니다.
+vAi는 Vulkan을 감싼 C++ 라이브러리인 [EVA](https://github.com/vaistrata/eva)를 사용합니다. 각 절에서는 Vulkan 개념을 먼저 설명하고 EVA 코드와 연결합니다.
 
-```mermaid
-%%{init: {"themeVariables": {"edgeLabelBackground": "transparent"}}}%%
-block-beta
-    columns 14
-    SC["Specialization<br/>Constant"]:2 space:4 PC["Push<br/>Constant"]:2 space:6
-    space:14
-    S["Compute<br/>Shader"]:2 space P["Compute<br/>Pipeline"]:2 space C["Command<br/>Buffer"]:2 space Q["Queue"]:2 space G["GPU<br/>명령 실행"]:2
-    space:14
-    B["Buffer"]:2 space D["Descriptor<br/>Set"]:2 space BR["Barrier"]:2 space:4 T["Timeline<br/>Semaphore"]:2
-    space:14
-    space:12 H["CPU<br/>sync로 완료 대기"]:2
-
-    S -- "컴파일" --> P
-    SC -- "생성 시 설정" --> P
-    B -- "범위 연결" --> D
-    P -. "리소스 구성 호환" .-> D
-    P -- "바인딩" --> C
-    D -- "바인딩" --> C
-    PC -- "값 기록" --> C
-    BR -- "동기화 명령 기록" --> C
-    C -- "제출" --> Q
-    Q --> G
-    G -- "완료 시 signal" --> T
-    T -. "값 도달 시 재개" .-> H
-```
+![Compute Shader, Pipeline, Buffer, Descriptor Set이 Command Buffer에 기록되어 Queue로 제출되고, GPU 완료를 Timeline Semaphore로 CPU가 기다리는 Vulkan 객체 관계](../assets/vulkan-objects-ko.svg)
 
 ## 1. 데이터와 연산 준비
 
@@ -54,7 +30,7 @@ block-beta
 
 입력을 복사받은 뒤 셰이더가 읽을 버퍼라면 `TRANSFER_DST | STORAGE_BUFFER`처럼 용도를 조합합니다.
 
-**메모리 속성(memory property)**은 버퍼에 연결할 저장 공간의 접근 특성을 나타냅니다. 버퍼를 복사에 쓸 수 있는지와 CPU가 그 메모리에 직접 접근할 수 있는지는 별개입니다.
+**메모리 속성(memory property)**은 버퍼에 연결할 저장 공간의 접근 특성을 나타냅니다. 버퍼를 복사에 쓸 수 있는지는 용도가 정하고, CPU가 그 메모리에 직접 접근할 수 있는지는 메모리 속성이 정합니다.
 
 | 메모리 속성 | 의미 |
 |---|---|
@@ -69,11 +45,11 @@ block-beta
 
 CPU가 `HOST_VISIBLE` 메모리에 데이터를 쓰는 과정은 매핑, 복사, 매핑 해제로 나눕니다.
 
-- **map**: 메모리를 CPU 주소 공간에 매핑하고 접근할 포인터를 얻습니다. 이 동작 자체로 데이터가 복사되지는 않습니다.
+- **map**: 메모리를 CPU 주소 공간에 매핑하고 접근할 포인터를 얻습니다.
 - **memcpy**: 그 포인터가 가리키는 영역에 실제 바이트를 복사합니다.
-- **unmap**: CPU 주소로의 매핑을 해제합니다. 데이터를 지우거나 메모리 할당을 해제하지 않습니다. 매핑으로 얻었던 포인터는 이후 사용할 수 없습니다.
+- **unmap**: CPU 주소 공간 매핑을 해제합니다. 데이터를 지우거나 메모리 할당을 해제하지 않습니다. 매핑으로 얻었던 포인터는 이후 사용할 수 없습니다.
 
-`HOST_COHERENT`가 없는 메모리는 CPU가 쓴 뒤 GPU가 읽기 전에 **flush**로 Host 쓰기를 전달할 준비를 해야 합니다. 반대로 GPU가 쓴 결과를 CPU에서 읽기 전에는 **invalidate**로 Host 캐시의 내용을 갱신해야 합니다. 이 호출들은 GPU의 완료를 기다리지 않습니다. `unmap`도 flush를 대신하지 않습니다. GPU와 접근 시점을 맞추는 방법은 [동기화](#3-동기화)에서 설명합니다. [매핑과 접근 동기화](https://docs.vulkan.org/refpages/latest/refpages/source/vkMapMemory.html), [non-coherent 메모리의 캐시 관리](https://docs.vulkan.org/spec/latest/chapters/memory.html#memory-device-hostaccess)
+`HOST_COHERENT`가 없는 메모리는 CPU가 쓴 뒤 GPU가 읽기 전에 **flush**로 Host 쓰기를 전달할 준비를 해야 합니다. 반대로 GPU가 쓴 결과를 CPU에서 읽기 전에는 **invalidate**로 Host 캐시의 내용을 갱신해야 합니다. 이 호출들은 GPU의 완료를 기다리지 않습니다. `unmap`도 flush를 대신하지 않습니다. [매핑과 접근 동기화](https://docs.vulkan.org/refpages/latest/refpages/source/vkMapMemory.html), [non-coherent 메모리의 캐시 관리](https://docs.vulkan.org/spec/latest/chapters/memory.html#memory-device-hostaccess)
 
 입력 데이터를 CPU에서 작성한 뒤 연산용 버퍼로 복사할 때 쓰는 중간 버퍼를 **스테이징 버퍼(Staging Buffer)**라고 합니다. GPU 결과를 복사받아 CPU에서 읽는 버퍼는 **리드백 버퍼(Readback Buffer)**라고 합니다. 스테이징에는 `HOST_VISIBLE` 메모리와 `TRANSFER_SRC` 용도를, 리드백에는 `HOST_VISIBLE` 메모리와 `TRANSFER_DST` 용도를 사용합니다.
 
@@ -94,9 +70,9 @@ std::memcpy(mapped, values.data(), bytes);
 staging.unmap();
 ```
 
-이 코드는 스테이징 버퍼에 데이터를 씁니다. 연산용 버퍼로 복사하려면 별도의 복사 명령이 필요합니다. 여기서는 `HOST_COHERENT` 메모리를 요청했으므로 명시적 flush가 필요 없습니다.
+연산용 버퍼로 복사하려면 별도의 복사 명령이 필요합니다. 여기서는 `HOST_COHERENT` 메모리를 요청했으므로 명시적 flush가 필요 없습니다.
 
-`buffer(offset, size)`는 버퍼와 바이트 범위를 묶은 `eva::BufferRange`를 만듭니다. vAi의 `Tensor::buffer()`도 이 형태로 버퍼와 `byteOffset()`을 전달합니다. 텐서의 유효 데이터 크기와 저장소 공유 규칙은 [Tensor](03-usage/tensor.md)를 참조하십시오.
+`buffer(offset, size)`는 버퍼와 바이트 범위를 묶은 `eva::BufferRange`를 만듭니다. vAi의 `Tensor::buffer()`도 이 형태로 버퍼와 `byteOffset()`을 전달합니다.
 
 ### 1.2 디스크립터 셋 (Descriptor Set)
 
@@ -110,7 +86,7 @@ staging.unmap();
   Binding 1 → 입력 버퍼의 지정 범위
 ```
 
-버퍼 디스크립터에는 버퍼를 식별하는 **핸들(handle)**, 버퍼 시작점으로부터의 바이트 위치인 **offset**, 사용할 바이트 크기인 **range**가 들어갑니다. 셰이더는 이 시작 위치를 기준으로 데이터를 읽고 씁니다. 디스크립터를 갱신하는 것은 연결 정보를 쓰는 일이며 버퍼 안의 숫자를 복사하는 일이 아닙니다. [버퍼 디스크립터의 필드](https://docs.vulkan.org/refpages/latest/refpages/source/VkDescriptorBufferInfo.html)
+버퍼 디스크립터에는 버퍼를 식별하는 **핸들(handle)**, 버퍼 시작점으로부터의 바이트 위치인 **offset**, 사용할 바이트 크기인 **range**가 들어갑니다. 셰이더는 이 시작 위치를 기준으로 데이터를 읽고 씁니다. 디스크립터 갱신은 연결 정보만 쓰고 버퍼 안의 숫자는 복사하지 않습니다. [버퍼 디스크립터의 필드](https://docs.vulkan.org/refpages/latest/refpages/source/VkDescriptorBufferInfo.html)
 
 디스크립터를 준비할 때는 연결할 버퍼의 구조를 정한 뒤 실제 연결 정보를 채웁니다.
 
@@ -125,7 +101,7 @@ staging.unmap();
 
 EVA에서는 `eva::DescriptorSetLayout`, `eva::DescriptorPool`, `eva::DescriptorSet`으로 이 역할을 표현합니다. vAi의 Activation은 `pipe.descSetLayout(0)`에 맞는 셋을 할당하고, `descSet.write({outBuf, inBuf})`로 출력과 입력 범위를 연결합니다.
 
-디스크립터 셋은 파이프라인이 요구하는 리소스 구성에 맞아야 합니다. 실행할 때는 파이프라인과 셋을 커맨드 버퍼에 각각 바인딩합니다. 바인딩은 [커맨드 버퍼](#21-커맨드-버퍼-command-buffer)에서, 이미 기록하거나 제출한 명령이 참조하는 셋의 갱신 제약은 [재사용과 갱신](#52-재사용과-갱신)에서 다룹니다.
+디스크립터 셋은 파이프라인이 요구하는 리소스 구성에 맞아야 합니다. 실행할 때는 파이프라인과 셋을 커맨드 버퍼에 각각 바인딩합니다.
 
 ### 1.3 컴퓨트 파이프라인 (Compute Pipeline)
 
@@ -133,7 +109,7 @@ EVA에서는 `eva::DescriptorSetLayout`, `eva::DescriptorPool`, `eva::Descriptor
 
 **컴퓨트 파이프라인**은 실행할 셰이더와 그 설정을 묶은 객체입니다. vAi는 GLSL로 작성한 셰이더를 **SPIR-V**라는 중간 표현으로 컴파일하고, 이 코드와 설정으로 파이프라인을 준비합니다.
 
-**특수화 상수**는 파이프라인을 만들 때 셰이더의 상수 값을 정하는 방법입니다. 같은 셰이더라도 입력 자료형 등의 설정에 따라 다른 파이프라인을 사용할 수 있습니다. 값의 전달 시점은 [셰이더 파라미터](#4-셰이더-파라미터)에서 설명합니다.
+**특수화 상수**는 파이프라인을 만들 때 셰이더의 상수 값을 정하는 방법입니다. 같은 셰이더라도 입력 자료형 등의 설정에 따라 다른 파이프라인을 사용할 수 있습니다.
 
 실제 입력과 출력 버퍼는 디스크립터 셋으로 연결합니다. 버퍼 안의 데이터만 달라진다면 파이프라인은 재사용할 수 있습니다. vAi의 [PipelinePool](../../vai/engine/pipeline-pool.h)은 같은 셰이더와 설정으로 요청한 파이프라인을 재사용합니다.
 
@@ -149,7 +125,7 @@ EVA에서는 `eva::DescriptorSetLayout`, `eva::DescriptorPool`, `eva::Descriptor
 
 **커맨드 버퍼**는 GPU가 수행할 명령을 기록한 객체입니다. 연산에 필요한 버퍼와 파이프라인을 준비한 뒤, 어떤 파이프라인과 디스크립터 셋을 사용해 몇 개의 워크그룹을 실행할지 기록합니다. 버퍼 사이의 복사 명령도 기록할 수 있습니다.
 
-**디스패치(Dispatch)**는 지정한 수의 워크그룹으로 컴퓨트 셰이더를 실행하는 명령입니다. `dispatch(2, 1, 1)`의 인수는 X, Y, Z 방향의 그룹 수입니다. 인보케이션 수나 배열 원소 수를 직접 전달하는 호출은 아닙니다. [디스패치의 그룹 수](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatch.html)
+**디스패치(Dispatch)**는 지정한 수의 워크그룹으로 컴퓨트 셰이더를 실행하는 명령입니다. `dispatch(2, 1, 1)`의 인수는 X, Y, Z 방향의 그룹 수입니다. [디스패치의 그룹 수](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatch.html)
 
 원소 65개를 처리하고 그룹 크기가 64라면 필요한 그룹 수는 `ceil(65 / 64) = 2`입니다.
 
@@ -167,7 +143,7 @@ if (i >= N) return;
 // 유효한 i의 입력을 읽고 결과를 씁니다.
 ```
 
-명령의 **기록**, **제출**, **실행**은 별개입니다. CPU의 `cmd.dispatch(...)` 호출은 커맨드 버퍼에 명령을 기록합니다. 기록을 끝내고 큐에 제출하면 GPU에서 실행할 수 있게 됩니다. 제출 함수가 반환됐다고 GPU 계산이 끝난 것은 아닙니다.
+명령의 **기록**, **제출**, **실행**은 각각 다른 시점에 일어납니다. CPU의 `cmd.dispatch(...)` 호출은 커맨드 버퍼에 명령을 기록합니다. 기록을 끝내고 큐에 제출하면 GPU에서 실행할 수 있게 됩니다. 제출 함수는 GPU 계산이 끝나기 전에 반환할 수 있습니다.
 
 EVA에서는 `eva::CommandBuffer`를 사용하며, `begin()`과 `end()` 사이에 명령을 기록합니다.
 
@@ -181,7 +157,7 @@ EVA에서는 `eva::CommandBuffer`를 사용하며, `begin()`과 `end()` 사이�
 | `copyBuffer(...)` | 원본 버퍼에서 대상 버퍼로 데이터 복사 |
 | `barrier(...)` | 앞뒤 작업 사이의 동기화 |
 
-파이프라인과 셋을 **바인딩(bind)**한다는 것은 뒤에 기록하는 명령이 사용할 대상을 지정한다는 뜻입니다. 데이터 복사나 앞 연산의 완료 대기는 수행하지 않습니다.
+파이프라인과 셋을 **바인딩(bind)**하면 뒤에 기록하는 명령이 사용할 대상이 정해집니다. 데이터 복사나 앞 연산의 완료 대기는 수행하지 않습니다.
 
 ### 2.2 큐 (Queue)
 
@@ -219,9 +195,9 @@ cmdBuff.barrier(
 );
 ```
 
-스테이징 버퍼에서 복사한 입력을 셰이더가 읽는 경우에는 `TRANSFER_WRITE → COMPUTE_READ`로 연결합니다. Access는 이 배리어가 동기화할 접근을 뜻하며, 버퍼의 읽기나 쓰기 권한을 설정하는 값은 아닙니다. [컴퓨트 연산과 복사의 동기화 예제](https://docs.vulkan.org/guide/latest/synchronization_examples.html#_compute_to_compute_dependencies)
+스테이징 버퍼에서 복사한 입력을 셰이더가 읽는 경우에는 `TRANSFER_WRITE → COMPUTE_READ`로 연결합니다. Access는 이 배리어가 동기화할 접근을 뜻합니다. [컴퓨트 연산과 복사의 동기화 예제](https://docs.vulkan.org/guide/latest/synchronization_examples.html#_compute_to_compute_dependencies)
 
-배리어를 기록하거나 제출해도 CPU가 GPU 완료를 기다리지는 않습니다. CPU에서 결과를 읽을 때는 결과가 Host 읽기에 전달되도록 동기화하고, 작업 완료를 기다려야 합니다. `HOST_COHERENT`가 없는 메모리라면 읽기 전에 invalidate도 필요합니다. vAi의 데이터 다운로드는 [Tensor](03-usage/tensor.md), Vulkan의 동기화 순서는 [CPU readback 예제](https://docs.vulkan.org/guide/latest/synchronization_examples.html#_cpu_read_back_of_data_written_by_a_compute_shader)를 참조하십시오.
+배리어를 기록하거나 제출해도 CPU가 GPU 완료를 기다리지는 않습니다. CPU에서 결과를 읽을 때는 결과가 Host 읽기에 전달되도록 동기화하고, 작업 완료를 기다려야 합니다. `HOST_COHERENT`가 없는 메모리라면 읽기 전에 invalidate도 필요합니다. [CPU readback 예제](https://docs.vulkan.org/guide/latest/synchronization_examples.html#_cpu_read_back_of_data_written_by_a_compute_shader)
 
 ### 3.2 타임라인 세마포어 (Timeline Semaphore)
 
@@ -237,7 +213,7 @@ device_.queue() << cmdBuffer_ / timeline_(++submitCount_);
 
 `submitCount_`는 제출할 때마다 증가합니다. `/`는 커맨드 버퍼와 signal 정보를 묶고, `<<`는 큐에 제출하는 EVA 표현입니다. 이 제출의 명령이 완료되면 타임라인 값이 지정한 값에 도달합니다.
 
-`NeuralNet::sync()`는 마지막 제출 값에 도달할 때까지 CPU를 기다리게 합니다. 추론 제출, 완료 대기, 명령 재사용의 전체 흐름은 [실행 파이프라인](03-usage/execution-pipeline.md)에서 설명합니다.
+`NeuralNet::sync()`는 마지막 제출 값에 도달할 때까지 CPU를 기다리게 합니다.
 
 ## 4. 셰이더 파라미터
 
@@ -252,13 +228,13 @@ uint32_t N = 65;
 cmdBuff.setPushConstants(0, sizeof(N), &N);
 ```
 
-이 호출은 오프셋 0부터 `N`의 바이트를 명령에 기록합니다. 이후 CPU 변수 `N`만 바꿔도 이미 기록한 값은 바뀌지 않습니다. 같은 커맨드 버퍼를 재제출하면 기록 당시의 값을 사용하므로, 다른 값을 전달하려면 푸시 상수 명령을 포함해 커맨드 버퍼를 다시 기록해야 합니다. 값만 바꿀 때는 파이프라인을 재사용할 수 있습니다. [푸시 상수](https://docs.vulkan.org/guide/latest/push_constants.html)
+이 호출은 오프셋 0부터 `N`의 바이트를 명령에 기록합니다. 같은 커맨드 버퍼를 재제출하면 기록 당시의 값을 사용하므로, 다른 값을 전달하려면 푸시 상수 명령을 포함해 커맨드 버퍼를 다시 기록해야 합니다. 값만 바꿀 때는 파이프라인을 재사용할 수 있습니다. [푸시 상수](https://docs.vulkan.org/guide/latest/push_constants.html)
 
 ### 4.2 특수화 상수 (Specialization Constant)
 
 **특수화 상수**는 파이프라인 생성 시 셰이더의 상수 값을 지정하는 방법입니다. 예를 들어 같은 셰이더에서 입력과 출력을 같은 버퍼에 쓸지, 어떤 자료형으로 해석할지 선택할 수 있습니다.
 
-값이 파이프라인 생성 시 정해지므로 드라이버는 이를 알고 사용하지 않는 분기를 제거하는 등의 최적화를 할 수 있습니다. 값을 바꾸려면 다른 값으로 생성한 파이프라인을 사용합니다. 셰이더 소스 전체를 다시 작성할 필요는 없습니다. [특수화 상수의 사용과 최적화](https://docs.vulkan.org/samples/latest/samples/performance/specialization_constants/README.html)
+값이 파이프라인 생성 시 정해지므로 드라이버는 이를 알고 사용하지 않는 분기를 제거하는 등의 최적화를 할 수 있습니다. 값을 바꾸려면 다른 값으로 생성한 파이프라인을 사용합니다. [특수화 상수의 사용과 최적화](https://docs.vulkan.org/samples/latest/samples/performance/specialization_constants/README.html)
 
 EVA에서는 `eva::constant_id<ID>(value)`로 셰이더에 선언된 ID와 값을 연결합니다. Activation의 파이프라인 요청은 다음과 같습니다.
 
@@ -306,7 +282,7 @@ cmdBuff
 
 `descSet.write()`는 Host에서 연결 정보를 갱신합니다. 이어지는 `bindPipeline()`부터 `barrier()`까지는 커맨드 버퍼에 명령을 기록합니다. 디스패치는 선택한 셰이더와 버퍼, 원소 수를 사용하고 마지막 배리어는 출력 쓰기를 후속 컴퓨트 읽기에 연결합니다. 실제 GPU 실행은 이후 `NeuralNet`이 이 커맨드 버퍼를 큐에 제출할 때 요청합니다.
 
-스테이징 버퍼를 사용하는 입력 전송은 이 연산 전에 수행합니다. 입력 복사와 연산을 연결하는 명령 구성은 [실행 파이프라인](03-usage/execution-pipeline.md)을 참조하십시오.
+스테이징 버퍼를 사용하는 입력 전송은 이 연산 전에 수행합니다.
 
 [Activation 셰이더](../../vai/shaders/activation.comp)의 워크그룹 크기는 256입니다. `dispatch2(N)`은 이 크기에 맞춰 그룹 수를 계산하고, 셰이더의 `if (i >= N) return;`이 범위를 벗어난 인보케이션을 종료합니다.
 
@@ -326,5 +302,3 @@ cmdBuff
 GPU가 사용 중인 버퍼나 디스크립터 셋을 변경하거나, 실행 중인 커맨드 버퍼를 다시 기록해서는 안 됩니다. 먼저 이전 작업의 완료를 기다려야 합니다.
 
 디스크립터의 연결 정보를 바꿀 때는 그 셋을 사용하는 커맨드 버퍼도 다시 기록합니다. 셋만 갱신한 뒤 기존 명령을 그대로 재제출하면 명령이 무효화되어 있을 수 있습니다. [디스크립터 갱신 규칙](https://docs.vulkan.org/refpages/latest/refpages/source/vkUpdateDescriptorSets.html)
-
-vAi가 입력 변경을 감지하고 이전 작업을 기다린 뒤 재기록하는 조건은 [실행 파이프라인](03-usage/execution-pipeline.md)의 반복 추론과 명령 재사용 절을 참조하십시오.

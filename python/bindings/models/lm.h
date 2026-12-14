@@ -69,42 +69,41 @@ template <typename Model, typename Cls>
 void bindDecodeLoop(Cls& cls, const char* pyName)
 {
     cls.def(
-            "decode",
-            [pyName](nb::handle_t<Model> self, nb::handle_t<vai::Tensor> token_id) -> nb::object
-            {
-                auto& model = nb::cast<Model&>(self);
-                auto& t = nb::cast<vai::Tensor&>(token_id);
-                if (t.shape().size() != 1 || t.shape()[0] != 1)
-                    throw nb::value_error((std::string(pyName)
-                        + ".decode: token_id must be the [1] Tensor prefill() returned").c_str());
-                {
-                    nb::gil_scoped_release rel;   // waits the previous forward
-                    model.decode(&t);
-                }
-                token_id.attr("_pyvai_net") = self;   // it views the net's buffer now
-                return nb::borrow(token_id);
-            },
-            nb::arg("token_id"),
-            "One decode step: `token_id` comes in as the last token and goes out "
-            "as the next, in the same Tensor, which is returned. Appends one token "
-            "to the KV cache; nothing checks the budget.")
+           "decode",
+           [pyName](nb::handle_t<Model> self, nb::handle_t<vai::Tensor> token_id) -> nb::object {
+               auto& model = nb::cast<Model&>(self);
+               auto& t = nb::cast<vai::Tensor&>(token_id);
+               if (t.shape().size() != 1 || t.shape()[0] != 1)
+                   throw nb::value_error(
+                       (std::string(pyName) + ".decode: token_id must be the [1] Tensor prefill() returned").c_str());
+               {
+                   nb::gil_scoped_release rel;   // waits the previous forward
+                   model.decode(&t);
+               }
+               token_id.attr("_pyvai_net") = self;   // it views the net's buffer now
+               return nb::borrow(token_id);
+           },
+           nb::arg("token_id"),
+           "One decode step: `token_id` comes in as the last token and goes out "
+           "as the next, in the same Tensor, which is returned. Appends one token "
+           "to the KV cache; nothing checks the budget.")
         .def(
             "__call__",
             [pyName](nb::handle, nb::args, nb::kwargs) -> nb::object { refuseCall(pyName); },
             "Not available: the model is driven by prefill() and decode().")
-        .def("reset_cache",
-             [](Model& self) {
-                 nb::gil_scoped_release rel;   // waits the in-flight forward
-                 self.resetCache();
-             },
-             "Rewind the KV cache to an empty context.")
-        .def_prop_ro("tokens_so_far",
-            [](Model& self) { return self.tokensSoFar_; },
-            "Tokens the KV cache currently holds; reset_cache() zeroes it.")
-        .def_prop_ro("kv_cache_dtype",
+        .def(
+            "reset_cache",
+            [](Model& self) {
+                nb::gil_scoped_release rel;   // waits the in-flight forward
+                self.resetCache();
+            },
+            "Rewind the KV cache to an empty context.")
+        .def_prop_ro(
+            "kv_cache_dtype",
             [](Model& self) { return self.runtimeCfg.kvCacheDtype; },
             "The K/V width: the cache and what feeds it.")
-        .def_prop_ro("max_runtime_context",
+        .def_prop_ro(
+            "max_runtime_context",
             [](Model& self) { return self.runtimeCfg.maxRuntimeContext; },
             "The KV-cache budget, clamped to the checkpoint's max_trained_context.");
 }

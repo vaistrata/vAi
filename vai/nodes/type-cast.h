@@ -47,8 +47,8 @@ private:
 inline TypeCast::TypeCast(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::output);
-    addSlot("in0", NodeSlot::input);
+    addSlot("out0", NodeSlot::Output);
+    addSlot("in0", NodeSlot::Input);
 
     VAI_ASSERT(config_.oDtype != Dtype::None);
 }

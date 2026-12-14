@@ -10,17 +10,15 @@ static void bindLinear(nb::module_& m)
     bindNode<vai::node::Linear>(
         m,
         "LinearNode",
-        "Dense layer: out0 = scalar_scale * activation(in0 W^T + bias) + residual, "
-        "or with the residual inside the activation per residual_order. `bias` "
-        "applies when it is set. accept_residual opens the `residual` input; "
+        "Dense layer: out0 = scalar_scale * activation(in0 W^T + bias) + residual. "
+        "`bias` applies when it is set or wired (an input then, e.g. a per-step "
+        "row ahead of the activation), the `residual` input when it is wired; "
         "bias and residual are each [..., out_dim] or rows that repeat over the "
         "output, such as [out_dim]. split_size is the K length per split-K span "
         "(0 = the kernel's heuristic, otherwise >= 32) and only matters past 8 "
         "input rows.",
         required("in_dim", &C::inDim),
         required("out_dim", &C::outDim),
-        field("accept_residual", &C::acceptResidual),
-        field("residual_order", &C::residualOrder),
         field("act_type", &C::actType),
         field("scalar_scale", &C::scalarScale),
         // The core asserts (aborts) on the tile path.

@@ -91,7 +91,7 @@ int main(int argc, char** argv) try
     std::vector<float> pixels;
     for (int i = 0; i < cameras; ++i) {
         const std::vector<float> image = vai::utils::ImageProcessor((data / vlaCameras[i]).string())
-            .letterbox(224, vai::utils::Align::Center, 0.0f).normalize(-1.0f, 1.0f).chw();
+            .letterbox(224).normalize(-1.0f, 1.0f).chw();
         pixels.insert(pixels.end(), image.begin(), image.end());
     }
     const auto prompt = pi05::makePrompt(vlaTask, makeVLAState(32));

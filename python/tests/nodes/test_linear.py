@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 import torch.nn.functional as F
-from node_check import ACTIVATIONS, FP16, FP32, check_node, normal
+from node_check import ACTIVATIONS, FP16, FP32, QUANT, check_node, normal, quantized
 
 import pyvai
 from pyvai import nodes
@@ -50,35 +50,70 @@ def test_linear(m, k, n, has_bias, activation, split_size, tol, alt_m):
     )
 
 
-# The residual joins after the activation (a following add) or before it.
+EPILOGUE_PATHS = [pytest.param(4, FP32, id="slab"), pytest.param(33, FP16, id="tile")]
+
+
+# The residual joins after the activation (a following add).
+@pytest.mark.parametrize("m, tol", EPILOGUE_PATHS)
+def test_linear_residual(m, tol):
+    k, n = 64, 48
+    check_node(
+        lambda: nodes.LinearNode(in_dim=k, out_dim=n, act_type=pyvai.ActType.RELU),
+        {"in0": (m, k), "residual": (m, n)},
+        lambda in0, residual, weight, bias: F.relu(F.linear(in0, weight, bias)) + residual,
+        params={"weight": normal((n, k), 1.0 / np.sqrt(k)), "bias": (n,)},
+        tol=tol,
+    )
+
+
+# A wired bias (e.g. a per-step row) joins before the activation.
+@pytest.mark.parametrize("m, tol", EPILOGUE_PATHS)
+def test_linear_wired_bias(m, tol):
+    k, n = 64, 48
+    check_node(
+        lambda: nodes.LinearNode(in_dim=k, out_dim=n, act_type=pyvai.ActType.RELU),
+        {"in0": (m, k), "bias": (m, n)},
+        lambda in0, bias, weight: F.relu(F.linear(in0, weight) + bias),
+        params={"weight": normal((n, k), 1.0 / np.sqrt(k))},
+        tol=tol,
+    )
+
+
+# A quantized weight. The float kernels dequantize it as they load; a device with
+# the packed integer dot product takes the integer kernels by M and K (linear.h).
+# A split size is rounded up to whole blocks of 32.
+@pytest.mark.parametrize("dtype", [pyvai.Dtype.Q8, pyvai.Dtype.Q4], ids=["q8", "q4"])
 @pytest.mark.parametrize(
-    "m, order, tol",
+    "m, k, n, has_bias, activation, split_size, alt_m",
     [
-        pytest.param(4, "AFTER_ACTIVATION", FP32, id="slab_after"),
-        pytest.param(4, "BEFORE_ACTIVATION", FP32, id="slab_before"),
-        pytest.param(33, "AFTER_ACTIVATION", FP16, id="tile_after"),
-        pytest.param(33, "BEFORE_ACTIVATION", FP16, id="tile_before"),
+        pytest.param(1, 64, 32, True, "NONE", 0, 33, id="slab_m1"),  # rerun: slab -> tile
+        pytest.param(8, 96, 40, False, "NONE", 0, None, id="slab_m8"),
+        pytest.param(1, 8192, 8, False, "NONE", 0, None, id="slab_deep_k"),
+        pytest.param(33, 96, 48, True, "RELU", 0, None, id="tile_relu"),
+        pytest.param(64, 128, 100, False, "GELU_TANH", 0, None, id="tile_odd_n"),
+        pytest.param(16, 4096, 64, True, "NONE", 0, None, id="tile_deep_k"),
+        pytest.param(33, 2048, 48, False, "NONE", 100, None, id="tile_split_size"),
     ],
 )
-def test_linear_residual(m, order, tol):
-    k, n = 64, 48
+def test_linear_quantized(dtype, m, k, n, has_bias, activation, split_size, alt_m):
+    params = {"weight": quantized((n, k), dtype, 1.0 / np.sqrt(k))}
+    if has_bias:
+        params["bias"] = (n,)
 
-    def ref(in0, residual, weight, bias):
-        out = F.linear(in0, weight, bias)
-        if order == "BEFORE_ACTIVATION":
-            return F.relu(out + residual)
-        return F.relu(out) + residual
+    def ref(in0, weight, bias=None):
+        return ACTIVATIONS[activation](F.linear(in0, weight, bias))
 
     check_node(
         lambda: nodes.LinearNode(
             in_dim=k,
             out_dim=n,
-            accept_residual=True,
-            residual_order=getattr(pyvai.ResidualOrder, order),
-            act_type=pyvai.ActType.RELU,
+            act_type=getattr(pyvai.ActType, activation),
+            split_size=split_size,
         ),
-        {"in0": (m, k), "residual": (m, n)},
+        {"in0": (m, k)},
         ref,
-        params={"weight": normal((n, k), 1.0 / np.sqrt(k)), "bias": (n,)},
-        tol=tol,
+        params=params,
+        param_dtypes={"weight": dtype},
+        tol=QUANT,
+        alt_inputs={"in0": (alt_m, k)} if alt_m else None,
     )

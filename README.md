@@ -63,7 +63,7 @@ net({ { "in0", input } }, { { "out0", &output } });
 - Execution efficiency: GPU commands are reused while execution conditions remain unchanged, reducing repeated CPU work. Kernels are selected for the input shape and device.
 - Flexibility: Nodes manage state that changes during inference, such as the KV cache, so one runtime can handle vision models, LLMs, VLMs and VLAs.
 - Intuitiveness: Operators are declared as C++ members and connected with `-`, expressing model structure and data flow in code.
-- Extensibility: Node subclasses can add [operators and GPU kernels](docs/en/contributing/nodes.md) without modifying the engine core.
+- Extensibility: Node subclasses can add [operators and GPU kernels](docs/en/05-build/nodes.md) without modifying the engine core.
 
 ## Supported models
 
@@ -77,8 +77,11 @@ Size presets and weight loaders are covered in the [model list](docs/en/04-model
 | Llama 3.2 | Text generation / multi-turn chat | [demo.cpp](models/production/llama3/demo.cpp), [chat.cpp](examples/chat-llama3/main.cpp) |
 | Gemma 3 | Text generation / multi-turn chat (text and image input) | [demo.cpp](models/production/gemma3/demo.cpp), [chat.cpp](examples/chat-gemma3/main.cpp) |
 | PaliGemma | Text generation from image and text input | [demo.cpp](models/production/paligemma/demo.cpp) |
+| LFM2.5-VL | Text generation from image and text input (experimental) | [demo.cpp](models/experimental/lfm2vl/demo.cpp) |
 | π0 | Action chunks from images, instructions and state | [demo.cpp](models/production/pi0/demo.cpp) |
 | π0.5 | Action chunks from images, instructions and state | [demo.cpp](models/production/pi05/demo.cpp) |
+| ACT | Action chunks from images and state | [demo.cpp](models/production/act/demo.cpp) |
+| Whisper | Speech recognition (transcription) | [demo.cpp](models/experimental/whisper/demo.cpp) |
 
 ## Build
 
@@ -97,15 +100,16 @@ cmake --build build --config Release
 
 | Section | Contents |
 |---|---|
-| [Overview](docs/en/index.md) | Features and project structure |
+| [Overview](docs/en/index.md) | Features, project structure and which section to read |
 | [Quick Start](docs/en/02-quickstart.md) | Build requirements and limitations, MNIST example |
-| [Using vAi](docs/en/03-usage/README.md) | Node, NodeGroup, NeuralNet and Tensor |
+| [How vAi works](docs/en/03-usage/README.md) | Node, NodeGroup, NeuralNet, Tensor and running a model |
 | [Supported models](docs/en/04-models/README.md) | Implemented presets, examples and weight loaders |
-| [Writing custom models](docs/en/contributing/models.md) | Adding a model |
 | [Built-in nodes](docs/en/06-nodes.md) | Node reference |
-| [Writing custom nodes and kernels](docs/en/contributing/nodes.md) | Adding an operator |
-| [Writing custom groups](docs/en/contributing/groups.md) | Adding a node group |
-| [Contribution workflow and automated checks](docs/en/contributing/README.md) | Setup, checks, branches, commits and versions |
+| [Profiling](docs/en/03-usage/profiling.md) | GPU time per node |
+| [Building with vAi](docs/en/05-build/README.md) | Writing your own models, groups, nodes and kernels |
+| [Contributing](docs/en/contributing/README.md) | Workflow, automated checks and rules for contributed models, groups and nodes |
+| [Engine internals](docs/en/07-engine/README.md) | Execution flow, graph and tensor storage |
+| [Vulkan basic concepts](docs/en/09-vulkan-objects.md) | The Vulkan objects vAi uses |
 
 ## Performance
 

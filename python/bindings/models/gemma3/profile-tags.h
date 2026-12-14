@@ -20,7 +20,7 @@ void setProfileTags(gemma3::Net& net)
     auto towerLin = [](const char* tower, uint32_t in, uint32_t out) {
         return std::string(tower) + ".Linear.[" + std::to_string(in) + "x" + std::to_string(out) + "]";
     };
-    const auto& trf = net.modelCfg.trf;
+    const auto& trf = net.modelCfg.language;
     const uint32_t D = trf.embedDim;
     const uint32_t H = trf.numQHeads;
     const uint32_t Hkv = trf.numKVHeads;
@@ -33,7 +33,7 @@ void setProfileTags(gemma3::Net& net)
     // Vision encoder
     if (net.visionEncoder)
     {
-        const auto& v = gemma3::group::VisionEncoder::config;
+        const auto& v = *net.modelCfg.vision;
         auto& vision = net.visionEncoder.value();
 
         for (auto& b : vision.encoder.blocks)
@@ -51,20 +51,16 @@ void setProfileTags(gemma3::Net& net)
 
         vision.patchEmbed.perPatches.setProfileTag("Vision.Permute");
 
-        vision.patchEmbed.project.setProfileTag(
-            towerLin("Vision", v.imageChannels * v.patchSize * v.patchSize, v.embedDim));
+        vision.patchEmbed.project.setProfileTag(towerLin("Vision", vision.patchEmbed.K, v.embedDim));
 
-        vision.encoder.finalNorm.setProfileTag("Vision.LayerNorm");
+        if (auto& norm = vision.encoder.finalNorm)
+            norm->setProfileTag("Vision.LayerNorm");
 
-        vision.pool.setProfileTag("Vision.Pool");
-        vision.imageNorm.setProfileTag("Vision.RmsNorm");
-        net.projector->setProfileTag(towerLin("Vision", v.embedDim, trf.embedDim));
+        vision.connector.pool.setProfileTag("Vision.Pool");
+        vision.connector.tokenNorm.setProfileTag("Vision.RmsNorm");
+        vision.connector.projector.setProfileTag(towerLin("Vision", v.embedDim, trf.embedDim));
 
-#ifdef TEST_INDEX_COPY
         net.imageCopy.setProfileTag("Vision.IndexCopy");
-#else
-        net.imageScatter.setProfileTag("Vision.RowSliceScatter");
-#endif
     }
 
     // Text decoder
@@ -85,8 +81,8 @@ void setProfileTags(gemma3::Net& net)
         b.mhAttn.projV.setProfileTag(textLin(D, Dkv));
         b.mhAttn.normQ->setProfileTag(textTag("RmsNorm.QK"));
         b.mhAttn.normK->setProfileTag(textTag("RmsNorm.QK"));
-        b.mhAttn.ropeQ->setProfileTag(textTag("Rope"));
-        b.mhAttn.ropeK->setProfileTag(textTag("Rope"));
+        if (b.mhAttn.cacheMgr)
+            b.mhAttn.cacheMgr->setProfileTag(textTag("CacheManager"));
 
         b.mhAttn.attn.setProfileTag(textTag(gemma3::group::isGlobalBlock(i) ? "Attn.global" : "Attn.local"));
 

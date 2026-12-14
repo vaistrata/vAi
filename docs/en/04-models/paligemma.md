@@ -21,23 +21,22 @@ paligemma::Net net({
 ### NeuralNetConfig
 
 PaliGemma uses the defaults; the loader reads only each norm's parameters at fp32.
-For details, see [NeuralNet](../03-usage/neural-net.md).
 
 ### ModelConfig
 
 The two factories differ only in input resolution.
 
-| Factory | `variant` | `visionTrf.imageSize` | Image tokens |
+| Factory | `variant` | `imageSize` | Image tokens |
 |---|---|---|---|
 | `_3B_224()` | `"3B-224"` | 224 | 256 (16 × 16) |
 | `_3B_448()` | `"3B-448"` | 448 | 1024 (32 × 32) |
 
-`visionTrf` is the `VisionTransformerConfig` built by `so400m14(224)` or `so400m14(448)` in [`models/common.h`](../../../models/common.h); `languageTrf` is the `TransformerConfig` built by `gemma("2B")`.
+`vision` is the `TransformerConfig` built by `so400m()` in [`models/common.h`](../../../models/common.h), over `patchSize` 14 patches; `language` is the one built by `gemma("2B")`.
 
 | Member | `nBlocks` | `embedDim` | `headDim` | `numQHeads` | `numKVHeads` | `ffnHiddenDim` |
 |---|---|---|---|---|---|---|
-| `visionTrf` (SigLIP So400m/14) | 27 | 1152 | 72 | 16 | 16 | 4304 |
-| `languageTrf` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
+| `vision` (SigLIP So400m) | 27 | 1152 | 72 | 16 | 16 | 4304 |
+| `language` (Gemma 2B) | 18 | 2048 | 256 | 8 | 1 | 16384 |
 
 `vocabSize` 257,152 and `maxTrainedContext` 8,192 are common.
 
@@ -54,7 +53,7 @@ Image tokens take KV cache positions too. With `_3B_448()` one image takes 1,024
 
 ## vAi graph
 
-In vAi, a model is a DAG built by connecting nodes with `-`. For details, see [Node](../03-usage/node.md) and [NodeGroup](../03-usage/node-group.md).
+In vAi, a model is a DAG built by connecting nodes with `-`.
 
 *`N`: number of image tokens, `T`: number of prompt tokens, `Dv`: vision embedding dimension (1152), `D`: language embedding dimension (2048), `S`: input resolution.*
 
@@ -66,7 +65,7 @@ input("inTokenIds")                      - embedding - "in1"/catTokens;
 catTokens - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
-`patchEmbed` turns a `[3, S, S]` image into `[N, Dv]` patch tokens, `encoder` (SigLIP) processes them, and `projector` maps them to `[N, D]`. `catTokens` ([`Concat`](../06-nodes.md#concat)) appends the prompt embeddings after the image tokens to form `[N + T, D]`. Its `allowPartialInputs` is on, so a decode step, which feeds only the previous token and no image, brings only `in1` and the vision nodes do not run.
+`patchEmbed` turns a `[3, S, S]` image into `[N, Dv]` patch tokens, `encoder` (SigLIP) processes them, and `projector` maps them to `[N, D]`. `catTokens` (`Concat`) appends the prompt embeddings after the image tokens to form `[N + T, D]`. Its `allowPartialInputs` is on, so a decode step, which feeds only the previous token and no image, brings only `in1` and the vision nodes do not run.
 
 `embedding` scales its output by `sqrt(D)`, and `lmHead` shares the embedding's weights.
 
@@ -83,7 +82,7 @@ blocks.back() - finalNorm;
 
 ### NodeGroup
 
-PaliGemma uses these [node groups](../03-usage/node-group.md), all of them [shared groups](../../../vai/groups/).
+PaliGemma uses these node groups. All of them are [shared groups](../../../vai/groups/).
 `Transformer` stacks `TransformerBlock` groups, and each `TransformerBlock` contains nested `MultiHeadAttention` and `FeedForward` (vision) or `GatedFeedForward` (language) groups.
 
 #### PatchEmbedding
@@ -105,21 +104,21 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-Instead of a separate `Add`, the last projection of each sublayer accepts the residual through `acceptResidual` and adds it within the kernel.
+Instead of a separate `Add`, the last projection of each sublayer takes the residual through its `residual` slot and adds it within the kernel.
 `lastRow` and `gate` are `optional` members created by configuration; when absent, they drop out of the connection. PaliGemma places `lastRow` only in the last block of `decoder`, sending only the last row, which determines the next token, to the FFN. It does not use `gate`.
 
 #### MultiHeadAttention
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-- **`encoder`**: Q, K and V all have 16 heads. It has no RoPE, so `ropeQ` and `ropeK` are not created.
+- **`encoder`**: Q, K and V all have 16 heads. It has neither RoPE nor a KV cache, so `cacheMgr` is not created.
 - **`decoder`**: with GQA, 8 query heads share 1 K/V head. RoPE (base 10,000) applies only to Q and K.
 
-Neither uses QK normalization, so `normQ` and `normK` are not created. Because `projOut` has `acceptResidual = true`, it receives the block residual through `residual` and adds it to the projection result.
+Neither uses QK normalization, so `normQ` and `normK` are not created. `projOut` receives the block residual through `residual` and adds it to the projection result.
 
 `Rope` shares the KV cache token counter, so rotation uses the cumulative absolute position even during decode steps, rather than the offset within the current forward pass.
 
@@ -131,7 +130,7 @@ The FFN of `encoder`. It connects two `Linear` nodes, and GELU (tanh approximati
 fc1 - fc2;   // 1152 -> 4304 -> 1152
 ```
 
-`fc2` has `acceptResidual = true` and receives the block residual through `residual`.
+`fc2` receives the block residual through `residual`.
 
 #### GatedFeedForward
 
@@ -141,7 +140,7 @@ The FFN of `decoder`. Since `gate` and `value` read the same input and differ on
 gateValue - gatedMul - out;   // 2048 -> 32768 -> 16384 -> 2048
 ```
 
-`out` also has `acceptResidual = true` and receives the block residual through `residual`.
+`out` also receives the block residual through `residual`.
 
 ### Nodes used
 
@@ -198,7 +197,7 @@ Download the files directly from the HuggingFace repository's **Files and versio
 ### Loading weights
 
 The code that maps checkpoint tensors to graph slots is in [`models/production/paligemma/google-weights.h`](../../../models/production/paligemma/google-weights.h).
-Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/paligemma/google/" + modelCfg.variant`), so only the resolution needs to be selected. For distribution tags, see [Writing the weight-loading function in Writing custom models](../contributing/models.md#33-writing-the-weight-loading-function).
+Loading takes one line at the call site. The specialization constructs the path (`VAI_DATA_DIR "/ckpts/paligemma/google/" + modelCfg.variant`), so only the resolution needs to be selected.
 
 ```cpp
 loadWeights<"google">(net);

@@ -17,7 +17,7 @@ namespace model::production::act::group {
 /////////////////////////////////////////////////////////////////////////////////////////
 // DecoderBlock - the cross-attention and FFN half of ACT's one decoder block
 // Input : memory [Tk, D], the encoder output
-//         query  [H, Tq, Dh], the projected queries split per head
+//         query  [Tq, H, Dh], the projected queries split per head
 // Output: out0   [Tq, D]
 //
 // h = norm1(x1 + attn(q, k = memory + pos, v = memory)),  out0 = norm2(h + fc2(relu(fc1(h))))
@@ -54,28 +54,28 @@ struct DecoderBlock : public vai::NodeGroup
 
     DecoderBlock(Config config)
     : projKV({ .inDim = config.embedDim, .outDim = 2 * config.embedDim })
-    , splitKV({ -1, int64_t(2 * config.numHeads), int64_t(config.embedDim / config.numHeads) })
+    , splitKV({ 2 * config.numHeads, config.embedDim / config.numHeads }, 1)
     , perKV({ 1, 0, 2 })
-    , sliceK({ .axis = 0, .start = 0, .count = config.numHeads })
-    , sliceV({ .axis = 0, .start = config.numHeads, .count = config.numHeads })
+    , sliceK({ .axis = -3, .start = 0, .count = config.numHeads })
+    , sliceV({ .axis = -3, .start = config.numHeads, .count = config.numHeads })
     , attn({ .headDim = config.embedDim / config.numHeads, .numQHeads = config.numHeads })
-    , mergeOut({ -1, int64_t(config.embedDim) })
+    , mergeOut({ config.embedDim }, 2)
     , projOut({ .inDim = config.embedDim, .outDim = config.embedDim })
-    , norm1({ .eps = config.normEps })
+    , norm1({ .eps = config.normEps, .inPlace = true })
     , ffn({
           .inDim = config.embedDim,
           .hiddenDim = config.ffnHiddenDim,
           .outDim = config.embedDim,
           .actType = vai::ActType::Relu,
-          .acceptResidual = true,
       })
-    , norm2({ .eps = config.normEps })
+    , norm2({ .eps = config.normEps, .inPlace = true })
     {
         // clang-format off
         query                                      - "Q"/attn;
         memory - projKV - splitKV - perKV - sliceK - "K"/attn;
-        perKV - sliceV - "V"/attn - mergeOut - projOut - norm1 -            ffn - norm2;
-                                                         norm1 - "residual"/ffn;
+                                    perKV - sliceV - "V"/attn - mergeOut - projOut;
+        projOut - norm1 -            ffn - norm2;
+                  norm1 - "residual"/ffn;
         // clang-format on
 
         defineSlot("memory", memory.slot("in0"));

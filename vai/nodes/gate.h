@@ -31,9 +31,9 @@ class Gate : public Node
 public:
     Gate()
     {
-        addSlot("in0",  NodeSlot::input);
-        addSlot("then", NodeSlot::output);
-        addSlot("else", NodeSlot::output);
+        addSlot("in0", NodeSlot::Input);
+        addSlot("then", NodeSlot::Output);
+        addSlot("else", NodeSlot::Output);
 
         flags_ |= gate;   // the engine reads the two branches through this
     }

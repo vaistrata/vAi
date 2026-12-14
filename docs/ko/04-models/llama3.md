@@ -1,6 +1,6 @@
 # Llama 3
 
-Llama 3(Grattafiori et al., 2024)는 Meta에서 개발한 디코더 전용 트랜스포머 기반 언어 모델입니다. GQA self-attention과 SwiGLU, feed-forward, pre-norm 블록을 쌓은 구조입니다. 정규화는 RMSNorm, 위치 정보는 RoPE로 넣으며 편향(bias)은 쓰지 않습니다. 모델은 128,256개 어휘의 확률 분포를 계산해 다음 토큰을 예측합니다.
+Llama 3(Grattafiori et al., 2024)는 Meta에서 개발한 디코더 전용 트랜스포머 기반 언어 모델입니다. GQA self-attention과 SwiGLU feed-forward pre-norm 블록을 쌓은 구조입니다. 정규화는 RMSNorm, 위치 정보는 RoPE로 넣으며 편향(bias)은 쓰지 않습니다. 모델은 128,256개 어휘의 확률 분포를 계산해 다음 토큰을 예측합니다.
 
 **참고자료**: [논문](https://arxiv.org/abs/2407.21783), [체크포인트(HuggingFace)](https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct), [저장소](https://github.com/meta-llama/llama-models)
 
@@ -23,7 +23,6 @@ llama3::Net net({
 ### NeuralNetConfig
 
 Llama 3는 기본값을 그대로 쓰고, 로더가 각 `RmsNorm`의 scale만 fp32로 읽습니다.
-세부사항은 [신경망](../03-usage/neural-net.md) 참조.
 
 ### ModelConfig
 
@@ -36,17 +35,27 @@ Llama 3는 기본값을 그대로 쓰고, 로더가 각 `RmsNorm`의 scale만 fp
 
 ### RuntimeConfig
 
-KV 캐시의 dtype과 크기, 프롬프트를 나눠 넣는 단위를 정합니다. `maxRuntimeContext`를 생략하면 `maxTrainedContext` 값을 그대로 쓰고, 값을 지정하면 그만큼만 할당해 메모리를 아낍니다. 학습 컨텍스트 131,072를 그대로 잡으면 메모리를 감당할 수 없어 데모와 벤치에서는 4,096으로 낮춰 잡습니다 (llama.cpp 벤치의 `n_ctx`와 같은 값).
+KV 캐시의 dtype과 크기, 프롬프트를 나눠 넣는 단위, 가중치를 로드하면서 양자화할지를 정합니다. `maxRuntimeContext`를 생략하면 `maxTrainedContext` 값을 그대로 쓰고, 값을 지정하면 그만큼만 할당해 메모리를 아낍니다. 학습 컨텍스트 131,072를 그대로 잡으면 메모리를 감당할 수 없어 데모와 벤치에서는 4,096으로 낮춰 잡습니다 (llama.cpp 벤치의 `n_ctx`와 같은 값).
 
 | 필드 | 기본값 |
 |---|---|
 | `kvCacheDtype` | `Dtype::Fp16` |
 | `maxRuntimeContext` | `uint32_t(-1)`: `maxTrainedContext`까지 |
 | `prefillChunk` | `0`: 프롬프트 전체를 한 번에 처리 |
+| `langLinearQuantType` | `Dtype::None`: 가중치를 `wDefaultDtype`으로 로드 |
+
+`langLinearQuantType`을 `Dtype::Qint8` 또는 `Dtype::Qint4`로 지정하면 로더가 체크포인트를 읽으면서 Linear 가중치를 양자화합니다 ([양자화 dtype](../03-usage/tensor.md#23-양자화-dtype) 참조). 체크포인트는 같은 float 파일을 그대로 쓰므로 따로 양자화한 파일이 필요하지 않습니다. `lmHead`가 공유하는 `embedding`의 가중치는 두 값 모두에서 Qint8로 로드하고, 각 `RmsNorm`의 scale은 Fp32로 유지합니다.
+
+```cpp
+llama3::Net net({ .device = device }, modelCfg, {
+    .maxRuntimeContext    = 4096,
+    .langLinearQuantType = Dtype::Qint4,
+});
+```
 
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은 [노드](../03-usage/node.md)와 [노드그룹](../03-usage/node-group.md) 문서를 참조.
+vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다.
 
 *`Tq`: 입력 토큰 수, `D` 임베딩 차원, `H` 쿼리 헤드 수, `Hkv` KV 헤드 수.*
 
@@ -67,7 +76,7 @@ blocks.back() - finalNorm;
 ### NodeGroup
 
 Llama 3가 사용하는 [노드그룹](../03-usage/node-group.md)입니다. 모두 [공통 그룹](../../../vai/groups/)에 있습니다.
-`Transformer`가 `TransformerBlock`를 쌓고, `TransformerBlock`가 `MultiHeadAttention`과 `GatedFeedForward`를 담는 중첩 구조입니다.
+`Transformer`가 `TransformerBlock`을 쌓고, `TransformerBlock`이 `MultiHeadAttention`과 `GatedFeedForward`를 담는 중첩 구조입니다.
 
 #### TransformerBlock
 
@@ -76,7 +85,7 @@ input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
 input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 ```
 
-별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `acceptResidual`로 받아 커널 안에서 더합니다.
+별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `residual` 슬롯으로 받아 커널 안에서 더합니다.
 `lastRow`와 `gate`는 설정에 따라 생기는 `optional` 멤버이고, 없으면 연결에서 빠집니다. Llama 3는 마지막 블록에만 `lastRow`를 두어, 다음 토큰을 정하는 마지막 행만 FFN으로 보냅니다. `gate`는 `prefillChunk`를 지정했을 때 마지막 블록에 생기고, 토큰을 내지 않는 조각에서는 닫혀서 FFN 이후의 계산을 건너뜁니다.
 
 #### MultiHeadAttention
@@ -84,39 +93,38 @@ input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
 GQA를 쓰기 때문에 K와 V는 쿼리보다 적은 수의 헤드로 투영됩니다(`H == 32`, `Hkv == 8`). RoPE는 Q와 K에만 적용되고 V는 그대로 통과합니다.
 
 ```cpp
-input - projQ - splitQ - normQ - perQ - ropeQ - "Q"/attn;
-input - projK - splitK - normK - perK - ropeK - "K"/attn;
-input - projV - splitV         - perV         - "V"/attn - mergeOut - projOut;
+input - projQ - splitQ - normQ                       - "Q"/attn;
+input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
+input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 `normQ`와 `normK`는 QK 정규화를 쓰는 모델에서만 생기는 `optional` 멤버이고, Llama 3에서는 생기지 않습니다.
 
-`projOut`이 `acceptResidual = true`라 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
+`projOut`이 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
 
-`Rope`는 KV 캐시 토큰 카운터를 공유해서, decode 스텝에서도 이번 forward 안의 오프셋이 아니라 누적 절대 위치로 회전합니다.
+모델은 이번 입력의 첫 토큰 위치를 `Rope::setStartPos()`로 연결합니다. RoPE는 이 시작 위치에 입력 안의 토큰 인덱스를 더해 회전 위치를 구합니다.
 
 #### GatedFeedForward
 
-`gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`가 앞 절반에 SiLU를 걸어 뒤 절반과 곱합니다.
+`gate`와 `value`가 같은 입력을 읽고 가중치만 다르므로 `Linear` 하나로 2배 폭까지 한 번에 계산합니다. `GatedMul`이 앞 절반에 SiLU를 걸어 뒤 절반과 곱합니다.
 
 ```cpp
 gateValue - gatedMul - out;   // 2048 -> 16384 -> 8192 -> 2048
 ```
 
-`out`도 `acceptResidual = true`로, 블록의 잔차를 `residual`로 받습니다.
+`out`도 블록의 잔차를 `residual`로 받습니다.
 
 ### 사용 노드
 
-[`TokenEmbedding`](../06-nodes.md#tokenembedding) ·
-[`RmsNorm`](../06-nodes.md#rmsnorm) ·
-[`Linear`](../06-nodes.md#linear) ·
-[`Reshape`](../06-nodes.md#reshape) ·
-[`Permute`](../06-nodes.md#permute) ·
-[`Rope`](../06-nodes.md#rope) ·
-[`Attention`](../06-nodes.md#attention) ·
-[`GatedMul`](../06-nodes.md#gatedmul) ·
-[`Identity`](../06-nodes.md#identity) ·
-[`Slice`](../06-nodes.md#slice) ·
+[`TokenEmbedding`](../06-nodes.md#tokenembedding),
+[`RmsNorm`](../06-nodes.md#rmsnorm),
+[`Linear`](../06-nodes.md#linear),
+[`Reshape`](../06-nodes.md#reshape),
+[`Rope`](../06-nodes.md#rope),
+[`Attention`](../06-nodes.md#attention),
+[`GatedMul`](../06-nodes.md#gatedmul),
+[`Identity`](../06-nodes.md#identity),
+[`Slice`](../06-nodes.md#slice),
 [`TopKSampling`](../06-nodes.md#topksampling)
 
 ## 체크포인트
@@ -152,13 +160,15 @@ HuggingFace 저장소의 **Files and versions** 탭에서 `model.safetensors`와
 ### 가중치 로딩
 
 체크포인트를 그래프 슬롯에 매핑하는 코드는 [`models/production/llama3/meta-weights.h`](../../../models/production/llama3/meta-weights.h)에 있습니다.
-실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립하므로(`VAI_DATA_DIR "/ckpts/llama3/meta/" + modelCfg.variant`) 사이즈만 정하면 됩니다. 배포명 태그의 원리는 [커스텀 모델 작성의 `배포명-weights.h`](../contributing/models.md#배포명-weightsh) 참조.
+실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립하므로(`VAI_DATA_DIR "/ckpts/llama3/meta/" + modelCfg.variant`) 사이즈만 정하면 됩니다.
 
 ```cpp
 loadWeights<"meta">(net);
 ```
 
 ## 실행
+
+Llama 3.2 1B로 입력을 준비하고 `prefill()`과 `decode()`를 이어 호출하는 과정은 [모델 실행 과정](../03-usage/execution-pipeline.md)에서 설명합니다.
 
 ### 폴더 구조
 

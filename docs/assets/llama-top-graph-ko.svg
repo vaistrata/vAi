@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 970 270" width="970" height="270"
+     font-family="Archivo, ui-sans-serif, system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif"
+     role="img"
+     aria-label="입력 토큰 ID 텐서가 Llama 모델(NeuralNet) 안의 embedding 노드, decoder 노드그룹, lmHead 노드, topkSampling 노드를 차례로 거쳐 다음 토큰 ID 텐서가 되는 그래프">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#948c8a"/>
+    </marker>
+    <style>
+      .name   { font-size: 17px; font-weight: 600; fill: #ede7e4; text-anchor: middle; }
+      .type   { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 13px; fill: #948c8a; text-anchor: middle; }
+      .net    { fill: #161514; stroke: #403c3b; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .tensor { fill: #0e0d0d; stroke: #948c8a; stroke-width: 1.5; }
+      .node   { fill: #201e1d; stroke: #db6253; stroke-width: 1.5; }
+      .group  { fill: #221412; stroke: #db6253; stroke-width: 2; }
+      .stack  { fill: #221412; stroke: #9d3c30; stroke-width: 1.5; }
+      .wire   { stroke: #948c8a; stroke-width: 1.5; fill: none; }
+      .label  { font-size: 16px; font-weight: 600; fill: #ede7e4; }
+      .lg     { font-size: 14px; fill: #bfb7b4; }
+      .lg-t   { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 14px; fill: #ede7e4; }
+    </style>
+  </defs>
+
+  <!-- ── NeuralNet 컨테이너 ── -->
+  <rect class="net" x="166" y="30" width="634" height="166" rx="10"/>
+  <text x="186" y="60"><tspan class="label">Llama 모델</tspan><tspan class="lg-t" dx="10" fill="#948c8a">NeuralNet</tspan></text>
+
+  <!-- ── 입력 텐서 ── -->
+  <rect class="tensor" x="10" y="96" width="130" height="64" rx="32"/>
+  <text class="name" x="75" y="124">입력 토큰 ID</text>
+  <text class="type" x="75" y="146">Tensor</text>
+
+  <!-- ── embedding: Node ── -->
+  <rect class="node" x="186" y="96" width="120" height="64" rx="4"/>
+  <text class="name" x="246" y="124">embedding</text>
+  <text class="type" x="246" y="146">Node</text>
+
+  <!-- ── decoder: NodeGroup (겹친 카드로 묶음을 나타낸다) ── -->
+  <rect class="stack" x="350" y="84" width="108" height="64" rx="4"/>
+  <rect class="stack" x="342" y="90" width="124" height="64" rx="4"/>
+  <rect class="group" x="334" y="96" width="140" height="64" rx="4"/>
+  <text class="name" x="404" y="124">decoder</text>
+  <text class="type" x="404" y="146">NodeGroup</text>
+
+  <!-- ── lmHead: Node ── -->
+  <rect class="node" x="502" y="96" width="110" height="64" rx="4"/>
+  <text class="name" x="557" y="124">lmHead</text>
+  <text class="type" x="557" y="146">Node</text>
+
+  <!-- ── topkSampling: Node ── -->
+  <rect class="node" x="640" y="96" width="140" height="64" rx="4"/>
+  <text class="name" x="710" y="124">topkSampling</text>
+  <text class="type" x="710" y="146">Node</text>
+
+  <!-- ── 출력 텐서 ── -->
+  <rect class="tensor" x="826" y="96" width="134" height="64" rx="32"/>
+  <text class="name" x="893" y="124">다음 토큰 ID</text>
+  <text class="type" x="893" y="146">Tensor</text>
+
+  <!-- ── 연결 ── -->
+  <line class="wire" x1="140" y1="128" x2="184" y2="128" marker-end="url(#arrow)"/>
+  <line class="wire" x1="306" y1="128" x2="332" y2="128" marker-end="url(#arrow)"/>
+  <line class="wire" x1="474" y1="128" x2="500" y2="128" marker-end="url(#arrow)"/>
+  <line class="wire" x1="612" y1="128" x2="638" y2="128" marker-end="url(#arrow)"/>
+  <line class="wire" x1="780" y1="128" x2="824" y2="128" marker-end="url(#arrow)"/>
+
+  <!-- ── 범례 ── -->
+  <rect class="tensor" x="10" y="232" width="38" height="20" rx="10"/>
+  <text x="58" y="247"><tspan class="lg-t">Tensor</tspan><tspan class="lg" dx="8">데이터</tspan></text>
+
+  <rect class="node" x="200" y="232" width="38" height="20" rx="3"/>
+  <text x="248" y="247"><tspan class="lg-t">Node</tspan><tspan class="lg" dx="8">연산 하나</tspan></text>
+
+  <rect class="stack" x="406" y="226" width="26" height="20" rx="3"/>
+  <rect class="group" x="400" y="232" width="38" height="20" rx="3"/>
+  <text x="448" y="247"><tspan class="lg-t">NodeGroup</tspan><tspan class="lg" dx="8">노드 묶음</tspan></text>
+
+  <rect class="net" x="640" y="232" width="38" height="20" rx="3"/>
+  <text x="688" y="247"><tspan class="lg-t">NeuralNet</tspan><tspan class="lg" dx="8">모델</tspan></text>
+</svg>

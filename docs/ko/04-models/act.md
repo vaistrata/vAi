@@ -26,7 +26,6 @@ act::Net net({
 ### NeuralNetConfig
 
 ACT는 기본값을 그대로 쓰고, 로더가 각 `LayerNorm`의 계수만 fp32로 읽습니다. 행동 출력(`actionHead`)은 `oDefaultDtype`과 상관없이 fp32로 고정합니다.
-세부사항은 [신경망](../03-usage/neural-net.md) 참조.
 
 ### ModelConfig
 
@@ -53,7 +52,7 @@ ACT에는 크기별 팩토리가 없습니다. 체크포인트의 `config.json`�
 | `numEncoderBlocks` | `n_encoder_layers` | 4 |
 | `normEps` | (없음) | 1e-5 |
 
-디코더 블록은 1개(`n_decoder_layers`)이고 FFN 활성화는 ReLU입니다. ResNet-18이 이미지를 32배로 줄이므로 카메라 한 대의 특징 맵은 `ceil(H / 32) × ceil(W / 32)`(480 × 640이면 15 × 20)이고, 인코더 토큰 수(`encoderTokens()`)는 잠재·상태 토큰 2개에 모든 카메라의 특징 맵 칸 수를 더한 값입니다.
+디코더 블록은 1개(`n_decoder_layers`)이고 FFN 활성화는 ReLU입니다. ResNet-18이 이미지를 32배로 줄이므로 카메라 한 대의 특징 맵은 `ceil(H / 32) × ceil(W / 32)`(480 × 640이면 15 × 20)입니다. 인코더 토큰 수(`encoderTokens()`)는 잠재 토큰과 상태 토큰을 합한 2개에 모든 카메라의 특징 맵 칸 수를 더한 값입니다.
 
 ### RuntimeConfig
 
@@ -73,9 +72,9 @@ LeRobot ACT는 정규화된 입력과 출력으로 학습합니다(`MEAN_STD`). 
 
 ## vAi 그래프
 
-vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다. 세부사항은 [노드](../03-usage/node.md)와 [노드그룹](../03-usage/node-group.md) 문서를 참조.
+vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다.
 
-*`B`: 카메라 수, `H × W` 입력 해상도, `h × w` 특징 맵 크기, `D` 임베딩 차원(512), `Dh` 헤드 차원(64), `T`·`Tk` 인코더 토큰 수(`encoderTokens()`), `C` 청크 길이, `S` 상태 차원, `A` 행동 차원.*
+*`B`: 카메라 수, `H × W` 입력 해상도, `h × w` 특징 맵 크기, `D` 임베딩 차원(512), `Dh` 헤드 차원(64), `T`와 `Tk` 인코더 토큰 수(`encoderTokens()`), `C` 청크 길이, `S` 상태 차원, `A` 행동 차원.*
 
 ### 모델 아키텍처
 
@@ -94,13 +93,13 @@ decoder - decoderNorm - actionHead - output("outActions");
 
 - **상태**: `latentStateProj`가 상태 `[1, S]`를 `[1, 2D]`로 투영하고, `splitLatentState`가 `[2, D]`로 나눕니다. 첫 행은 잠재 토큰, 둘째 행은 상태 토큰입니다. 추론에서 잠재 변수는 0이므로, 잠재 토큰은 로더가 넣은 bias 그대로입니다.
 - **이미지**: `imageEncoder`(ResNet-18)가 카메라 `B`대를 배치로 처리해 `[B, 3, H, W]`를 `[B, 512, h, w]`로 바꿉니다. `flatten`, `transpose`, `imageProj`가 칸마다 한 토큰인 `[B, h*w, D]`로 바꾸고, `mergeCameras`가 카메라 순서대로 이어 `[B*h*w, D]`로 폅니다.
-- **인코더**: `catTokens`가 잠재·상태 토큰 뒤에 이미지 토큰을 이어 `[2 + B*h*w, D]`를 만들고, `EncoderBlock` 4개가 차례로 처리합니다.
+- **인코더**: `catTokens`가 잠재 토큰과 상태 토큰 뒤에 이미지 토큰을 이어 `[2 + B*h*w, D]`를 만들고, `EncoderBlock` 4개가 차례로 처리합니다.
 - **디코더**: `DecoderBlock`이 인코더 출력(`memory`)에 cross-attention을 하고, `decoderNorm`과 `actionHead`를 거쳐 행동 청크 `[C, A]`를 냅니다. `query`는 로더가 미리 계산해 둔 `decoderQuery` `[8, C, Dh]`이고, `predict()`가 매번 입력으로 넣습니다.
 
 ### NodeGroup
 
-ACT가 사용하는 [노드그룹](../03-usage/node-group.md)입니다. `EncoderBlock`과 `DecoderBlock`은 [`models/production/act/groups/`](../../../models/production/act/groups/)에, 나머지는 [공통 그룹](../../../vai/groups/)에 있습니다.
-`ResNet18`이 `BasicBlock`를 쌓고, `EncoderBlock`이 `MultiHeadAttention`과 `FeedForward`를, `DecoderBlock`이 `FeedForward`를 담는 구조입니다.
+ACT가 사용하는 노드그룹입니다. `EncoderBlock`과 `DecoderBlock`은 [`models/production/act/groups/`](../../../models/production/act/groups/)에, 나머지는 [공통 그룹](../../../vai/groups/)에 있습니다.
+`ResNet18`이 `BasicBlock`을 쌓고, `EncoderBlock`이 `MultiHeadAttention`과 `FeedForward`를, `DecoderBlock`이 `FeedForward`를 담는 구조입니다.
 
 #### ResNet18
 
@@ -133,19 +132,21 @@ input -            mhAttn - norm1 -            ffn - norm2;
 input - "residual"/mhAttn;  norm1 - "residual"/ffn;
 ```
 
-별도 `Add`를 두지 않고 `mhAttn`과 `ffn`의 마지막 투영이 `acceptResidual`로 잔차를 받아 더한 뒤, `norm1`과 `norm2`가 정규화합니다.
+별도 `Add`를 두지 않고 `mhAttn`과 `ffn`의 마지막 투영이 `residual` 슬롯으로 잔차를 받아 더한 뒤, `norm1`과 `norm2`가 정규화합니다.
 
 #### MultiHeadAttention
 
-`EncoderBlock`의 `mhAttn`은 `MultiHeadAttention<Fused>`입니다. Q, K, V를 가중치가 `[3D, D]`인 투영 하나로 계산한 뒤 헤드 축에서 세 조각으로 잘라냅니다.
+`EncoderBlock`의 `mhAttn`은 `MultiHeadAttention<Fused>`입니다. Q, K, V를 가중치가 `[3D, D]`인 투영 하나로 계산합니다. `attn`은 Q를, `cacheMgr`는 K와 V를 투영 결과의 토큰 행에서 각자 놓인 자리 그대로 읽습니다.
 
 ```cpp
-projQKV - splitHeads - perQKV - sliceQ - normQ - ropeQ - "Q"/attn;
-perQKV - sliceK - normK - ropeK - "K"/attn;
-perQKV - sliceV                 - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-ACT는 QK 정규화와 RoPE를 쓰지 않으므로 `normQ`, `normK`, `ropeQ`, `ropeK`는 생기지 않습니다.
+ACT는 QK 정규화, RoPE, KV 캐시를 쓰지 않으므로 `normQK`는 생기지 않고, `cacheMgr`는 K와 V를 `attn`이 읽는 레이아웃으로 놓기만 합니다.
 
 DETR는 Q와 K에만 위치를 더해 `x + pos`를 읽고, V는 `x`를 읽습니다. `(x + pos)Wᵀ + b = xWᵀ + (b + pos·Wᵀ)`이므로, 로더가 `projQKV`의 bias를 `[T, 3D]`의 토큰별 행으로 만들어 Q와 K 부분에 `pos·Wᵀ`를 미리 더해 둡니다. 그래서 투영 하나가 `x`만 읽고 세 값을 모두 만듭니다. KV 캐시와 마스크가 없어 모든 토큰이 서로를 봅니다.
 
@@ -164,26 +165,28 @@ ACT 디코더 블록 하나에서 cross-attention과 FFN 부분만 그래프로 
 ```cpp
 query                                      - "Q"/attn;
 memory - projKV - splitKV - perKV - sliceK - "K"/attn;
-perKV - sliceV - "V"/attn - mergeOut - projOut - norm1 -            ffn - norm2;
-                                                 norm1 - "residual"/ffn;
-// projKV [Tk, 2D] -> splitKV [Tk, 16, 64] -> perKV [16, Tk, 64] -> sliceK/V [8, Tk, 64]
+                            perKV - sliceV - "V"/attn - mergeOut - projOut;
+projOut - norm1 -            ffn - norm2;
+          norm1 - "residual"/ffn;
+// projKV [Tk, 2D] -> splitKV [Tk, 16, 64] -> perKV [16, Tk, 64] -> sliceK / sliceV [8, Tk, 64]
 // attn [C, 8, 64] -> mergeOut [C, D]
 ```
 
-- `projKV`는 K와 V를 한 번에 투영합니다. 인코더와 같은 방식으로 K 절반의 bias에 위치를 미리 더해 둡니다.
+- `projKV`는 K와 V를 한 번에 투영합니다. 인코더와 같은 방식으로 K 절반의 bias에 위치를 미리 더해 둡니다. `perKV`가 둘을 head-major로 놓고, `sliceK`와 `sliceV`가 복사 없이 K와 V의 헤드를 나눕니다.
 - 디코더의 입력은 0이므로, 그 앞의 self-attention과 정규화는 가중치만으로 정해집니다. 로더가 이 결과 `x1`을 미리 계산해, `x1`에 쿼리 위치를 더해 투영한 값을 `query`로 넣고, `x1`(cross-attention의 잔차)은 `projOut`의 bias에 더해 둡니다.
 
 ### 사용 노드
 
-[`Convolution`](../06-nodes.md#convolution) ·
-[`Pool2d`](../06-nodes.md#pool2d) ·
-[`Reshape`](../06-nodes.md#reshape) ·
-[`Permute`](../06-nodes.md#permute) ·
-[`Linear`](../06-nodes.md#linear) ·
-[`Concat`](../06-nodes.md#concat) ·
-[`Slice`](../06-nodes.md#slice) ·
-[`Attention`](../06-nodes.md#attention) ·
-[`LayerNorm`](../06-nodes.md#layernorm) ·
+[`Convolution`](../06-nodes.md#convolution),
+[`Pool2d`](../06-nodes.md#pool2d),
+[`Reshape`](../06-nodes.md#reshape),
+[`Permute`](../06-nodes.md#permute),
+[`Linear`](../06-nodes.md#linear),
+[`Concat`](../06-nodes.md#concat),
+[`Slice`](../06-nodes.md#slice),
+[`CacheManager`](../06-nodes.md#cachemanager),
+[`Attention`](../06-nodes.md#attention),
+[`LayerNorm`](../06-nodes.md#layernorm),
 [`Identity`](../06-nodes.md#identity)
 
 ## 체크포인트
@@ -224,7 +227,7 @@ HuggingFace 저장소의 **Files and versions** 탭에서 직접 내려받거나
 ### 가중치 로딩
 
 체크포인트를 그래프 슬롯에 매핑하는 코드는 [`models/production/act/lerobot-weights.h`](../../../models/production/act/lerobot-weights.h)에 있습니다.
-실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립합니다(`VAI_DATA_DIR "/ckpts/act/" + modelCfg.variant`). 배포명 태그의 원리는 [커스텀 모델 작성의 가중치 로딩 함수 작성](../contributing/models.md#33-가중치-로딩-함수-작성) 참조.
+실행하는 쪽은 한 줄이면 됩니다. 경로는 특수화가 조립합니다(`VAI_DATA_DIR "/ckpts/act/" + modelCfg.variant`).
 
 ```cpp
 loadWeights<"lerobot">(net);

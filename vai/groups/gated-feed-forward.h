@@ -16,9 +16,9 @@ namespace vai::group {
 // the hidden width is doubled once rather than projected twice. activation
 // names the GLU variant — silu: SwiGLU, gelu: GEGLU.
 //
-// acceptResidual opens "residual" for the block's skip and folds the add into the
-// output projection. A block that normalizes its branch output has to add
-// outside instead, and leaves it false: no slot is opened.
+// A wired "residual", the block's skip, folds its add into the output projection.
+// A block that normalizes its branch output has to add outside instead, and
+// leaves it unwired.
 //
 // fuseGlu runs the gating inside gateValue (Linear's glu: in the GEMM's store
 // on Xe3, a second pass elsewhere) and leaves gatedMul out of the graph.
@@ -34,8 +34,7 @@ struct GatedFeedForward : public vai::NodeGroup
         uint32_t hiddenDim;
         uint32_t outDim;
         vai::ActType actType = vai::ActType::Silu;   // the GLU variant
-        bool acceptResidual = false;   // open "residual" and fold its addend into the output projection
-        bool fuseGlu = false;          // the gating inside gateValue (Linear::Config::glu), no gatedMul node
+        bool fuseGlu = false;   // the gating inside gateValue (Linear::Config::glu), no gatedMul node
     };
 
     GatedFeedForward(Config config)
@@ -45,7 +44,7 @@ struct GatedFeedForward : public vai::NodeGroup
             .actType = config.fuseGlu ? config.actType : vai::ActType::None,   // fused: the gate's
             .glu = config.fuseGlu })
     , gatedMul({ config.actType })
-    , out({ .inDim = config.hiddenDim, .outDim = config.outDim, .acceptResidual = config.acceptResidual })
+    , out({ .inDim = config.hiddenDim, .outDim = config.outDim })
     {
         // clang-format off
         if (config.fuseGlu)
@@ -55,8 +54,7 @@ struct GatedFeedForward : public vai::NodeGroup
         // clang-format on
 
         defineSlot("in0", gateValue.slot("in0"));
-        if (config.acceptResidual)
-            defineSlot("residual", out.slot("residual"));
+        defineSlot("residual", out.slot("residual"));
         defineSlot("out0", out.slot("out0"));
     }
 };
