@@ -1,0 +1,92 @@
+/*=============================================================================
+ gemm-naive-XMX.comp: C[M, N] = A[M, K] * B, row-major A and C, matrix engines
+ (GL_KHR_cooperative_matrix, fp16 operands). The plainest cooperative-matrix
+ GEMM: no tiling, no register reuse, no padded strides.
+
+ One workgroup is one subgroup and owns one tM x tN tile of C; it walks K tK
+ at a time, loading one A and one B tile straight from global memory, and
+ stores its tile at the end.
+
+ B layout (B_ROW_MAJOR):
+   false  B is [N, K] (nn.Linear weights), loaded column-major
+          (Mesa ANV: LSC 2D block load with the transpose)
+   true   B is [K, N], loaded row-major
+          (Mesa ANV: LSC 2D block load with the VNNI transform)
+
+ The strides are the true K and N: N and K must be multiples of tN and tK.
+ M need not be a multiple of tM: the host allocates A and C with whole tM-row
+ tiles (the rows past M are zero in A and dropped from C), which doesn't change
+ any stride.
+
+ Bindings: C=0, A=1, B=2 (fp16).  No push constants.
+ Dispatch: (N / tN, ceil(M / tM), 1).
+ Spec constants (gemm::vai::XmxNaiveParams):
+   0 tM, 1 tN, 2 tK    the device's cooperative-matrix shape
+   3 WG_SIZE           the subgroup size
+   8 N, 9 K            the coopMatLoad / coopMatStore strides
+   10 B_ROW_MAJOR      B layout, above
+   105 typeAcc         0: fp32, 1: fp16
+
+ The strides are spec constants rather than push constants so the driver sees
+ them at compile time: Mesa ANV only lowers a coopMatLoad to an LSC 2D block
+ load when its stride is a constant that fits the message, and falls back to
+ per-lane loads otherwise.
+=============================================================================*/
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(constant_id = 0) const uint tM = 8u;
+layout(constant_id = 1) const uint tN = 16u;
+layout(constant_id = 2) const uint tK = 16u;
+layout(constant_id = 3) const uint WG_SIZE = 16u;
+layout(constant_id = 8) const uint N = 16u;
+layout(constant_id = 9) const uint K = 16u;
+layout(constant_id = 10) const bool B_ROW_MAJOR = false;
+layout(constant_id = 105) const uint typeAcc = 0u;
+
+layout(local_size_x_id = 3) in;
+
+layout(set = 0, binding = 0) restrict writeonly buffer C_BUF { float16_t bufC[]; };
+layout(set = 0, binding = 1) restrict readonly  buffer A_BUF { float16_t bufA[]; };
+layout(set = 0, binding = 2) restrict readonly  buffer B_BUF { float16_t bufB[]; };
+
+// One body per accumulator type: a coopmat's component type cannot be a spec constant.
+#define GEMM_BODY(ACC_T)                                                                         \
+{                                                                                                \
+    const uint m0 = gl_WorkGroupID.y * tM;   /* this subgroup's first C row */                  \
+    const uint n0 = gl_WorkGroupID.x * tN;   /* ... and first C column */                       \
+                                                                                                 \
+    coopmat<ACC_T, gl_ScopeSubgroup, tM, tN, gl_MatrixUseAccumulator> acc =                     \
+        coopmat<ACC_T, gl_ScopeSubgroup, tM, tN, gl_MatrixUseAccumulator>(ACC_T(0.0));          \
+                                                                                                 \
+    for (uint k = 0u; k < K; k += tK)                                                            \
+    {                                                                                            \
+        coopmat<float16_t, gl_ScopeSubgroup, tM, tK, gl_MatrixUseA> a;                           \
+        coopMatLoad(a, bufA, m0 * K + k, K, gl_CooperativeMatrixLayoutRowMajor);                 \
+                                                                                                 \
+        coopmat<float16_t, gl_ScopeSubgroup, tK, tN, gl_MatrixUseB> b;                           \
+        if (B_ROW_MAJOR)                                                                         \
+            coopMatLoad(b, bufB, k * N + n0, N, gl_CooperativeMatrixLayoutRowMajor);             \
+        else                                                                                     \
+            coopMatLoad(b, bufB, n0 * K + k, K, gl_CooperativeMatrixLayoutColumnMajor);          \
+                                                                                                 \
+        acc = coopMatMulAdd(a, b, acc);                                                          \
+    }                                                                                            \
+                                                                                                 \
+    coopmat<float16_t, gl_ScopeSubgroup, tM, tN, gl_MatrixUseAccumulator> c16 =                  \
+        coopmat<float16_t, gl_ScopeSubgroup, tM, tN, gl_MatrixUseAccumulator>(acc);              \
+    coopMatStore(c16, bufC, m0 * N + n0, N, gl_CooperativeMatrixLayoutRowMajor);                 \
+}
+
+void gemmAccF32() GEMM_BODY(float)
+void gemmAccF16() GEMM_BODY(float16_t)
+
+void main()
+{
+    if (typeAcc == 0u) gemmAccF32();
+    else               gemmAccF16();
+}

@@ -1,0 +1,118 @@
+/*=============================================================================
+ gemm-tile-XVE.comp: C[M, N] = A[M, K] * B[K, N], row-major, vector engines.
+
+ Shared-memory tiled GEMM. A workgroup of WG_X x WG_Y invocations owns a
+ BM x BN block of C (BM = WG_Y * TM, BN = WG_X * TN); each invocation
+ accumulates TM x TN outputs, strided by WG_Y / WG_X so neighbouring
+ invocations read neighbouring shared-memory words. K advances BK at a time.
+
+ Bindings: C=0, A=1, B=2.  Push constants: M, N, K.
+ Dispatch: (ceil(N / BN), ceil(M / BM), 1). Any M, N, K.
+ Spec constants (gemm::vai::XveParams):
+   0 WG_X, 1 WG_Y, 2 TM, 3 TN, 4 BK
+   100 typeO, 101 typeI (A and B), 105 typeAcc   (0: fp32, 1: fp16)
+=============================================================================*/
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(constant_id = 0) const uint WG_X = 16u;
+layout(constant_id = 1) const uint WG_Y = 16u;
+layout(constant_id = 2) const uint TM = 4u;
+layout(constant_id = 3) const uint TN = 4u;
+layout(constant_id = 4) const uint BK = 16u;
+layout(constant_id = 100) const uint typeO = 1u;
+layout(constant_id = 101) const uint typeI = 1u;
+layout(constant_id = 105) const uint typeAcc = 0u;
+
+layout(local_size_x_id = 0, local_size_y_id = 1) in;
+
+layout(set = 0, binding = 0) restrict writeonly buffer C_F32 { float     bufC_f32[]; };
+layout(set = 0, binding = 0) restrict writeonly buffer C_F16 { float16_t bufC_f16[]; };
+layout(set = 0, binding = 1) restrict readonly  buffer A_F32 { float     bufA_f32[]; };
+layout(set = 0, binding = 1) restrict readonly  buffer A_F16 { float16_t bufA_f16[]; };
+layout(set = 0, binding = 2) restrict readonly  buffer B_F32 { float     bufB_f32[]; };
+layout(set = 0, binding = 2) restrict readonly  buffer B_F16 { float16_t bufB_f16[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint M;
+    uint N;
+    uint K;
+};
+
+const uint BM = WG_Y * TM;
+const uint BN = WG_X * TN;
+const uint THREADS = WG_X * WG_Y;
+
+shared float As[BK * BM];   // A tile, transposed: As[k * BM + m]
+shared float Bs[BK * BN];   // Bs[k * BN + n]
+
+float readA(uint i) { return typeI == 0u ? bufA_f32[i] : float(bufA_f16[i]); }
+float readB(uint i) { return typeI == 0u ? bufB_f32[i] : float(bufB_f16[i]); }
+void writeC(uint i, float v)
+{
+    if (typeO == 0u) bufC_f32[i] = v;
+    else             bufC_f16[i] = float16_t(v);
+}
+
+void main()
+{
+    const uint tx = gl_LocalInvocationID.x;   // along N
+    const uint ty = gl_LocalInvocationID.y;   // along M
+    const uint lid = gl_LocalInvocationIndex;
+    const uint m0 = gl_WorkGroupID.y * BM;
+    const uint n0 = gl_WorkGroupID.x * BN;
+
+    float     acc32[TM * TN];
+    float16_t acc16[TM * TN];
+    for (uint i = 0u; i < TM * TN; ++i)
+    {
+        acc32[i] = 0.0;
+        acc16[i] = float16_t(0.0);
+    }
+
+    for (uint k0 = 0u; k0 < K; k0 += BK)
+    {
+        for (uint i = lid; i < BM * BK; i += THREADS)
+        {
+            const uint r = i / BK, c = i % BK;
+            const uint gm = m0 + r, gk = k0 + c;
+            As[c * BM + r] = (gm < M && gk < K) ? readA(gm * K + gk) : 0.0;
+        }
+        for (uint i = lid; i < BK * BN; i += THREADS)
+        {
+            const uint r = i / BN, c = i % BN;
+            const uint gk = k0 + r, gn = n0 + c;
+            Bs[i] = (gk < K && gn < N) ? readB(gk * N + gn) : 0.0;
+        }
+        barrier();
+
+        for (uint k = 0u; k < BK; ++k)
+        {
+            float a[TM];
+            float b[TN];
+            for (uint i = 0u; i < TM; ++i) a[i] = As[k * BM + ty + i * WG_Y];
+            for (uint j = 0u; j < TN; ++j) b[j] = Bs[k * BN + tx + j * WG_X];
+
+            for (uint i = 0u; i < TM; ++i)
+                for (uint j = 0u; j < TN; ++j)
+                {
+                    if (typeAcc == 0u) acc32[i * TN + j] = fma(a[i], b[j], acc32[i * TN + j]);
+                    else               acc16[i * TN + j] = fma(float16_t(a[i]), float16_t(b[j]), acc16[i * TN + j]);
+                }
+        }
+        barrier();
+    }
+
+    for (uint i = 0u; i < TM; ++i)
+    {
+        const uint gm = m0 + ty + i * WG_Y;
+        if (gm >= M) continue;
+        for (uint j = 0u; j < TN; ++j)
+        {
+            const uint gn = n0 + tx + j * WG_X;
+            if (gn < N)
+                writeC(gm * N + gn, typeAcc == 0u ? acc32[i * TN + j] : float(acc16[i * TN + j]));
+        }
+    }
+}
