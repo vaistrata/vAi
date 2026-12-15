@@ -42,7 +42,8 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     tag(vision.connector.projector.fc2, lin("Vision", 4 * Dv, D));
     for (auto& c : vision.deepConnectors)
     {
-        tag(*c.tokenNorm, "Vision.LayerNorm");
+        if (c.tokenNorm)
+            tag(*c.tokenNorm, "Vision.LayerNorm");
         tag(c.projector.fc1, lin("Vision", 4 * Dv, 4 * Dv));
         tag(c.projector.fc2, lin("Vision", 4 * Dv, D));
     }
@@ -60,8 +61,11 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
         tag(b.mhAttn.projQ, lin("Text", D, Dq));
         tag(b.mhAttn.projK, lin("Text", D, Dkv));
         tag(b.mhAttn.projV, lin("Text", D, Dkv));
-        tag(*b.mhAttn.normQ, "Text.RmsNorm.QK");
-        tag(*b.mhAttn.normK, "Text.RmsNorm.QK");
+        if (b.mhAttn.normQ && b.mhAttn.normK)
+        {
+            tag(*b.mhAttn.normQ, "Text.RmsNorm.QK");
+            tag(*b.mhAttn.normK, "Text.RmsNorm.QK");
+        }
         if (b.mhAttn.cacheMgr)
             tag(*b.mhAttn.cacheMgr, "Text.CacheManager");
         tag(b.mhAttn.attn, "Text.Attn");

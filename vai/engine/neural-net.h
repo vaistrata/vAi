@@ -159,7 +159,10 @@ class DtypeKnob
     vai::Dtype dtype_;
 
 public:
-    explicit constexpr DtypeKnob(vai::Dtype dtype) : dtype_(dtype) {}
+    explicit constexpr DtypeKnob(vai::Dtype dtype)
+    : dtype_(dtype)
+    {
+    }
     DtypeKnob& operator=(const DtypeKnob&) = delete;
     operator vai::Dtype() const { return dtype_; }
 };

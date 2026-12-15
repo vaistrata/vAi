@@ -13,7 +13,7 @@ inline void quantizeLanguage(Net& net, vai::Dtype weightDtype)
 
     net.embedding["weight"] = vai::convert(net.embedding["weight"], vai::Dtype::Qint8);
     net.lmHead["weight"] = net.embedding["weight"];
-    
+
     for (auto& block : net.decoder.blocks)
     {
         quantize(block.mhAttn.projQ);

@@ -69,8 +69,11 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
         tag(b.mhAttn.projQ, textLin(D, Dq));
         tag(b.mhAttn.projK, textLin(D, Dkv));
         tag(b.mhAttn.projV, textLin(D, Dkv));
-        tag(*b.mhAttn.normQ, textTag("RmsNorm.QK"));
-        tag(*b.mhAttn.normK, textTag("RmsNorm.QK"));
+        if (b.mhAttn.normQ && b.mhAttn.normK)
+        {
+            tag(*b.mhAttn.normQ, textTag("RmsNorm.QK"));
+            tag(*b.mhAttn.normK, textTag("RmsNorm.QK"));
+        }
         if (b.mhAttn.cacheMgr)
             tag(*b.mhAttn.cacheMgr, textTag("CacheManager"));
 
