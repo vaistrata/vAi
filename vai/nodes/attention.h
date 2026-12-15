@@ -275,7 +275,7 @@ private:
 
     // Accumulators of the Intel kernel; the ggml kernels choose their own.
     vai::DtypeKnob qkAccDtype_{ vai::Dtype::Fp16 };   // Q K^T: Fp16 sums 32 head dims in fp16, the rest in fp32
-    vai::DtypeKnob oAccDtype_{ vai::Dtype::Fp32 };    // O (P V)
+    vai::DtypeKnob oAccDtype_{ vai::Dtype::Fp16 };    // O (P V)
 
     PipeParamsFA pipeParamsFA;
     PipeParamsReduce pipeParamsReduce;

@@ -381,7 +381,7 @@ public:
     void setStoreInKernel(bool allowed) { storeAllowed_ = allowed; }
 
 private:
-    vai::DtypeKnob accDtype_{ vai::Dtype::None };   // None: FP32 on every device
+    vai::DtypeKnob accDtype_{ vai::Dtype::Fp16 };   // the sums
 
     // N positions per slab workgroup for the current shape.
     uint32_t slabWgN(uint32_t M);
@@ -3475,7 +3475,7 @@ inline void Linear::prepare()
     const bool strix = chip != AmdLinearDevice::Other;
     const bool amd = amd_ = device().vendorID() == eva::VENDOR_ID::AMD;
     const Dtype wDtype = wTen.dtype();   // packing keeps it (only fp16 is packed)
-    const Dtype accDtype = (accDtype_ == Dtype::None) ? Dtype::Fp32 : accDtype_;
+    const Dtype accDtype = accDtype_;
 
     const bool quant = isQuantized(wDtype);
     quantDtype_ = quant ? wDtype : Dtype::None;

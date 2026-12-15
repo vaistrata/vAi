@@ -122,7 +122,7 @@ Precision is configured in three areas:
 | Configuration target | Configuration location | Default |
 |---|---|---|
 | Weights and node outputs | `wDefaultDtype`, `oDefaultDtype` in `NeuralNetConfig` | FP16, FP32 |
-| Per-node output and accumulation | Node dtype knobs `oDtype()`, `accDtype()` (set in the network's `tuneDtypes<Name>()`) | Output: network default. Linear accumulation: FP32 on AMD, weight dtype otherwise |
+| Per-node output and accumulation | Node dtype knobs `oDtype()`, `accDtype()` (set in the network's `tuneDtypes<Name>()`) | Output: network default. Linear accumulation: FP16 |
 | K/V cache | `RuntimeConfig::kvCacheDtype` | FP16 |
 
 A node dtype knob is a `DtypeKnob`. Anyone can read it, but only a `DtypeTuner` can set it.
