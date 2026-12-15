@@ -311,7 +311,7 @@ public:
         uint32_t pf = 0;
         uint32_t skew = 0, smod = 0;
         uint32_t store = 0;    // the epilogue in the store (storeInKernel_; set by prepare(), not by a pick)
-        uint32_t accF16 = 0;   // 1: fp16 accumulators (setAccDtype(Fp16); set by prepare(), not by a pick)
+        uint32_t accF16 = 0;   // 1: fp16 accumulators (accDtype() Fp16; set by prepare(), not by a pick)
         vai::Dtype oDtype = vai::Dtype::None;
 
         uint32_t tileM() const { return wgSgM * uM * 8u; }
@@ -360,7 +360,7 @@ public:
     // The graph wires "residual"; fixed once the net is built.
     bool hasResidual() const { return (*this)["residual"].validShape(); }
 
-    void setAccDtype(vai::Dtype dtype, vai::DtypeKey) { accDtype_ = dtype; }
+    vai::DtypeKnob& accDtype() { return accDtype_; }
 
 #ifndef VAI_NO_XE3_TUNE
     // Tuning hook (tests/linear-tune-intel-cm/pi05-cfg): the Xe3 path runs these
@@ -381,7 +381,7 @@ public:
     void setStoreInKernel(bool allowed) { storeAllowed_ = allowed; }
 
 private:
-    vai::Dtype accDtype_ = vai::Dtype::None;   // None: FP32 on every device
+    vai::DtypeKnob accDtype_{ vai::Dtype::Fp16 };   // the sums
 
     // N positions per slab workgroup for the current shape.
     uint32_t slabWgN(uint32_t M);
@@ -3475,7 +3475,7 @@ inline void Linear::prepare()
     const bool strix = chip != AmdLinearDevice::Other;
     const bool amd = amd_ = device().vendorID() == eva::VENDOR_ID::AMD;
     const Dtype wDtype = wTen.dtype();   // packing keeps it (only fp16 is packed)
-    const Dtype accDtype = (accDtype_ == Dtype::None) ? Dtype::Fp32 : accDtype_;
+    const Dtype accDtype = accDtype_;
 
     const bool quant = isQuantized(wDtype);
     quantDtype_ = quant ? wDtype : Dtype::None;
@@ -3631,7 +3631,7 @@ inline void Linear::prepare()
             // one subgroup: an even uN. With a split the kernel writes partials for the reduce pass.
             storeInKernel_ = storeAllowed_ && splitCount == 1u && (config_.glu ? xe3Glu() : !plainOutput());
             px.store = storeInKernel_ ? 1u : 0u;
-            // Xe3 accumulates in fp32 even when setAccDtype(Fp16) asks otherwise: under the current
+            // Xe3 accumulates in fp32 even when accDtype() Fp16 asks otherwise: under the current
             // driver (jay) fp16 accumulators get 128 GRF and loop-carried shuffles, and run slower.
             px.accF16 = 0u;
             if (storeInKernel_ && config_.glu && px.uN % 2u != 0u)

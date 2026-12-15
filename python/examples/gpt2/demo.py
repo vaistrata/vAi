@@ -57,7 +57,7 @@ def main():
 
     # w_default_dtype=Dtype.F32 runs the weights in FP32; tagging turns profiling on.
     gpt = GPT2(w_default_dtype=pyvai.Dtype.F16)
-    gpt.set_profile_tags()
+    gpt.enable_profile()
     gpt.load_weights(args.weights_dir)
     gpt.load_tokenizer(args.tokenizer_path)
 

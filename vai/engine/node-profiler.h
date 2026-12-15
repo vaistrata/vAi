@@ -54,11 +54,8 @@ public:
 
     const std::string& tagOf(const Node* node) const;
 
-    // An empty tag untags the node. Returns whether anything changed; the next
-    // recording then resizes the pool and drops the accumulators, since a
-    // different tag set makes the running averages incomparable.
-    bool setTag(const Node* node, const std::string& tag);
-    bool clearTags();
+    // True if the tags changed; the next recording then drops the records.
+    bool resetTags(std::map<const Node*, std::string> tags = {});
 
     // Reallocating is safe only because the owner waited the previous forward
     // before re-recording; the old pool is idle and already read.
@@ -84,33 +81,11 @@ inline const std::string& NodeProfiler::tagOf(const Node* node) const
     return (it == tags_.end()) ? kNone : it->second;
 }
 
-inline bool NodeProfiler::setTag(const Node* node, const std::string& tag)
+inline bool NodeProfiler::resetTags(std::map<const Node*, std::string> tags)
 {
-    auto it = tags_.find(node);
-
-    if (tag.empty())
-    {
-        if (it == tags_.end()) return false;
-        tags_.erase(it);
-    }
-    else if (it == tags_.end())
-    {
-        tags_.emplace(node, tag);
-    }
-    else
-    {
-        if (it->second == tag) return false;
-        it->second = tag;
-    }
-
-    tagsDirty_ = true;
-    return true;
-}
-
-inline bool NodeProfiler::clearTags()
-{
-    if (tags_.empty()) return false;
-    tags_.clear();
+    if (tags == tags_)
+        return false;
+    tags_ = std::move(tags);
     tagsDirty_ = true;
     return true;
 }

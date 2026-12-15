@@ -153,8 +153,8 @@ struct Net : public vai::NeuralNet
         for (uint32_t i = 0; i < L; ++i)
         {
             const std::string n = std::to_string(i);
-            encoder/("crossK" + n) - output("outCrossK" + n);
-            encoder/("crossV" + n) - output("outCrossV" + n);
+            encoder/("crossK" + n) - output("outCrossK" + n, config().oDefaultDtype);
+            encoder/("crossV" + n) - output("outCrossV" + n, config().oDefaultDtype);
             input("inCrossK" + n) - ("crossK" + n)/decoder;
             input("inCrossV" + n) - ("crossV" + n)/decoder;
         }
@@ -165,6 +165,8 @@ struct Net : public vai::NeuralNet
 
         causalMask = vai::createCausalMask(device(), 1);
         decoder.setCausalMask(causalMask);
+
+        selectDtypes<"base">();
     }
 
     // Input: mel [numMels, 1, 3000]. Starts a new transcript; the cross K / V stay valid
@@ -201,6 +203,14 @@ struct Net : public vai::NeuralNet
 
     uint32_t tokensSoFar = 0;
 
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
+
+    // One specialization per dtype name, "base" below; selectDtypes<Name>() picks it.
+    template <vai::FixedString Name>
+    void tuneDtypes(vai::DtypeTuner& tune) = delete;
+
 private:
     // Feeds tokenIds [T] after the cached ones; nextTokenId [1] gets the prediction
     void step(const vai::Tensor& tokenIds, vai::Tensor* nextTokenId)
@@ -221,6 +231,42 @@ private:
         (*this)(ins, { { "nextTokenId", nextTokenId } }, false);
     }
 };
+
+
+// The constructor picks it. Whisper's activation outliers make fp16 sums lose accuracy,
+// so every Linear accumulates in fp32.
+template <>
+inline void Net::tuneDtypes<"base">(vai::DtypeTuner& tune)
+{
+    auto fp32 = [&tune](vai::node::Linear& lin) { tune(lin.accDtype(), vai::Dtype::Fp32); };
+
+    for (auto& b : encoder.transformer.blocks)
+    {
+        fp32(b.mhAttn.projQ);
+        fp32(b.mhAttn.projK);
+        fp32(b.mhAttn.projV);
+        fp32(b.mhAttn.projOut);
+        fp32(b.ffn.fc1);
+        fp32(b.ffn.fc2);
+    }
+    for (size_t i = 0; i < encoder.crossK.size(); ++i)
+    {
+        fp32(encoder.crossK[i]);
+        fp32(encoder.crossV[i]);
+    }
+    for (auto& b : decoder.layers)
+    {
+        fp32(b.selfAttn.projQ);
+        fp32(b.selfAttn.projK);
+        fp32(b.selfAttn.projV);
+        fp32(b.selfAttn.projOut);
+        fp32(b.crossQ);
+        fp32(b.crossOut);
+        fp32(b.ffn.fc1);
+        fp32(b.ffn.fc2);
+    }
+    fp32(decoder.lmHead);
+}
 
 
 }   // namespace model::experimental::whisper

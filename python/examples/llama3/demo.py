@@ -72,7 +72,7 @@ def main():
         max_runtime_context=args.max_runtime_context,
         prefill_chunk=args.prefill_chunk,
     )
-    llama.set_profile_tags()
+    llama.enable_profile()
     llama.load_weights(args.weights_dir)
     llama.load_tokenizer(args.tokenizer_path)
 

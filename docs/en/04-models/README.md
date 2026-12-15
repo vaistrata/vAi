@@ -6,6 +6,7 @@ These models are implemented in vAi.
 models/<impl>/<model>/
 ├── net.h                        Model and NodeGroup definitions
 ├── <distribution>-weights.h     Distribution checkpoint -> graph slot mapping (loadWeights<"distribution">)
+├── profile.h                    Profile tag definitions (defineProfileTags<"name">)
 ├── nodes/                       Model-specific nodes (if any)
 ├── shaders/                     Kernels for model-specific nodes (if any)
 ├── demo.cpp                     demo-<model> - model inference and timing

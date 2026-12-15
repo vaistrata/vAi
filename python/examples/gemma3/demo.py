@@ -92,7 +92,7 @@ def main():
         raise SystemExit(
             f"--image_path goes with a VLM preset; {args.preset} has no vision encoder"
         )
-    gemma.set_profile_tags()
+    gemma.enable_profile()
     gemma.load_weights(args.weights_dir)
     gemma.load_tokenizer(args.tokenizer_path)
 

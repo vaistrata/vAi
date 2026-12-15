@@ -8,8 +8,61 @@
 
 namespace pyvai {
 
+namespace {
+
+// What define_profile_tags() is handed. It reaches the engine's tagger only
+// while that call runs, so one the Python side kept cannot use it afterwards.
+struct PyProfileTagger
+{
+    vai::ProfileTagger* tagger = nullptr;
+};
+
+// Stands in for the C++ net type a Python-built net does not have:
+// enableProfile() asks it for the tags, and it asks the Python object.
+struct PyNetProfile
+{
+    vai::NeuralNet& net;
+    nb::handle self;
+
+    operator vai::NeuralNet&() const { return net; }
+
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tagger)
+    {
+        // Cuts the handle off on the way out, also when the Python side raised.
+        struct Detach
+        {
+            PyProfileTagger& handle;
+            ~Detach() { handle.tagger = nullptr; }
+        };
+
+        nb::object tag = nb::cast(PyProfileTagger{ &tagger });
+        Detach detach{ nb::cast<PyProfileTagger&>(tag) };
+        self.attr("define_profile_tags")(tag);
+    }
+};
+
+}   // namespace
+
+
 void bindNeuralNet(nb::module_& m)
 {
+    nb::class_<PyProfileTagger>(
+        m, "ProfileTagger", "What NeuralNet.define_profile_tags() receives: tag(node, name) tags one node.")
+        .def(
+            "__call__",
+            [](PyProfileTagger& self, const vai::Node& node, const std::string& tag) {
+                if (!self.tagger)
+                    throw nb::value_error("ProfileTagger: usable only inside define_profile_tags()");
+                if (tag.empty())
+                    throw nb::value_error("ProfileTagger: the tag must not be empty");
+                (*self.tagger)(node, tag);
+            },
+            nb::arg("node"),
+            nb::arg("tag"),
+            "Tag `node`. Nodes sharing a tag add up into one row, and a `.` in the "
+            "tag nests the rows.");
+
     // dynamic_attr: the boundary registry, input staging and default outputs
     // live on the net object (forward.h).
     nb::class_<vai::NeuralNet>(m, "NeuralNet", nb::dynamic_attr())
@@ -63,17 +116,20 @@ void bindNeuralNet(nb::module_& m)
             "keys of __call__'s inputs.")
         .def(
             "output",
-            [](nb::handle_t<vai::NeuralNet> self, const std::string& name) -> nb::object {
+            [](nb::handle_t<vai::NeuralNet> self, const std::string& name, vai::Dtype dtype) -> nb::object {
+                requireFloatDtype(dtype, "NeuralNet.output: dtype");
                 auto& net = nb::cast<vai::NeuralNet&>(self);
-                nb::object o = nb::cast(net.output(name), nb::rv_policy::reference);
+                nb::object o = nb::cast(net.output(name, dtype), nb::rv_policy::reference);
                 o.attr("_pyvai_net") = self;
                 recordBoundary(self, "_pyvai_output_names", name);
                 return o;
             },
             nb::arg("name") = "out0",
-            nb::sig("def output(self, name: str = 'out0') -> OutputNode"),
+            nb::arg("dtype") = vai::Dtype::Fp32,
+            nb::sig("def output(self, name: str = 'out0', dtype: Dtype = Dtype.F32) -> OutputNode"),
             "The named output boundary node, created on first use. Names are the "
-            "keys of __call__'s result.")
+            "keys of __call__'s result. The node feeding it writes at `dtype`, for "
+            "its other readers too; calling again with the name applies the last dtype.")
 
         .def_prop_ro(
             "input_names",
@@ -94,6 +150,19 @@ void bindNeuralNet(nb::module_& m)
             },
             "Block until every forward submitted so far has completed.")
 
+        // A net built in Python has no C++ type to specialize, so PyNetProfile
+        // goes in its place. A C++-built model binds its own enable_profile().
+        .def(
+            "enable_profile",
+            [](nb::handle_t<vai::NeuralNet> self) {
+                PyNetProfile profile{ nb::cast<vai::NeuralNet&>(self), self };
+                (&vai::NeuralNet::enableProfile<"profile0", PyNetProfile>)(profile);
+            },
+            "Tag the nodes as this net's define_profile_tags(self, tag) says, "
+            "which turns per-node GPU profiling on. `tag` is a ProfileTagger: "
+            "call tag(node, name) for each node to measure.")
+        .def("disable_profile", &vai::NeuralNet::disableProfile, "Untag every node, which turns profiling off.")
+
         // Tagging a node turns profiling on; with nothing tagged these are no-ops.
         .def(
             "reset_profile_records",
@@ -102,7 +171,7 @@ void bindNeuralNet(nb::module_& m)
                 self.resetProfileRecords();
             },
             "Clear the running records, e.g. after warm-up. Tags stay; "
-            "clear_profile_tags() turns profiling off.")
+            "disable_profile() turns profiling off.")
         .def(
             "print_profile",
             [](vai::NeuralNet& self, bool reset_records) {
@@ -121,8 +190,6 @@ void bindNeuralNet(nb::module_& m)
             nb::arg("tag"),
             "Average ms of one profile tag over the forwards since the records "
             "were cleared; 0.0 for an unknown tag.")
-        .def("clear_profile_tags", &vai::NeuralNet::clearProfileTags, "Untag every node, which turns profiling off.")
-
         .def(
             "__call__",
             [](nb::handle_t<vai::NeuralNet> self, nb::args args, nb::kwargs kwargs) -> nb::object {

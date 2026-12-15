@@ -77,7 +77,7 @@ The C++ sample models come built in, each in two layers under `pyvai.models`: th
 - **Configs**: each model's C++ `ModelConfig`, built by `preset(variant)` (see `presets`) from the shared `TransformerConfig` type; nested edits land in place.
 - **Runtime options** (LLMs): `max_runtime_context` (the KV-cache budget), `kv_cache_dtype` and, for Llama 3, `prefill_chunk`. The wrappers default to the C++ demos' values: a 4096-token budget (PaliGemma 2048, GPT-2 its trained 1024), the Gemma 3 4B VLM, and 128 new tokens. A bound model's budget defaults to the trained context, as the core's `RuntimeConfig`.
 - **Weights**: `load_weights` takes the checkpoint folder, `data/<model>/ckpts/<variant>`.
-- **Quantized weights** (Llama 3, Gemma 3): `lang_linear_quant_type=pyvai.Dtype.Q8` or `Q4` quantizes the weights as `load_weights` reads them; the default `None` keeps `w_default_dtype`.
+- **Quantized weights** (Llama 3, Gemma 3): `dtypes="q8"` or `"q4"` quantizes the weights right before they upload; the default `None` keeps `w_default_dtype`.
 - **Images**: a file path or an HWC uint8 array; `pyvai.ImageProcessor` decodes and resizes them as the C++ demos do, and prepares input for a bound model too.
 
 ## Run Examples
@@ -261,7 +261,7 @@ python python/examples/yolox/demo.py --weights_dir data/yolox/ckpts/large --imag
 > [!WARNING]
 > **This section is experimental.** The node DSL and the node signatures in `pyvai.nodes` follow the C++ core and can change between commits.
 
-The graph builder is exposed as well: subclass `pyvai.NeuralNet`, instantiate nodes from `pyvai.nodes`, and wire them with the `-` operator (a mirror of vAi's C++ DSL) or with calls. You define the architecture and pick the weight key names yourself, where a built-in model fixes both in C++. Calling the net returns the output `Tensor` when the graph has one output (`net.output("out0")`), and a `{name: Tensor}` dict when it has several — the same rule Keras models follow.
+The graph builder is exposed as well: subclass `pyvai.NeuralNet`, instantiate nodes from `pyvai.nodes`, and wire them with the `-` operator (a mirror of vAi's C++ DSL) or with calls. You define the architecture and pick the weight key names yourself, where a built-in model fixes both in C++. Calling the net returns the output `Tensor` when the graph has one output (`net.output("out0")`), and a `{name: Tensor}` dict when it has several — the same rule Keras models follow. An output comes back at `net.output(name, dtype)`'s dtype, `Dtype.F32` by default: the node feeding it writes at that dtype.
 
 Nodes attach to the net constructed last on the thread, so finish building one net before constructing the next; building inside the subclass's `__init__` does that by itself.
 

@@ -71,7 +71,7 @@ def main():
         w_default_dtype=pyvai.Dtype.F16,
         max_runtime_context=args.max_runtime_context,
     )
-    model.set_profile_tags()
+    model.enable_profile()
     model.load_weights(args.weights_dir)
     model.load_tokenizer(args.tokenizer_path)
 

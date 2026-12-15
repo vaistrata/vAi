@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 
@@ -189,17 +190,36 @@ void transpose2d(const void* src, void* dst, size_t rows, size_t cols, size_t el
 }
 
 
-static void quantizeFloats(const float* src, void* dst, Dtype dstDtype, size_t count)
+// Quantizes `count` fp32 (float) or fp16 (uint16_t) values, the cores splitting the blocks.
+// fp16 is widened a piece at a time, so the piece stays in cache.
+template <typename T>
+static void quantizeFloats(const T* src, void* dst, Dtype dstDtype, size_t count)
 {
     VAI_ASSERT(count % quantizeBlock == 0);
 
     const uint32_t bits = quantBits(dstDtype);
     std::atomic<bool> finite{ true };
-    parallelChunks(count / quantizeBlock, [&](size_t begin, size_t end) {
-        const size_t first = begin * quantizeBlock;
-        if (!quantizeBlocks(bits, src + first, (end - begin) * quantizeBlock, dst, count, first))
-            finite = false;
-    });
+    auto quantize = [&](size_t begin, size_t end) {
+        const size_t first = begin * quantizeBlock, last = end * quantizeBlock;
+        if constexpr (std::is_same_v<T, float>)
+        {
+            if (!quantizeBlocks(bits, src + first, last - first, dst, count, first))
+                finite = false;
+        }
+        else
+        {
+            constexpr size_t piece = 8192;
+            float wide[piece];
+            for (size_t e = first; e < last; e += piece)
+            {
+                const size_t m = std::min(piece, last - e);
+                std::transform(src + e, src + e + m, wide, halfToFloat);
+                if (!quantizeBlocks(bits, wide, m, dst, count, e))
+                    finite = false;
+            }
+        }
+    };
+    parallelChunks(count / quantizeBlock, quantize, (size_t(1) << 20) / quantizeBlock);
 
     if (!finite)
         throw std::runtime_error("convertDtype: a value to quantize is not finite");
@@ -207,7 +227,7 @@ static void quantizeFloats(const float* src, void* dst, Dtype dstDtype, size_t c
 
 
 // dtype-tagged element-wise conversion of `count` elements from src to dst.
-// Handles all fp32 / fp16 combinations; same-dtype is a memcpy.
+// Handles all fp32 / fp16 combinations and fp32 / fp16 to a quantized dtype; same-dtype is a memcpy.
 void convertDtype(const void* src, Dtype srcDtype,
                   void* dst, Dtype dstDtype, size_t count)
 {
@@ -219,8 +239,11 @@ void convertDtype(const void* src, Dtype srcDtype,
 
     if (isQuantized(dstDtype))
     {
-        VAI_ASSERT(srcDtype == Dtype::Fp32);
-        quantizeFloats(static_cast<const float*>(src), dst, dstDtype, count);
+        VAI_ASSERT(srcDtype == Dtype::Fp32 || srcDtype == Dtype::Fp16);
+        if (srcDtype == Dtype::Fp32)
+            quantizeFloats(static_cast<const float*>(src), dst, dstDtype, count);
+        else
+            quantizeFloats(static_cast<const uint16_t*>(src), dst, dstDtype, count);
         return;
     }
 
@@ -529,6 +552,22 @@ Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype)
     result.data_->hostData_.resize(result.numBytes());
     convertDtype(out, Dtype::Fp32, result.data_->hostData_.data(), targetDtype, count);
     return result;
+}
+
+
+Tensor convert(const Tensor& src, Dtype dtype)
+{
+    VAI_ASSERT(src.hasHostData());   // an uploaded tensor's host data is gone
+    VAI_ASSERT(src.baseOffset_ == 0 && src.scaleOffset_ == 0 && !isQuantized(src.dtype()));
+    if (isQuantized(dtype) && (src.shape_.size() != 2 || src.shape_[1] % quantizeBlock != 0))
+        dtype = Dtype::Fp16;   // what a quantized dtype cannot hold
+    if (src.dtype() == dtype)
+        return src;
+
+    Tensor out(src.shape_, dtype);
+    out.data_->hostData_.resize(out.numBytes());
+    convertDtype(src.hostData(), src.dtype(), out.data_->hostData_.data(), dtype, src.numElements());
+    return out;
 }
 
 

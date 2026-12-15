@@ -59,7 +59,6 @@ struct RuntimeConfig
     vai::Dtype kvCacheDtype = vai::Dtype::Fp16;
     uint32_t maxRuntimeContext = uint32_t(-1);
     uint32_t prefillChunk = 0;
-    vai::Dtype langLinearQuantType = vai::Dtype::None;   // None or a quantized dtype
 };
 
 
@@ -143,6 +142,14 @@ struct Net : public vai::NeuralNet
         sync();   // The GPU may still be reading the caches' counts.
         decoder.resetCache();
     }
+
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
+
+    // One specialization per dtype name, in dtypes.h; selectDtypes<Name>() picks it.
+    template <vai::FixedString Name>
+    void tuneDtypes(vai::DtypeTuner& tune) = delete;
 
 private:
     // Each call continues after the cached tokens: the caches advance their counts on the GPU.

@@ -3,6 +3,7 @@
 
 #include "tensor.h"
 #include "pipeline-pool.h"
+#include "fixed-string.h"
 #include <map>
 #include <memory>
 
@@ -149,12 +150,36 @@ public:
 };
 
 
-// Only NeuralNet makes one, and only a net derived from it can ask for one
-// (NeuralNet::dtypeKey()), so the nodes' dtype setters are a model net's to call.
-class DtypeKey
+// A node's tunable dtype. Anyone reads it; only DtypeTuner and NeuralNet write it.
+class DtypeKnob
+{
+    friend class DtypeTuner;
+    friend class NeuralNet;
+
+    vai::Dtype dtype_;
+
+public:
+    explicit constexpr DtypeKnob(vai::Dtype dtype)
+    : dtype_(dtype)
+    {
+    }
+    DtypeKnob& operator=(const DtypeKnob&) = delete;
+    operator vai::Dtype() const { return dtype_; }
+};
+
+
+// Only NeuralNet makes one, only for a net's tuneDtypes<Name>(), and no one can keep a
+// copy, so the nodes' dtype knobs are set there and nowhere else.
+class DtypeTuner
 {
     friend class NeuralNet;
-    DtypeKey() = default;
+
+    DtypeTuner() = default;
+    DtypeTuner(const DtypeTuner&) = delete;
+    DtypeTuner& operator=(const DtypeTuner&) = delete;
+
+public:
+    void operator()(DtypeKnob& knob, vai::Dtype dtype) { knob.dtype_ = dtype; }
 };
 
 
@@ -173,7 +198,7 @@ public:
 protected:
     const NeuralNet* ownedNet_ = nullptr;
     uint32_t flags_ = 0;
-    vai::Dtype oDtype_ = vai::Dtype::None;
+    vai::DtypeKnob oDtype_{ vai::Dtype::None };   // None: the net's oDefaultDtype
 
     void addSlot(const std::string& name, NodeSlot::Type type)
     {
@@ -191,9 +216,7 @@ public:
 
     const std::string& getProfileTag() const;
 
-    void setProfileTag(const std::string& tag);
-
-    void setODtype(vai::Dtype dtype, DtypeKey) { oDtype_ = dtype; }
+    DtypeKnob& oDtype() { return oDtype_; }
 
     uint32_t flags() const
     {
@@ -295,6 +318,28 @@ struct NeuralNetConfig
 };
 
 
+// Only NeuralNet makes one, and only for a net's defineProfileTags<Name>(), so
+// those are the one place a net's nodes get their profile tags.
+class ProfileTagger
+{
+    friend class NeuralNet;
+
+    std::map<const Node*, std::string> tags_;
+
+    ProfileTagger() = default;
+    ProfileTagger(const ProfileTagger&) = delete;
+    ProfileTagger& operator=(const ProfileTagger&) = delete;
+
+public:
+    // Nodes sharing a tag add up into one row, and a `.` in the tag nests the rows.
+    void operator()(const Node& node, const std::string& tag)
+    {
+        VAI_ASSERT(!tag.empty());
+        tags_[&node] = tag;
+    }
+};
+
+
 class NeuralNet
 {
     friend class Node;
@@ -331,10 +376,9 @@ class NeuralNet
 
     std::unique_ptr<class NodeProfiler> profiler_;
 
-protected:
-    // What the nodes' dtype setters ask for; a model net calls them at the end
-    // of its constructor.
-    static DtypeKey dtypeKey() { return {}; }
+    void resetProfileTags(std::map<const Node*, std::string> tags);
+
+    void (*selectedDtypes_)(NeuralNet&, DtypeTuner&) = nullptr;
 
 public:
     static NeuralNet* current() { return currentNet_; }
@@ -358,9 +402,12 @@ public:
         return inputs_.try_emplace(name).first->second;
     }
 
-    OutputNode& output(const std::string& name)
+    // The node feeding this output writes at dtype, for its other readers too.
+    OutputNode& output(const std::string& name, vai::Dtype dtype = vai::Dtype::Fp32)
     {
-        return outputs_.try_emplace(name).first->second;
+        OutputNode& node = outputs_.try_emplace(name).first->second;
+        node.oDtype_.dtype_ = dtype;
+        return node;
     }
 
     void invalidateCommandBuffer() const
@@ -368,7 +415,6 @@ public:
         needToRerecordCommands_ = true;
     }
 
-    void setProfileTag(const Node* node, const std::string& tag) const;
     const std::string& profileTagOf(const Node* node) const;
 
     void sortNodes();
@@ -379,11 +425,33 @@ public:
 
     void uploadModelParams();
 
+    // Tags the nodes as the net's defineProfileTags<Name>() says. Tagging any node
+    // is what turns profiling on.
+    template <FixedString Name = "profile0", typename Self>
+    void enableProfile(this Self& self)
+    {
+        ProfileTagger tagger;
+        self.template defineProfileTags<Name>(tagger);
+
+        NeuralNet& net = self;
+        net.resetProfileTags(std::move(tagger.tags_));
+    }
+    void disableProfile();
+
+    // Picks the net's tuneDtypes<Name>(), which runs on the first forward before the weights upload.
+    template <FixedString Name = "base", typename Self>
+    void selectDtypes(this Self& self)
+    {
+        NeuralNet& net = self;
+        VAI_ASSERT(net.needToUploadParams_);   // only before the first forward
+        net.selectedDtypes_ = [](NeuralNet& n, DtypeTuner& tune) {
+            static_cast<Self&>(n).template tuneDtypes<Name>(tune);
+        };
+    }
+
     void resetProfileRecords();
     void printProfile(bool withResetRecords = true);
     double getGpuTimeMs(const std::string& tag);
-
-    void clearProfileTags();
 
     void operator()(TensorDict inputs, TensorRefDict outputs, bool syncPrev = true)
     {
@@ -435,6 +503,11 @@ public:
 
         if (needToUploadParams_)
         {
+            if (selectedDtypes_)
+            {
+                DtypeTuner tuner;
+                selectedDtypes_(*this, tuner);
+            }
             uploadModelParams();
             needToUploadParams_ = false;
             needToRerecordCommands_ = true;
@@ -471,7 +544,6 @@ inline BufferPool& Node::bufferPool() const
     return ownedNet_->bufferPool();
 }
 
-inline void Node::setProfileTag(const std::string& tag) { ownedNet_->setProfileTag(this, tag); }
 inline const std::string& Node::getProfileTag() const { return ownedNet_->profileTagOf(this); }
 
 

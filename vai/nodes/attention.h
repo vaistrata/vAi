@@ -182,8 +182,8 @@ public:
         bool intel = false;     // attention-fa-intel (packs its KV group itself)
         // Precision
         bool stagingF16 = false;   // scalar: the shared Q and K / V tiles are f16 (= ggml FLOAT_TYPE)
-        bool accF16 = false;       // scalar / intel: f16 O accumulator (intel: setOAccDtype)
-        bool qkAccF32 = false;     // intel: Q K^T summed in fp32, else fp16 within 32 dims (setQkAccDtype)
+        bool accF16 = false;       // scalar / intel: f16 O accumulator (intel: oAccDtype())
+        bool qkAccF32 = false;     // intel: Q K^T summed in fp32, else fp16 within 32 dims (qkAccDtype())
         // Per-kernel flags
         bool shmemStaging = false;          // stage K / V tiles through shared memory (Q always is)
         uint32_t limitShmem = 0;            // scalar (AMD): unused shared memory, in vec4s, capping occupancy (spec 9)
@@ -245,9 +245,9 @@ public:
         causalMask = buffer;
     }
 
-    void setQkAccDtype(vai::Dtype dtype, vai::DtypeKey) { qkAccDtype_ = dtype; }
+    vai::DtypeKnob& qkAccDtype() { return qkAccDtype_; }
 
-    void setOAccDtype(vai::Dtype dtype, vai::DtypeKey) { oAccDtype_ = dtype; }
+    vai::DtypeKnob& oAccDtype() { return oAccDtype_; }
 
     // The keys are K / V's first keyCount rows, a uint read at dispatch time. Unset, every row is a key.
     void setKeyCount(eva::Buffer buffer) { keyCount_ = buffer; }
@@ -274,8 +274,8 @@ private:
     uint32_t outRows() const { return B * Tq_ * config_.numQHeads; }
 
     // Accumulators of the Intel kernel; the ggml kernels choose their own.
-    vai::Dtype qkAccDtype_ = vai::Dtype::Fp16;   // Q K^T: Fp16 sums 32 head dims in fp16, the rest in fp32
-    vai::Dtype oAccDtype_ = vai::Dtype::Fp32;    // O (P V)
+    vai::DtypeKnob qkAccDtype_{ vai::Dtype::Fp16 };   // Q K^T: Fp16 sums 32 head dims in fp16, the rest in fp32
+    vai::DtypeKnob oAccDtype_{ vai::Dtype::Fp16 };    // O (P V)
 
     PipeParamsFA pipeParamsFA;
     PipeParamsReduce pipeParamsReduce;
@@ -780,7 +780,7 @@ inline Attention::PipeParamsFA intelFlashAttentionTile(uint32_t Dh, uint32_t nRo
             .wgSize = wgSize, .sgSize = 16u, .wgRows = 16u, .wgKv = wgSize / 2u, .dhSplit = 1u, .rowGroups = 1u
         };
         t.intel = true;
-        t.tileTokens = 16u / groupSize;   // accumulators: setQkAccDtype / setOAccDtype, applied by prepare()
+        t.tileTokens = 16u / groupSize;   // accumulators: qkAccDtype() / oAccDtype(), applied by prepare()
         t.tileHeads = groupSize;
         return t;
     }

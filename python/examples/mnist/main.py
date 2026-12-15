@@ -29,7 +29,7 @@ INOUT_DTYPE = pyvai.Dtype.F32
 class MnistNet(pyvai.NeuralNet):
     """Hand-built MNIST convnet using the node DSL (mirrors examples/mnist/main.cpp)."""
 
-    def __init__(self, profile: bool = False):
+    def __init__(self):
         super().__init__(w_default_dtype=WEIGHT_DTYPE)
         self.conv0 = nodes.ConvolutionNode(
             in_channels=1, out_channels=32, kernel_size=3, stride=1, act_type=pyvai.ActType.RELU
@@ -44,13 +44,13 @@ class MnistNet(pyvai.NeuralNet):
 
         self._build_graph()
 
-        # Tagging the nodes is what turns profiling on.
-        if profile:
-            self.conv0.profile_tag = "conv0"
-            self.pool0.profile_tag = "maxpool0"
-            self.conv1.profile_tag = "conv1"
-            self.pool1.profile_tag = "maxpool1"
-            self.linear.profile_tag = "linear"
+    def define_profile_tags(self, tag: pyvai.ProfileTagger) -> None:
+        """The tags enable_profile() puts on the nodes."""
+        tag(self.conv0, "conv0")
+        tag(self.pool0, "maxpool0")
+        tag(self.conv1, "conv1")
+        tag(self.pool1, "maxpool1")
+        tag(self.linear, "linear")
 
     def _build_graph(self) -> None:
         """`-` connects the left node's output slot to the right one's input
@@ -102,7 +102,9 @@ def main() -> int:
     if not os.path.exists(args.image_path):
         raise FileNotFoundError(f"image not found: {args.image_path}")
 
-    net = MnistNet(profile=args.profile)
+    net = MnistNet()
+    if args.profile:
+        net.enable_profile()
     # As the C++ demo's loadWeights<"jroot">: a loader mapping file keys to slots.
     load_weights(net, args.weights_path)
 

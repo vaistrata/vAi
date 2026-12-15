@@ -7,6 +7,7 @@
 =============================================================================*/
 
 #include "net.h"
+#include "profile.h"
 #include "bytedance-weights.h"
 #include "processing.h"
 #include "vai/utils/time-checker.h"
@@ -20,145 +21,6 @@
 
 using namespace vai;
 namespace da3 = model::experimental::da3;
-
-
-/////////////////////////////////////////////////////////////////////////////////////////
-// Tag nodes for profiling — group by kernel shape, so identical-shape ops across
-// the encoder or the head collapse to one row per distinct kernel.
-/////////////////////////////////////////////////////////////////////////////////////////
-void setProfileTags(da3::Net& net)
-{
-    auto tagLin = [](const char* part, vai::node::Linear& linear) {
-        const auto& c = linear.config_;
-        linear.setProfileTag(
-            std::string(part) + ".Linear.[" + std::to_string(c.inDim) + "x" + std::to_string(c.outDim) + "]");
-    };
-
-    // Encoder — DINOv2, one shape for every block. The any-view half adds the QK
-    // norm and the RoPE, and its odd blocks attend across the views.
-    const auto& modelCfg = net.modelCfg;
-    auto& vision = net.visionEncoder;
-
-    vision.patchEmbed.perPatches.setProfileTag("Encoder.Permute");
-    tagLin("Encoder", vision.patchEmbed.project);
-    vision.classToken.setProfileTag("Encoder.Expand");
-    vision.withClass.setProfileTag("Encoder.Concat");
-    vision.posEmbed.setProfileTag("Encoder.InterpPosEmbed");
-    if (vision.refViewSelect && vision.cameraToken && vision.cameraCopy)
-    {
-        vision.refViewSelect->setProfileTag("Encoder.RefViewSelect");
-        vision.cameraToken->setProfileTag("Encoder.Embedding");
-        vision.cameraCopy->setProfileTag("Encoder.IndexCopy");
-    }
-
-    for (uint32_t i = 0; i < modelCfg.trf.nBlocks; ++i)
-    {
-        auto& b = vision.blocks[i];
-        b.norm1.setProfileTag("Encoder.LayerNorm");
-        tagLin("Encoder", b.mhAttn.projQKV);
-        if (b.mhAttn.sliceQ && b.mhAttn.sliceK && b.mhAttn.sliceV)
-        {
-            b.mhAttn.sliceQ->setProfileTag("Encoder.Slice");
-            b.mhAttn.sliceK->setProfileTag("Encoder.Slice");
-            b.mhAttn.sliceV->setProfileTag("Encoder.Slice");
-        }
-        if (b.mhAttn.normQ && b.mhAttn.normK)
-        {
-            b.mhAttn.normQ->setProfileTag("Encoder.LayerNorm.QK");
-            b.mhAttn.normK->setProfileTag("Encoder.LayerNorm.QK");
-        }
-        if (b.mhAttn.ropeQ && b.mhAttn.ropeK)
-        {
-            b.mhAttn.ropeQ->setProfileTag("Encoder.Rope2D");
-            b.mhAttn.ropeK->setProfileTag("Encoder.Rope2D");
-        }
-        b.mhAttn.attn.setProfileTag(
-            da3::group::isGlobalBlock(modelCfg.anyViewStart, i) ? "Encoder.Attn.global" : "Encoder.Attn.local");
-        tagLin("Encoder", b.mhAttn.projOut);
-        b.ls1.setProfileTag("Encoder.EleAffine");
-        b.norm2.setProfileTag("Encoder.LayerNorm");
-        tagLin("Encoder", b.ffn.fc1);
-        tagLin("Encoder", b.ffn.fc2);
-        b.ls2.setProfileTag("Encoder.EleAffine");
-    }
-    for (auto& norm : vision.outNorm)
-        norm.setProfileTag("Encoder.LayerNorm");
-    for (auto& cat : vision.catLocal)
-        cat.setProfileTag("Encoder.Concat");
-    for (auto& slice : vision.patchTokens)
-        slice.setProfileTag("Encoder.Slice");
-
-    // Head — DPT, a conv per kernel, stride and Ci x Co.
-    auto tagConv = [](vai::node::Convolution& conv) {
-        const auto& c = conv.config_;
-        conv.setProfileTag(
-            "Head.Conv" + std::to_string(c.kernelSize) + "x" + std::to_string(c.kernelSize) + "s" +
-            std::to_string(c.stride) + ".[" + std::to_string(c.inChannels) + "x" + std::to_string(c.outChannels) + "]");
-    };
-    auto tagUnit = [&](da3::group::ResidualConvUnit& unit) {
-        unit.act.setProfileTag("Head.Relu");
-        tagConv(unit.conv1);
-        tagConv(unit.conv2);
-    };
-
-    auto& head = net.head;
-    for (auto& norm : head.tokenNorm)
-        norm.setProfileTag("Head.LayerNorm");
-    for (auto& planes : head.toPlanes)
-        planes.setProfileTag("Head.Permute");
-    for (auto& project : head.project)
-        tagConv(project);
-    for (auto& add : head.positionAdd)
-        if (add)
-            add->setProfileTag("Head.UvPosEmbed");
-    for (auto& up : head.upsample)
-    {
-        const auto& c = up.config_;
-        up.setProfileTag(
-            "Head.ConvTranspose" + std::to_string(c.kernelSize) + "x" + std::to_string(c.kernelSize) + ".[" +
-            std::to_string(c.inChannels) + "x" + std::to_string(c.outChannels) + "]");
-    }
-    tagConv(head.reduce);
-    for (auto& conv : head.layerRn)
-        tagConv(conv);
-    for (auto& fusion : head.refine)
-    {
-        if (fusion.skipUnit && fusion.merge)
-        {
-            tagUnit(*fusion.skipUnit);
-            fusion.merge->setProfileTag("Head.Add");
-        }
-        tagUnit(fusion.unit);
-        fusion.resize.setProfileTag("Head.BilinearResize");
-        tagConv(fusion.outConv);
-    }
-    tagConv(head.outputConv1);
-    head.toImage.setProfileTag("Head.BilinearResize");
-    if (head.positionShift)
-        head.positionShift->setProfileTag("Head.UvPosEmbed");
-    tagConv(head.depthConv1);
-    tagConv(head.depthConv2);
-    head.depth.setProfileTag("Head.Exp");
-    if (head.confidence)
-        head.confidence->setProfileTag("Head.Exp");
-    if (head.skyConv1 && head.sky)
-    {
-        tagConv(*head.skyConv1);
-        tagConv(*head.sky);
-    }
-
-    // Camera decoder — an MLP on the camera token (the any-view checkpoints).
-    if (net.cameraDecoder)
-    {
-        auto& camera = *net.cameraDecoder;
-        tagLin("Camera", camera.fc1);
-        tagLin("Camera", camera.fc2);
-        tagLin("Camera", camera.translation);
-        tagLin("Camera", camera.rotation);
-        tagLin("Camera", camera.fov);
-        camera.pose.setProfileTag("Camera.Concat");
-    }
-}
 
 
 int main()
@@ -176,7 +38,7 @@ int main()
     // clang-format on
 
     // Configure the per-node GPU execution-time profiler
-    setProfileTags(net);
+    net.enableProfile();
 
     // Load weights
     printf("Loading weights...\n");
