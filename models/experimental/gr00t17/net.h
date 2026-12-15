@@ -99,10 +99,10 @@ struct PrefillNet : public vai::NeuralNet
         }
 
         languageEncoder - vlln - vlSelfAttention;
-        vlSelfAttention - textTokens  - textKv  - output("outTextKv");
-        vlSelfAttention - imageTokens - imageKv - output("outImageKv");
+        vlSelfAttention - textTokens  - textKv  - output("outTextKv", config().oDefaultDtype);
+        vlSelfAttention - imageTokens - imageKv - output("outImageKv", config().oDefaultDtype);
 
-        input("inState") - stateEncoder - output("outStateFeatures");
+        input("inState") - stateEncoder - output("outStateFeatures", config().oDefaultDtype);
         // clang-format on
 
         causalMask = vai::createCausalMask(device(), 1);

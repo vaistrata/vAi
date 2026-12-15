@@ -85,6 +85,8 @@ def test_quantized_dtype_is_for_weights(rng):
                 nodes.CacheManagerNode(
                     head_dim=4, num_kv_heads=1, kv_cache_size=8, kv_cache_dtype=q8
                 )
+            with pytest.raises(ValueError, match="dtype"):
+                self.output("out0", q8)
             self.input("in0") - nodes.IdentityNode() - self.output("out0")
 
     weight = pyvai.Tensor.from_numpy(rng.standard_normal((2, 32)).astype(np.float32), dtype=q8)

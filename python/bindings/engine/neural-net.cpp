@@ -116,17 +116,20 @@ void bindNeuralNet(nb::module_& m)
             "keys of __call__'s inputs.")
         .def(
             "output",
-            [](nb::handle_t<vai::NeuralNet> self, const std::string& name) -> nb::object {
+            [](nb::handle_t<vai::NeuralNet> self, const std::string& name, vai::Dtype dtype) -> nb::object {
+                requireFloatDtype(dtype, "NeuralNet.output: dtype");
                 auto& net = nb::cast<vai::NeuralNet&>(self);
-                nb::object o = nb::cast(net.output(name), nb::rv_policy::reference);
+                nb::object o = nb::cast(net.output(name, dtype), nb::rv_policy::reference);
                 o.attr("_pyvai_net") = self;
                 recordBoundary(self, "_pyvai_output_names", name);
                 return o;
             },
             nb::arg("name") = "out0",
-            nb::sig("def output(self, name: str = 'out0') -> OutputNode"),
+            nb::arg("dtype") = vai::Dtype::Fp32,
+            nb::sig("def output(self, name: str = 'out0', dtype: Dtype = Dtype.F32) -> OutputNode"),
             "The named output boundary node, created on first use. Names are the "
-            "keys of __call__'s result.")
+            "keys of __call__'s result. The node feeding it writes at `dtype`, for "
+            "its other readers too; calling again with the name applies the last dtype.")
 
         .def_prop_ro(
             "input_names",

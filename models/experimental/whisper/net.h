@@ -153,8 +153,8 @@ struct Net : public vai::NeuralNet
         for (uint32_t i = 0; i < L; ++i)
         {
             const std::string n = std::to_string(i);
-            encoder/("crossK" + n) - output("outCrossK" + n);
-            encoder/("crossV" + n) - output("outCrossV" + n);
+            encoder/("crossK" + n) - output("outCrossK" + n, config().oDefaultDtype);
+            encoder/("crossV" + n) - output("outCrossV" + n, config().oDefaultDtype);
             input("inCrossK" + n) - ("crossK" + n)/decoder;
             input("inCrossV" + n) - ("crossV" + n)/decoder;
         }

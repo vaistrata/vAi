@@ -23,6 +23,8 @@ Each model input and output has a name used in calls, separate from its slot nam
 
 Slots exposed by a group are used for connections inside the graph. Points where values are passed in or received by name from outside the model are registered with `input()` and `output()`.
 
+A model output's dtype is the second argument of `output(name, dtype)`, `Dtype::Fp32` by default. The node connected to the output writes at this dtype, and other nodes reading that node's result receive the same dtype. Calling it again with the same name applies the dtype of the last call.
+
 ## 2. Finalizing the graph before the first call
 
 On the first call, the model collects the nodes reachable from the registered model inputs and determines their execution order.

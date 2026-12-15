@@ -54,7 +54,7 @@ def _net(channels, conv_len, weight, dtype=pyvai.Dtype.F32):
         def __init__(self):
             super().__init__(w_default_dtype=dtype, o_default_dtype=dtype)
             self.node = lfm2vl.ShortConvNode(channels=channels, conv_len=conv_len)
-            self.input("in0") - "in0" / self.node - self.output("out0")
+            self.input("in0") - "in0" / self.node - self.output("out0", self.o_default_dtype)
 
     net = Net()
     net.node["weight"] = pyvai.Tensor.from_numpy(weight)

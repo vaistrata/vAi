@@ -68,7 +68,7 @@ input("inImages") - patchEmbed - visionEncoder - projector - mergeCameras - "in0
 input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
 catCamsPrompt - languageEncoder;
 
-input("inState") - stateProj - output("outStateToken");
+input("inState") - stateProj - output("outStateToken", config().oDefaultDtype);
 
 input("inStateToken")                                                       - "in0"/catStateActs;
 input("inActions") - actionProj              - actionTimeIn - actionTimeOut - "in1"/catStateActs;

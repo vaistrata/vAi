@@ -274,10 +274,10 @@ struct Net : public vai::NeuralNet
         }
 
         languageEncoder - vlln - vlSelfAttention;
-        vlSelfAttention - textTokens  - textKv  - output("outTextKv");
-        vlSelfAttention - imageTokens - imageKv - output("outImageKv");
+        vlSelfAttention - textTokens  - textKv  - output("outTextKv", config().oDefaultDtype);
+        vlSelfAttention - imageTokens - imageKv - output("outImageKv", config().oDefaultDtype);
 
-        input("inState") - stateEncoder - output("outStateFeatures");
+        input("inState") - stateEncoder - output("outStateFeatures", config().oDefaultDtype);
 
         // The action decode, i.e. the denoise steps, starts here.
         for (uint32_t j = 0; j < crossBlocks; ++j)

@@ -357,6 +357,10 @@ void NeuralNet::sortNodes()
         for (auto& [name, slot] : node->slots_)
             if (slot.type_ == NodeSlot::PersistentOrInput && !slot.connections_.empty() && slot.value_.validShape())
                 throw std::runtime_error("Wired slot also filled by the weight loader!");
+
+    for (auto& [name, outputNode] : outputs_)
+        for (NodeSlot* producer : outputNode.slots_.at("in0").connections_)
+            producer->parent_.oDtype_ = outputNode.oDtype_;
 }
 
 void NeuralNet::uploadModelParams()

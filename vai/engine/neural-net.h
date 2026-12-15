@@ -381,9 +381,12 @@ public:
         return inputs_.try_emplace(name).first->second;
     }
 
-    OutputNode& output(const std::string& name)
+    // The node feeding this output writes at dtype, for its other readers too.
+    OutputNode& output(const std::string& name, vai::Dtype dtype = vai::Dtype::Fp32)
     {
-        return outputs_.try_emplace(name).first->second;
+        OutputNode& node = outputs_.try_emplace(name).first->second;
+        node.oDtype_ = dtype;
+        return node;
     }
 
     void invalidateCommandBuffer() const

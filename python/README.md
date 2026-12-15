@@ -261,7 +261,7 @@ python python/examples/yolox/demo.py --weights_dir data/yolox/ckpts/large --imag
 > [!WARNING]
 > **This section is experimental.** The node DSL and the node signatures in `pyvai.nodes` follow the C++ core and can change between commits.
 
-The graph builder is exposed as well: subclass `pyvai.NeuralNet`, instantiate nodes from `pyvai.nodes`, and wire them with the `-` operator (a mirror of vAi's C++ DSL) or with calls. You define the architecture and pick the weight key names yourself, where a built-in model fixes both in C++. Calling the net returns the output `Tensor` when the graph has one output (`net.output("out0")`), and a `{name: Tensor}` dict when it has several — the same rule Keras models follow.
+The graph builder is exposed as well: subclass `pyvai.NeuralNet`, instantiate nodes from `pyvai.nodes`, and wire them with the `-` operator (a mirror of vAi's C++ DSL) or with calls. You define the architecture and pick the weight key names yourself, where a built-in model fixes both in C++. Calling the net returns the output `Tensor` when the graph has one output (`net.output("out0")`), and a `{name: Tensor}` dict when it has several — the same rule Keras models follow. An output comes back at `net.output(name, dtype)`'s dtype, `Dtype.F32` by default: the node feeding it writes at that dtype.
 
 Nodes attach to the net constructed last on the thread, so finish building one net before constructing the next; building inside the subclass's `__init__` does that by itself.
 
