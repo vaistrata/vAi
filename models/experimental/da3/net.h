@@ -192,15 +192,6 @@ struct Net : public vai::NeuralNet
             head/"sky" - output("sky");
         // clang-format on
 
-        // Each output's last node writes fp32 for the host, whatever oDefaultDtype is.
-        head.depth.setODtype(vai::Dtype::Fp32, dtypeKey());
-        if (head.confidence)
-            head.confidence->setODtype(vai::Dtype::Fp32, dtypeKey());
-        if (cameraDecoder)
-            cameraDecoder->pose.setODtype(vai::Dtype::Fp32, dtypeKey());
-        if (head.sky)
-            head.sky->setODtype(vai::Dtype::Fp32, dtypeKey());
-
         visionEncoder.setGridWidth(visionEncoder.gridWidth);
         if (modelCfg.anyViewStart)
         {

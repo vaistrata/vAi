@@ -360,7 +360,7 @@ void NeuralNet::sortNodes()
 
     for (auto& [name, outputNode] : outputs_)
         for (NodeSlot* producer : outputNode.slots_.at("in0").connections_)
-            producer->parent_.oDtype_ = outputNode.oDtype_;
+            producer->parent_.oDtype_.dtype_ = outputNode.oDtype_;
 }
 
 void NeuralNet::uploadModelParams()

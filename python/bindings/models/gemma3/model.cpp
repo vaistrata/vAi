@@ -4,6 +4,7 @@
 #include "python/bindings/models/config-base.h"
 #include "models/production/gemma3/net.h"
 #include "models/production/gemma3/profile.h"
+#include "models/production/gemma3/dtypes.h"
 #include "models/production/gemma3/google-weights.h"
 #include "models/production/gemma3/processing.h"
 #include <cstdint>
@@ -122,10 +123,9 @@ void bindGemma3(nb::module_& m)
                        max_runtime_context,
                    vai::Dtype kv_cache_dtype,
                    uint32_t prefill_chunk,
-                   std::optional<vai::Dtype>
-                       lang_linear_quant_type) {
+                   std::optional<std::string>
+                       dtypes) {
                     requireFloatDtype(kv_cache_dtype, "Gemma3Model: kv_cache_dtype");
-                    requireQuantizedDtype(lang_linear_quant_type, "Gemma3Model: lang_linear_quant_type");
                     checkConfig(config, prefill_chunk);
                     const uint32_t context = runtimeContext<gemma3::RuntimeConfig>(max_runtime_context, "Gemma3Model");
                     const vai::NeuralNetConfig cfg = netConfig(w_default_dtype, o_default_dtype, device);
@@ -136,8 +136,8 @@ void bindGemma3(nb::module_& m)
                             .kvCacheDtype = kv_cache_dtype,
                             .maxRuntimeContext = context,
                             .prefillChunk = prefill_chunk,
-                            .langLinearQuantType = lang_linear_quant_type.value_or(vai::Dtype::None),
                         });
+                    selectDtypesByName<"base", "q8", "q4">(*self, dtypes, "Gemma3Model: dtypes");
                 },
                 nb::arg("config") = gemma3::ModelConfig::_1B(),
                 nb::arg("w_default_dtype") = vai::Dtype::Fp16,
@@ -146,14 +146,14 @@ void bindGemma3(nb::module_& m)
                 nb::arg("max_runtime_context") = nb::none(),
                 nb::arg("kv_cache_dtype") = vai::Dtype::Fp16,
                 nb::arg("prefill_chunk") = gemma3::RuntimeConfig{}.prefillChunk,
-                nb::arg("lang_linear_quant_type") = nb::none(),
+                nb::arg("dtypes") = nb::none(),
                 "Build a Gemma 3 model (default config: Gemma3Config.preset('1B')). "
                 "`max_runtime_context` bounds the KV cache of every block, local ones "
                 "included, clamped to the checkpoint's max_trained_context (None: all of "
                 "it). prefill() runs the prompt `prefill_chunk` tokens at a time (0: "
-                "decoder.sliding_window); a chunk never splits an image. `lang_linear_quant_type` "
-                "quantizes the language weights as load_weights() reads them "
-                "to Dtype.Q8 or Dtype.Q4 (None: they load as w_default_dtype).");
+                "decoder.sliding_window); a chunk never splits an image. `dtypes` picks a dtype "
+                "set: 'q8' or 'q4' quantizes the language weights to Dtype.Q8 or Dtype.Q4 right "
+                "before they upload (None or 'base': they stay w_default_dtype).");
     bindWeightsAndProfile<gemma3::Net>(
         cls,
         "Gemma3Model",
@@ -204,15 +204,6 @@ void bindGemma3(nb::module_& m)
         "tokens_per_image image_token_id placeholders per image, in order "
         "(gemma3_expand_image_placeholders writes them); RuntimeError on a mismatch.");
     bindDecodeLoop<gemma3::Net>(cls, "Gemma3Model");
-    cls.def_prop_ro(
-        "lang_linear_quant_type",
-        [](gemma3::Net& self) -> std::optional<vai::Dtype> {
-            const vai::Dtype dtype = self.runtimeCfg.langLinearQuantType;
-            if (dtype == vai::Dtype::None)
-                return std::nullopt;
-            return dtype;
-        },
-        "The dtype load_weights() quantizes the language weights to, or None for float weights.");
 
     // The graph is built in C++, out of sight of the Python input()/output().
     declareBoundaries(cls, {"inImages", "inTokenIds"}, {"nextTokenId"});

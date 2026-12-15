@@ -124,9 +124,6 @@ struct Net : public vai::NeuralNet
         // clang-format off
         detector - output("out0");
         // clang-format on
-
-        // The detections go to the host's postprocess as fp32, whatever oDefaultDtype is.
-        detector.setODtype(vai::Dtype::Fp32, dtypeKey());
     }
 
     // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.

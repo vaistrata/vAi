@@ -310,8 +310,6 @@ struct Net : public vai::NeuralNet
         languageEncoder.setPositions(tokenPositions);
         imageTokens.setIndex(imageIndex, modelCfg.embodiment.frameCount() * modelCfg.tokensPerImage());
 
-        actionDecoder.fc2.setODtype(vai::Dtype::Fp32, dtypeKey());
-
         writeConstantBuffer();
     }
 

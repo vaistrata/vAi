@@ -302,8 +302,6 @@ struct DecodeNet : public vai::NeuralNet
         catStateActions - actionDiT -   actionDecoder - output("outActions");
         input("inActions") - "residual"/actionDecoder;
         // clang-format on
-
-        actionDecoder.fc2.setODtype(vai::Dtype::Fp32, dtypeKey());
     }
 
     // Input: action [actionChunk, actionDim], initialized with noise.

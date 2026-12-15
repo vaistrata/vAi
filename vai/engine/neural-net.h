@@ -150,12 +150,33 @@ public:
 };
 
 
-// Only NeuralNet makes one, and only a net derived from it can ask for one
-// (NeuralNet::dtypeKey()), so the nodes' dtype setters are a model net's to call.
-class DtypeKey
+// A node's tunable dtype. Anyone reads it; only DtypeTuner and NeuralNet write it.
+class DtypeKnob
+{
+    friend class DtypeTuner;
+    friend class NeuralNet;
+
+    vai::Dtype dtype_;
+
+public:
+    explicit constexpr DtypeKnob(vai::Dtype dtype) : dtype_(dtype) {}
+    DtypeKnob& operator=(const DtypeKnob&) = delete;
+    operator vai::Dtype() const { return dtype_; }
+};
+
+
+// Only NeuralNet makes one, only for a net's tuneDtypes<Name>(), and no one can keep a
+// copy, so the nodes' dtype knobs are set there and nowhere else.
+class DtypeTuner
 {
     friend class NeuralNet;
-    DtypeKey() = default;
+
+    DtypeTuner() = default;
+    DtypeTuner(const DtypeTuner&) = delete;
+    DtypeTuner& operator=(const DtypeTuner&) = delete;
+
+public:
+    void operator()(DtypeKnob& knob, vai::Dtype dtype) { knob.dtype_ = dtype; }
 };
 
 
@@ -174,7 +195,7 @@ public:
 protected:
     const NeuralNet* ownedNet_ = nullptr;
     uint32_t flags_ = 0;
-    vai::Dtype oDtype_ = vai::Dtype::None;
+    vai::DtypeKnob oDtype_{ vai::Dtype::None };   // None: the net's oDefaultDtype
 
     void addSlot(const std::string& name, NodeSlot::Type type)
     {
@@ -192,7 +213,7 @@ public:
 
     const std::string& getProfileTag() const;
 
-    void setODtype(vai::Dtype dtype, DtypeKey) { oDtype_ = dtype; }
+    DtypeKnob& oDtype() { return oDtype_; }
 
     uint32_t flags() const
     {
@@ -354,10 +375,7 @@ class NeuralNet
 
     void resetProfileTags(std::map<const Node*, std::string> tags);
 
-protected:
-    // What the nodes' dtype setters ask for; a model net calls them at the end
-    // of its constructor.
-    static DtypeKey dtypeKey() { return {}; }
+    void (*selectedDtypes_)(NeuralNet&, DtypeTuner&) = nullptr;
 
 public:
     static NeuralNet* current() { return currentNet_; }
@@ -385,7 +403,7 @@ public:
     OutputNode& output(const std::string& name, vai::Dtype dtype = vai::Dtype::Fp32)
     {
         OutputNode& node = outputs_.try_emplace(name).first->second;
-        node.oDtype_ = dtype;
+        node.oDtype_.dtype_ = dtype;
         return node;
     }
 
@@ -416,6 +434,17 @@ public:
         net.resetProfileTags(std::move(tagger.tags_));
     }
     void disableProfile();
+
+    // Picks the net's tuneDtypes<Name>(), which runs on the first forward before the weights upload.
+    template <FixedString Name = "base", typename Self>
+    void selectDtypes(this Self& self)
+    {
+        NeuralNet& net = self;
+        VAI_ASSERT(net.needToUploadParams_);   // only before the first forward
+        net.selectedDtypes_ = [](NeuralNet& n, DtypeTuner& tune) {
+            static_cast<Self&>(n).template tuneDtypes<Name>(tune);
+        };
+    }
 
     void resetProfileRecords();
     void printProfile(bool withResetRecords = true);
@@ -471,6 +500,11 @@ public:
 
         if (needToUploadParams_)
         {
+            if (selectedDtypes_)
+            {
+                DtypeTuner tuner;
+                selectedDtypes_(*this, tuner);
+            }
             uploadModelParams();
             needToUploadParams_ = false;
             needToRerecordCommands_ = true;

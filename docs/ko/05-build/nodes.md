@@ -20,7 +20,7 @@
 
 축 수, 차원 크기, 정렬 조건에 제한이 있으면 함께 적습니다. 예를 들어 마지막 차원만 정규화하는 연산은 그 축과 가중치의 크기를 명시합니다.
 
-설정은 `Node`를 만들 때 정합니다. 실제 입력의 형상과 `dtype`은 `prepare()`에서 읽습니다. 출력 `dtype`은 `Node`의 설정에 두지 않습니다. `prepare()`에서 `oDefaultDtype()`으로 모델의 기본 출력 `dtype`을 가져와 사용합니다. 특정 `Node`의 출력만 다른 `dtype`으로 내야 하면 모델이 생성자에서 `setODtype()`으로 지정하고, `Node`는 그 값을 `oDtype_`으로 읽습니다. 가중치의 `dtype`도 설정이 아니라 슬롯에 들어온 `Tensor`에서 읽습니다.
+설정은 `Node`를 만들 때 정합니다. 실제 입력의 형상과 `dtype`은 `prepare()`에서 읽습니다. 출력 `dtype`은 `Node`의 설정에 두지 않습니다. `prepare()`에서 `oDefaultDtype()`으로 모델의 기본 출력 `dtype`을 가져와 사용합니다. 특정 `Node`의 출력만 다른 `dtype`으로 내야 하면 모델이 `tuneDtypes<Name>()`에서 `tune(node.oDtype(), dtype)`으로 지정하고, `Node`는 그 값을 `oDtype_`으로 읽습니다. 가중치의 `dtype`도 설정이 아니라 슬롯에 들어온 `Tensor`에서 읽습니다.
 
 다음 코드는 ReLU를 선택한 `Node`를 모델의 멤버로 선언하는 작성 예시입니다. `inPlace`는 기본값인 `false`를 사용하도록 했습니다.
 ```cpp

@@ -42,15 +42,12 @@ KV 캐시의 dtype과 크기, 프롬프트를 나눠 넣는 단위, 가중치를
 | `kvCacheDtype` | `Dtype::Fp16` |
 | `maxRuntimeContext` | `uint32_t(-1)`: `maxTrainedContext`까지 |
 | `prefillChunk` | `0`: 프롬프트 전체를 한 번에 처리 |
-| `langLinearQuantType` | `Dtype::None`: 가중치를 `wDefaultDtype`으로 로드 |
 
-`langLinearQuantType`을 `Dtype::Qint8` 또는 `Dtype::Qint4`로 지정하면 로더가 체크포인트를 읽으면서 Linear 가중치를 양자화합니다 ([양자화 dtype](../03-usage/tensor.md#23-양자화-dtype) 참조). 체크포인트는 같은 float 파일을 그대로 쓰므로 따로 양자화한 파일이 필요하지 않습니다. `lmHead`가 공유하는 `embedding`의 가중치는 두 값 모두에서 Qint8로 로드하고, 각 `RmsNorm`의 scale은 Fp32로 유지합니다.
+첫 호출 전에 `dtypes.h`의 `selectDtypes<"q8">()` 또는 `selectDtypes<"q4">()`를 부르면 업로드 직전에 Linear 가중치를 Qint8 또는 Qint4로 양자화합니다 ([양자화 dtype](../03-usage/tensor.md#23-양자화-dtype) 참조). 체크포인트는 같은 float 파일을 그대로 쓰므로 따로 양자화한 파일이 필요하지 않습니다. `lmHead`가 공유하는 `embedding`의 가중치는 두 세트 모두에서 Qint8이 되고, 각 `RmsNorm`의 scale은 Fp32로 유지합니다.
 
 ```cpp
-llama3::Net net({ .device = device }, modelCfg, {
-    .maxRuntimeContext    = 4096,
-    .langLinearQuantType = Dtype::Qint4,
-});
+llama3::Net net({ .device = device }, modelCfg, { .maxRuntimeContext = 4096 });
+net.selectDtypes<"q4">();
 ```
 
 ## vAi 그래프

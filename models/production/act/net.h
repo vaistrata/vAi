@@ -142,8 +142,6 @@ struct Net : public vai::NeuralNet
         input("inDecoderQuery") - "query"/decoder;
         decoder - decoderNorm - actionHead - output("outActions");
         // clang-format on
-
-        actionHead.setODtype(vai::Dtype::Fp32, dtypeKey());
     }
 
     // Input: images [B, 3, H, W], one per camera in any order, each normalized with its
