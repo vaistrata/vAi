@@ -146,6 +146,7 @@ if(VAI_BUILD_BENCH)
 
     # VLA benchmarks
     add_subdirectory(benchmarks/pi05)
+    add_subdirectory(benchmarks/gr00t17)
 
     message(STATUS "[vAi] Benchmark projects build configuration completed.")
 endif()

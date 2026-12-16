@@ -1,0 +1,62 @@
+--- a/tensorrt_edgellm/builder/models/gr00t_n1d7/modeling_gr00t_n1d7_vl_backbone.py
++++ b/tensorrt_edgellm/builder/models/gr00t_n1d7/modeling_gr00t_n1d7_vl_backbone.py
+@@ -1,3 +1,4 @@
+ # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ # SPDX-License-Identifier: Apache-2.0
++# Modified by vAi to correct GR00T decoder scaling and output normalization.
+ #
+@@ -81,5 +82,6 @@
+
+     def forward(self, hidden_states: Tensor, rope_cos: Tensor,
+-                rope_sin: Tensor, position_ids: Tensor) -> Tensor:
++                rope_sin: Tensor, position_ids: Tensor,
++                causal_mask: Tensor) -> Tensor:
+         query = self.q_proj(hidden_states).reshape(
+             (0, 0, self.num_heads, self.head_dim))
+@@ -105,6 +107,6 @@
+                                                   key,
+                                                   value,
+-                                                  scale=self.head_dim**-0.5,
+-                                                  is_causal=True)
++                                                  mask=causal_mask,
++                                                  scale=self.head_dim**-0.5)
+         attended = attended.transpose((0, 2, 1, 3)).reshape(
+             (0, 0, self.num_heads * self.head_dim))
+@@ -127,8 +129,8 @@
+     def forward(self, hidden_states: Tensor, rope_cos: Tensor,
+                 rope_sin: Tensor, position_ids: Tensor,
+-                deepstack: Optional[Tensor]) -> Tensor:
++                causal_mask: Tensor, deepstack: Optional[Tensor]) -> Tensor:
+         hidden_states = hidden_states + self.self_attn(
+             self.input_layernorm(hidden_states), rope_cos, rope_sin,
+-            position_ids)
++            position_ids, causal_mask)
+         hidden_states = hidden_states + self.mlp(
+             self.post_attention_layernorm(hidden_states))
+@@ -201,6 +203,4 @@
+             for index in range(self.num_layers)
+         ]
+-        self.norm = RMSNorm(ctx, "model.norm",
+-                            float(config.get("rms_norm_eps", 1e-6)))
+         self.vlln = LayerNorm(ctx, "vlln", 1e-5, rank=3)
+         self.vl_self_attention = [
+@@ -252,4 +252,9 @@
+             (-1, half)).cast(trt.float16)
+
++        # TensorRT 10.16 can apply the scale twice with its built-in causal mask.
++        query_pos = attention_pos_id.reshape((0, 1, -1, 1))
++        key_pos = attention_pos_id.reshape((0, 1, 1, -1))
++        causal_mask = key_pos.minimum(query_pos).equal(key_pos)
++
+         hidden_states = inputs_embeds
+         for index, layer in enumerate(self.layers):
+@@ -257,7 +262,7 @@
+                         if index < len(deepstack_embeds) else None)
+             hidden_states = layer(hidden_states, rope_cos, rope_sin,
+-                                  attention_pos_id, injected)
++                                  attention_pos_id, causal_mask, injected)
+
+-        features = self.vlln(self.norm(hidden_states))
++        features = self.vlln(hidden_states)
+         for block in self.vl_self_attention:
+             features = block(features)

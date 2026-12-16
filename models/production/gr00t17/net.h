@@ -81,7 +81,7 @@ struct ModelConfig
     static constexpr ModelConfig get(std::string_view embodiment)
     {
         return {
-            .variant = "3B",
+            .variant = embodiment == liberoSim.name ? "libero_10" : "3B",
             .embodiment = findEmbodiment(embodiment),
         };
     }

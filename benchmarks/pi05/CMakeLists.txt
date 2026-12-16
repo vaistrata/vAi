@@ -271,12 +271,12 @@ find_path(TensorRT_INCLUDE_DIR NvInfer.h HINTS "${TENSORRT_ROOT}" ENV TENSORRT_R
 find_library(TensorRT_LIBRARY nvinfer HINTS "${TENSORRT_ROOT}" ENV TENSORRT_ROOT PATH_SUFFIXES lib lib64)
 mark_as_advanced(TensorRT_INCLUDE_DIR TensorRT_LIBRARY)
 
-if(_edgellmVersion AND NOT _edgellmVersion STREQUAL "0.11.1")
+if(_edgellmVersion AND NOT _edgellmVersion STREQUAL "0.12.1")
     # The bench calls the pinned release's experimental pi0.5 runtime, whose API other
     # releases change, and its numbers are recorded against that release.
-    message(WARNING "[vAi-bench] TensorRT Edge-LLM ${_edgellmVersion} at ${TensorRTEdgeLLM_ROOT} != pinned 0.11.1: "
+    message(WARNING "[vAi-bench] TensorRT Edge-LLM ${_edgellmVersion} at ${TensorRTEdgeLLM_ROOT} != pinned 0.12.1: "
                     "skipping bench-pi05-trt. Run benchmarks/scripts/setup-trt-edge-llm.sh, "
-                    "or point TensorRTEdgeLLM_ROOT at the v0.11.1 install it makes.")
+                    "or point TensorRTEdgeLLM_ROOT at the v0.12.1 install it makes.")
 elseif(_edgellmVersion AND NOT (CUDAToolkit_FOUND AND TensorRT_INCLUDE_DIR AND TensorRT_LIBRARY))
     message(STATUS "[vAi-bench] TensorRT Edge-LLM found at ${TensorRTEdgeLLM_ROOT}, but not the CUDA toolkit "
                    "or the TensorRT SDK it was built with: skipping bench-pi05-trt. "

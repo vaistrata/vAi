@@ -11,7 +11,6 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -43,47 +42,8 @@ try
     const common::VlaConfig& config = common::vlaConfigs::libero10;
     fs::path engineDir = config.dataDir() / "engines";
     VLABenchOptions options;
-    for (int i = 1; i < argc; ++i)
-    {
-        const std::string_view arg = argv[i];
-        if (arg == "--help")
-        {
-            printf(
-                "usage: %s [--engineDir PATH] [--showActions] [--atol N] [--rtol N] [--warmup N] [--reps N]\n"
-                "  --engineDir    prebuilt Edge-LLM engines (default: %s)\n"
-                "  EDGELLM_PLUGIN_PATH overrides the Edge-LLM plugin library\n"
-                "  --showActions  print the first five actions after the table\n"
-                "  --atol/--rtol  tolerances against %s (default: 0.002 / 0.001)\n"
-                "  --warmup/--reps  untimed and timed predictions (default: 3 / 20)\n",
-                argv[0],
-                engineDir.c_str(),
-                config.referencePath().c_str());
-            return 0;
-        }
-        if (arg == "--showActions")
-        {
-            options.showActions = true;
-            continue;
-        }
-        if (++i == argc || !*argv[i] || std::string_view(argv[i]).starts_with("--"))
-            throw std::invalid_argument("missing value for " + std::string(arg));
-        if (arg == "--engineDir")
-            engineDir = argv[i];
-        else if (arg == "--warmup" || arg == "--reps")
-        {
-            int& count = arg == "--warmup" ? options.nWarm : options.nReps;
-            if (!parseInt(argv[i], count) || count < 1)
-                throw std::invalid_argument("expected a positive count for " + std::string(arg));
-        }
-        else if (arg == "--atol" || arg == "--rtol")
-        {
-            double& tolerance = arg == "--atol" ? options.atol : options.rtol;
-            if (!parseNumber(argv[i], tolerance) || tolerance < 0)
-                throw std::invalid_argument("expected a nonnegative tolerance for " + std::string(arg));
-        }
-        else
-            throw std::invalid_argument("unknown option " + std::string(arg));
-    }
+    if (!common::parseBenchOptions(argc, argv, config, options, &engineDir))
+        return 0;
 
     int count = 0;
     CUDA_CHECK(cudaGetDeviceCount(&count));
@@ -164,10 +124,6 @@ try
     };
 
     common::printVlaConfig(config, inputs);
-    options.referencePath = config.referencePath().string();
-    options.denoiseSteps = config.denoiseSteps;
-    options.checkedSteps = config.actionSteps;
-    options.checkedDims = config.actionWidth;
     auto actions = [&] { return (const float*)nextAction.data(); };
 
     return runVLABench(
