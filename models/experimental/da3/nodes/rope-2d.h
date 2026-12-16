@@ -106,8 +106,8 @@ inline void Rope2D::prepare()
         pipeParams_ = p;
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_DA3_SHADER_OUTPUT_DIR, "rope-2d", {
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),   // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),   // dtypeI
             eva::constant_id<SPEC_ID_ROPE_POS_TYPE>((uint32_t) config_.cfg.posType),
             eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(config_.cfg.tileSize),
             eva::constant_id<0>(uint32_t(config_.tokenMajor)),      // tokenMajor

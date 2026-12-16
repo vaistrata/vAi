@@ -50,18 +50,17 @@ namespace vai::node {
 
   Split-K (splitSize option; 0 selects the vendor's rule per shape)
   accumulates partials P[splitCount, M, N] (oDtype) in a temporary buffer
-  and folds them in a second pass (linear-reduce); bias / activation / the
-  residual live in that reduce pass, unless linear-cm-amd fuses them into an
+  and folds them in a second pass (linear-reduce); bias / activation / scale /
+  shift live in that reduce pass, unless linear-cm-amd fuses them into an
   unsplit tile.
 
-  O = s · activation(I · Wᵀ + bias) + R
+  O = scale ⊙ activation(I · Wᵀ + bias) + shift
 
-  s is Config::scalarScale (e.g. dt of an Euler step x + dt · v), 1 by default.
-
-  "bias" (its own dtype) is a parameter the weight loader fills, or an input once
-  wired (e.g. a per-step row added ahead of the activation); "residual" R (oDtype)
-  is an input. Each is [M, N] or rows that repeat over M: [N], or one image's
-  position table under a batch. Both slots always exist and apply only when
+  "bias" and "scale" (each its own dtype) are parameters the weight loader fills,
+  or inputs once wired (e.g. a per-step row added ahead of the activation; an
+  Euler step's dt, x + dt · v, or a gated residual's gate); "shift" (oDtype) is
+  an input (e.g. a block's skip). Each is [M, N] or rows that repeat over M: [N], or one image's
+  position table under a batch. The slots always exist and apply only when
   filled or wired.
 
   A quantized "weight" stays [N, K], never packed: the float kernels
@@ -120,7 +119,7 @@ public:
         uint32_t stages = 1;   // shared-memory copies of I: 0 reads it from the buffer, 2 double-buffers
         LaneOrder order = LaneOrder::Blocks;
         bool packed = true;          // W as PermuteN; false: Rows
-        bool fuseResidual = false;   // the kernel adds a full fp16 residual: no reduce pass
+        bool fuseShift = false;      // the kernel adds a full fp16 shift: no reduce pass
 
         bool operator==(const LaneTile&) const = default;
     };
@@ -129,11 +128,11 @@ public:
     // it, the lane schedule or (cmSubgroup != 0) linear-cm at that subgroup size.
     struct RadvPick
     {
-        // ( wgSize, wgM, wgN, wgK, sgN, stages, order, packed, fuseResidual )
+        // ( wgSize, wgM, wgN, wgK, sgN, stages, order, packed, fuseShift )
         uint32_t wgSize, wgM, wgN, wgK, sgN, stages;
         LaneOrder order;
         bool packed;
-        bool fuseResidual = false;
+        bool fuseShift = false;
         uint32_t cmSubgroup = 0;   // linear-cm: order MFirst is its rowMajor
         bool prefetch = false;     // linear-cm: its prefetch loop
 
@@ -170,11 +169,12 @@ public:
         uint32_t schedule = 0;    // StrixSchedule bits
         uint32_t loadWidth = 0;   // amdStrixLoadWidth()
         WeightLayout weights = WeightLayout::Rows;
-        bool fused = false;   // bias / activation / residual / scale in the kernel: no reduce pass
-        bool hasBias = false, hasResidual = false;
-        uint32_t biasRepeat = 0, residualRepeat = 0, scaleBits = 0;
+        bool fused = false;   // bias / activation / shift / scale in the kernel: no reduce pass
+        bool hasBias = false, hasShift = false, hasScale = false;
+        uint32_t modBias = 0, modShift = 0, modScale = 0;
         vai::Dtype accType = vai::Dtype::None;
         vai::Dtype biasDtype = vai::Dtype::None;
+        vai::Dtype scaleDtype = vai::Dtype::None;
         vai::ActType actType = vai::ActType::None;
 
         bool operator==(const StrixTile&) const = default;
@@ -216,12 +216,14 @@ public:
         vai::Dtype wDtype = vai::Dtype::None;
         bool store = false;   // linear-tile / linear-cm: the epilogue in the store (storeInKernel_)
         bool intDot = false;   // linear-tile-q in place of linear-tile
-        // What such a store compiles into its pipeline besides the tile: the bias dtype (None: no bias)
-        // and the bias / residual repeat counts. Those follow M, so a new M can need a new pipeline for
-        // the same tile.
+        // What such a store compiles into its pipeline besides the tile: the bias and scale dtypes (None:
+        // absent) and the bias / scale / shift mods. Those follow M, so a new M can need a new
+        // pipeline for the same tile.
         vai::Dtype biasDtype = vai::Dtype::None;
-        uint32_t biasRepeat = 0;
-        uint32_t residualRepeat = 0;
+        vai::Dtype scaleDtype = vai::Dtype::None;
+        uint32_t modBias = 0;
+        uint32_t modScale = 0;
+        uint32_t modShift = 0;
 
         PipeParamsTile() = default;
 
@@ -261,8 +263,9 @@ public:
     struct PipeParamsSlab {
         uint32_t M = 0;
         uint32_t wgSize = 0;
-        uint32_t biasRepeat = 0;
-        uint32_t residualRepeat = 0;
+        uint32_t modBias = 0;
+        uint32_t modScale = 0;
+        uint32_t modShift = 0;
         vai::Dtype iDtype = vai::Dtype::None;
         vai::Dtype wDtype = vai::Dtype::None;
         WeightLayout layout = WeightLayout::Rows;   // the slot's (AMD)
@@ -272,8 +275,9 @@ public:
     };
 
     struct PipeParamsReduce {
-        uint32_t biasRepeat = 0;
-        uint32_t residualRepeat = 0;
+        uint32_t modBias = 0;
+        uint32_t modScale = 0;
+        uint32_t modShift = 0;
         uint32_t gluBlock = 0;   // > 0: the GLU here (gluBlock_)
         uint32_t wgM = 256;
 
@@ -295,6 +299,7 @@ public:
         vai::Dtype accDtype = vai::Dtype::None;
         vai::Dtype iDtype = vai::Dtype::None;
         bool store = false;   // the epilogue in the store (storeInKernel_)
+        uint32_t modBias = 0, modScale = 0, modShift = 0;   // the store's (set by prepare())
 
         bool operator==(const PipeParamsIntel&) const = default;
     };
@@ -312,6 +317,7 @@ public:
         uint32_t skew = 0, smod = 0;
         uint32_t store = 0;    // the epilogue in the store (storeInKernel_; set by prepare(), not by a pick)
         uint32_t accF16 = 0;   // 1: fp16 accumulators (accDtype() Fp16; set by prepare(), not by a pick)
+        uint32_t modBias = 0, modScale = 0, modShift = 0;   // the store's (set by prepare(), not by a pick)
         vai::Dtype oDtype = vai::Dtype::None;
 
         uint32_t tileM() const { return wgSgM * uM * 8u; }
@@ -339,14 +345,13 @@ public:
 
         // The activation on the output, or under glu on the gate.
         vai::ActType actType = vai::ActType::None;
-        float scalarScale = 1.0f;   // s, right after the activation
 
         uint32_t splitSize = 0;   // split-K: K length per split (0: the vendor's count per shape)
 
         // GLU (a gated FFN's first projection): W holds the gate's H rows, then
         // the up's (outDim = 2H), and O [..., H] = activation(gate + b_gate) *
         // (up + b_up). The kernel's store computes it with one split, else the
-        // reduce pass does. Takes no residual or scalarScale.
+        // reduce pass does. Takes no shift or scale.
         bool glu = false;
 
     } config_;
@@ -355,10 +360,11 @@ public:
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 
-    // The weight loader filled "bias", or the graph wires it.
+    // The weight loader filled "bias" / "scale", or the graph wires it.
     bool hasBias() const { return (*this)["bias"].validShape(); }
-    // The graph wires "residual"; fixed once the net is built.
-    bool hasResidual() const { return (*this)["residual"].validShape(); }
+    bool hasScale() const { return (*this)["scale"].validShape(); }
+    // The graph wires "shift"; fixed once the net is built.
+    bool hasShift() const { return (*this)["shift"].validShape(); }
 
     vai::DtypeKnob& accDtype() { return accDtype_; }
 
@@ -376,7 +382,7 @@ public:
 #endif
 
     // Tuning hook: false leaves the epilogue (bias / activation / scale /
-    // residual, the GLU) to the reduce pass even without a split, as before the
+    // shift, the GLU) to the reduce pass even without a split, as before the
     // kernels' stores took it, for comparisons. The next recording picks it up.
     void setStoreInKernel(bool allowed) { storeAllowed_ = allowed; }
 
@@ -391,12 +397,11 @@ private:
     void packWeightIntel();
     bool weightPackedIntel() const;
 
-    // No bias / activation / residual / scale: the GEMM is the whole output.
+    // No bias / activation / scale / shift: the GEMM is the whole output.
     // (A GLU's activation is on its gate, not on the output.)
     bool plainOutput() const
     {
-        return !hasBias() && !hasResidual() && (config_.glu || config_.actType == vai::ActType::None) &&
-               config_.scalarScale == 1.0f;
+        return !hasBias() && !hasScale() && !hasShift() && (config_.glu || config_.actType == vai::ActType::None);
     }
 
     // Xe3 path: the "weight" slot holds the layout linear-cm-xe3 reads
@@ -409,7 +414,7 @@ private:
     // from the net's pool.
     Tensor packWeightXe3(const Tensor& source, WeightLayout target);
 
-    // The reduce pass runs when K is split and/or bias / activation / the residual
+    // The reduce pass runs when K is split and/or bias / activation / scale / shift
     // / the GLU is requested, unless the kernel's store did the epilogue
     // (storeInKernel_) or linear-cm-amd fused it.
     bool needReducePass() const
@@ -419,7 +424,7 @@ private:
         if (config_.glu)
             return true;
         if (!intel_ && !xe3_ &&
-            ((pipeParamsTile.lane && pipeParamsTile.lane->fuseResidual) ||
+            ((pipeParamsTile.lane && pipeParamsTile.lane->fuseShift) ||
              (pipeParamsTile.strix && pipeParamsTile.strix->fused)))
             return false;
         return splitCount > 1 || !plainOutput();
@@ -434,14 +439,15 @@ private:
                !(amd_ && weightLayoutAmd() == WeightLayout::Kn);
     }
 
-    // The epilogue: O = s * activation(C + bias) + residual (or the GLU, with
+    // The epilogue: O = scale * activation(C + bias) + shift (or the GLU, with
     // its bias), as linear-reduce computes it. With K not split, linear-cm-xe3,
     // linear-tile-intel, linear-tile and linear-cm do it in their store
     // (common/linear-store.h) when storeInKernel_; else the reduce pass does.
     // addStoreConstants() gives such a pipeline the stage's constants; without
     // them a kernel stores C as it is.
     void addStoreConstants(
-        eva::SpecializationConstant& spec, Dtype bDtype, uint32_t biasElems, uint32_t residualElems) const;
+        eva::SpecializationConstant& spec, Dtype bDtype, Dtype sDtype, uint32_t modBias, uint32_t modScale,
+        uint32_t modShift) const;
     bool storeInKernel_ = false;   // this shape's kernel writes the epilogue itself
     bool storeAllowed_ = true;     // setStoreInKernel()
 
@@ -1771,10 +1777,10 @@ inline bool useAmdMFirst(uint32_t M, uint32_t N, uint32_t K, const Linear::PipeP
 // with fp32 accumulation (the caller's gate): a tile of linear-cm-amd's lane
 // schedule, or a linear-cm geometry (RadvPick::cm) where that kernel wins. No
 // pick: the cm tile already selected stands. `splits` is the resolved split
-// count; `fullResidual` an unsplit layer whose whole activation is a residual
+// count; `fullShift` an unsplit layer whose whole epilogue is a shift
 // covering O, which the lane kernel can fuse.
 inline std::optional<Linear::RadvPick> amdLinearLaneTile(
-    uint32_t M, uint32_t N, uint32_t K, uint32_t splits, eva::Device device, bool fullResidual = false)
+    uint32_t M, uint32_t N, uint32_t K, uint32_t splits, eva::Device device, bool fullShift = false)
 {
     using Pick = Linear::RadvPick;
     using Order = Linear::LaneOrder;
@@ -1797,7 +1803,7 @@ inline std::optional<Linear::RadvPick> amdLinearLaneTile(
         return Pick::cm(256, 128, 128, 32, 64, 64);
     const uint64_t groups = uint64_t(base.tilesM) * base.tilesN * splits;
     const uint64_t target = 2ull * cu;
-    // ( wgSize, wgM, wgN, wgK, sgN, stages, order, packed, fuseResidual )
+    // ( wgSize, wgM, wgN, wgK, sgN, stages, order, packed, fuseShift )
     Pick t{ 128, 64, 128, 64, 32, 1, Order::Blocks, true };
 
     if (smallUma && splits == 1 && deep && 3ull * base.tilesM >= 2ull * base.tilesN && M >= 512)
@@ -1807,7 +1813,7 @@ inline std::optional<Linear::RadvPick> amdLinearLaneTile(
             return {};
         t = Pick::cm(256, 160, 128, 64, 32, 32, true, true);
     }
-    else if (smallUma && fullResidual && M <= 64 && K >= 2ull * N && K % 128 == 0)
+    else if (smallUma && fullShift && M <= 64 && K >= 2ull * N && K % 128 == 0)
     {
         t = K >= 4ull * N ? Pick::cm(128, 64, 32, 64, 32, 32) : Pick::cm(128, 64, 64, 128, 32, 32);
     }
@@ -1819,8 +1825,8 @@ inline std::optional<Linear::RadvPick> amdLinearLaneTile(
     else if (!uma && M <= 64 && groups < target && K >= 2ull * N && K >= 1024)
     {
         // Split a narrow output into more groups before increasing the K depth.
-        if (fullResidual || K < 2048)
-            t = { 64, 16, 32, 128, 16, 0, Order::Blocks, true, fullResidual };
+        if (fullShift || K < 2048)
+            t = { 64, 16, 32, 128, 16, 0, Order::Blocks, true, fullShift };
         else if (K >= 4ull * N)
             t = { 64, 32, 16, 256, 16, 0, Order::Blocks, true };
         else
@@ -2637,7 +2643,7 @@ inline void amdApplyRadvPick(const Linear::RadvPick& pick, uint32_t M, Linear::P
     }
     else
     {
-        t.lane = Linear::LaneTile{ pick.stages, pick.order, pick.packed, pick.fuseResidual };
+        t.lane = Linear::LaneTile{ pick.stages, pick.order, pick.packed, pick.fuseShift };
         t.laneM = M;
     }
 }
@@ -3208,7 +3214,8 @@ inline Linear::Linear(Config config)
     addSlot("inputF16", NodeSlot::Temporary);   // assigned only when Xe3 casts an fp32 I (xe3CastInput_)
 
     addSlot("bias", NodeSlot::PersistentOrInput);
-    addSlot("residual", NodeSlot::Input);
+    addSlot("scale", NodeSlot::PersistentOrInput);
+    addSlot("shift", NodeSlot::Input);
 
     addSlot("inQuant", NodeSlot::Temporary);   // in0 as Qint8 [M, K], assigned only when an integer kernel runs
 }
@@ -3244,7 +3251,7 @@ inline void Linear::packWeightIntel()
 
     // clang-format off
     eva::ComputePipeline pipe = pipelinePool().request("linear-pack-intel", {
-        eva::constant_id<SPEC_ID_TYPE_W>(wTen.dtype())   // typeW
+        eva::constant_id<SPEC_ID_DTYPE_W>(wTen.dtype())   // dtypeW
     });
     // clang-format on
     eva::DescriptorSet descSet = gVaiDestSetPool(pipe.descSetLayout(0));
@@ -3318,7 +3325,7 @@ inline Tensor Linear::packWeightAmd(const Tensor& source, WeightLayout target)
         packed.numBytes()));
     const auto destination = packed.buffer();
     auto pipe = pipelinePool().request(
-        "linear-preshuffle", { eva::constant_id<0>(target), eva::constant_id<SPEC_ID_TYPE_W>(source.dtype()) });
+        "linear-preshuffle", { eva::constant_id<0>(target), eva::constant_id<SPEC_ID_DTYPE_W>(source.dtype()) });
     auto set = gVaiDestSetPool(pipe.descSetLayout(0));
     set.write({ destination, source.buffer() });
     const uint32_t constants[] = { N, K, kb };
@@ -3393,19 +3400,22 @@ inline Tensor Linear::packWeightXe3(const Tensor& source, WeightLayout target)
 }
 
 // The epilogue's constants (common/linear-store.h) for a kernel whose store
-// does it (storeInKernel_): bias, residual, scale and the activation, or the GLU's
+// does it (storeInKernel_): bias, shift, scale and the activation, or the GLU's
 // activation. Without storeInKernel_ none: the kernel stores C as it is.
 inline void Linear::addStoreConstants(
-    eva::SpecializationConstant& spec, Dtype bDtype, uint32_t biasElems, uint32_t residualElems) const
+    eva::SpecializationConstant& spec, Dtype bDtype, Dtype sDtype, uint32_t modBias, uint32_t modScale,
+    uint32_t modShift) const
 {
     if (!storeInKernel_)
         return;
     spec.addConstant(eva::constant_id<SPEC_ID_HAS_BIAS>(hasBias() ? 1u : 0u));
-    spec.addConstant(eva::constant_id<SPEC_ID_BIAS_ELEMS>(biasElems));
-    spec.addConstant(eva::constant_id<SPEC_ID_TYPE_B>(bDtype == Dtype::None ? Dtype::Fp32 : bDtype));
-    spec.addConstant(eva::constant_id<SPEC_ID_HAS_RESIDUAL>(hasResidual() ? 1u : 0u));
-    spec.addConstant(eva::constant_id<SPEC_ID_RESIDUAL_ELEMS>(residualElems));
-    spec.addConstant(eva::constant_id<SPEC_ID_SCALE_BITS>(std::bit_cast<uint32_t>(config_.scalarScale)));
+    spec.addConstant(eva::constant_id<SPEC_ID_MOD_BIAS>(modBias));
+    spec.addConstant(eva::constant_id<SPEC_ID_DTYPE_BIAS>(bDtype == Dtype::None ? Dtype::Fp32 : bDtype));
+    spec.addConstant(eva::constant_id<SPEC_ID_HAS_SHIFT>(hasShift() ? 1u : 0u));
+    spec.addConstant(eva::constant_id<SPEC_ID_MOD_SHIFT>(modShift));
+    spec.addConstant(eva::constant_id<SPEC_ID_HAS_SCALE>(hasScale() ? 1u : 0u));
+    spec.addConstant(eva::constant_id<SPEC_ID_MOD_SCALE>(modScale));
+    spec.addConstant(eva::constant_id<SPEC_ID_DTYPE_SCALE>(sDtype == Dtype::None ? Dtype::Fp32 : sDtype));
     spec.addConstant(eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t)config_.actType));
 }
 
@@ -3426,7 +3436,7 @@ inline void Linear::permuteGluRows(uint32_t G)
         eva::MEMORY_PROPERTY::DEVICE_LOCAL,
         permuted.numBytes(),
         permuted.numBytes()));
-    auto pipe = pipelinePool().request("linear-glu-rows", { eva::constant_id<SPEC_ID_TYPE_W>(weight.dtype()) });
+    auto pipe = pipelinePool().request("linear-glu-rows", { eva::constant_id<SPEC_ID_DTYPE_W>(weight.dtype()) });
     auto set = gVaiDestSetPool(pipe.descSetLayout(0));
     set.write({ permuted.buffer(), weight.buffer() });   // 0 = W', 1 = W
 
@@ -3468,7 +3478,7 @@ inline void Linear::prepare()
     uint32_t N = config_.outDim;
     uint32_t K = config_.inDim;
     VAI_ASSERT(inTen.shape().back() == K);
-    VAI_ASSERT(!config_.glu || (N % 2u == 0u && !hasResidual() && config_.scalarScale == 1.0f));
+    VAI_ASSERT(!config_.glu || (N % 2u == 0u && !hasShift() && !hasScale()));
 
     const Dtype iDtype = inTen.dtype();
     const AmdLinearDevice chip = amdLinearDevice(device());
@@ -3510,26 +3520,32 @@ inline void Linear::prepare()
 
     // An operand block that covers O is 0, so the shader indexes it directly;
     // a shorter one ([N], or one image's rows) is its length, read modulo.
-    auto repeatOf = [&](const Tensor& t)
-    {
+    auto modOf = [&](const Tensor& t) {
         const uint32_t outElems = M * N, elems = t.numElements();
         VAI_ASSERT(t.shape().back() == N && elems > 0 && outElems % elems == 0);
         return (elems == outElems) ? 0u : elems;
     };
 
     const Dtype bDtype = hasBias() ? (*this)["bias"].dtype() : Dtype::None;
-    uint32_t biasElems = 0;
+    uint32_t modBias = 0;
     if (hasBias())
     {
-        biasElems = repeatOf((*this)["bias"]);
+        modBias = modOf((*this)["bias"]);
     }
 
-    uint32_t residualElems = 0;
-    if (hasResidual())
+    const Dtype sDtype = hasScale() ? (*this)["scale"].dtype() : Dtype::None;
+    uint32_t modScale = 0;
+    if (hasScale())
     {
-        const Tensor& rTen = (*this)["residual"];
-        VAI_ASSERT(rTen.dtype() == oDtype);
-        residualElems = repeatOf(rTen);
+        modScale = modOf((*this)["scale"]);
+    }
+
+    uint32_t modShift = 0;
+    if (hasShift())
+    {
+        const Tensor& shiftTen = (*this)["shift"];
+        VAI_ASSERT(shiftTen.dtype() == oDtype);
+        modShift = modOf(shiftTen);
     }
 
     if (useSlabPath(M))
@@ -3548,8 +3564,9 @@ inline void Linear::prepare()
         const PipeParamsSlab p = {
             .M = M,
             .wgSize = wgSize,
-            .biasRepeat = biasElems,
-            .residualRepeat = residualElems,
+            .modBias = modBias,
+            .modScale = modScale,
+            .modShift = modShift,
             .iDtype = iDtype,
             .wDtype = wDtype,
             .layout = layout,
@@ -3566,15 +3583,18 @@ inline void Linear::prepare()
                 eva::constant_id<2>(M),                                          // M (flattened batch)
                 eva::constant_id<3>(wgN),                                        // wgN
                 eva::constant_id<4>(hasBias() ? 1u : 0u),                        // hasBias
-                eva::constant_id<5>(biasElems),                                  // bias repeat (0: covers O)
-                eva::constant_id<6>(hasResidual() ? 1u : 0u),                    // hasResidual
-                eva::constant_id<7>(residualElems),                              // residual repeat (0: covers O)
-                eva::constant_id<9>(bDtype),                                     // typeB (bias)
+                eva::constant_id<5>(modBias),                                    // modBias (0: covers O)
+                eva::constant_id<6>(hasShift() ? 1u : 0u),                       // hasShift
+                eva::constant_id<7>(modShift),                                   // modShift (0: covers O)
+                eva::constant_id<9>(bDtype),                                     // dtypeBias
                 eva::constant_id<10>(config_.glu ? gluBlock_ : 0u),              // glu (its block)
                 eva::constant_id<11>(layout),                                    // weightLayout
-                eva::constant_id<SPEC_ID_TYPE_O>(oDtype),                        // typeO
-                eva::constant_id<SPEC_ID_TYPE_I>(iDtype),                        // typeI
-                eva::constant_id<SPEC_ID_TYPE_W>(wDtype),                        // typeW
+                eva::constant_id<12>(hasScale() ? 1u : 0u),                      // hasScale
+                eva::constant_id<13>(modScale),                                  // modScale (0: covers O)
+                eva::constant_id<14>(sDtype),                                    // dtypeScale
+                eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                       // dtypeO
+                eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),                       // dtypeI
+                eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),                       // dtypeW
                 eva::constant_id<SPEC_ID_ALIGNED>(aligned ? 1u : 0u),            // aligned (K % K_PER_ITER == 0)
                 eva::constant_id<SPEC_ID_QUANTIZE>(quantDtype_),                 // quantize (W's quantized dtype)
                 eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)   // actType
@@ -3590,7 +3610,10 @@ inline void Linear::prepare()
     else
     {
         PipeParamsReduce r = {
-            .biasRepeat = biasElems, .residualRepeat = residualElems, .gluBlock = config_.glu ? gluBlock_ : 0u
+            .modBias = modBias,
+            .modScale = modScale,
+            .modShift = modShift,
+            .gluBlock = config_.glu ? gluBlock_ : 0u,
         };
         if (xe3_)
         {
@@ -3602,8 +3625,8 @@ inline void Linear::prepare()
                 {
                     // clang-format off
                     pipeCast_ = pipelinePool().request("cast", {
-                        eva::constant_id<SPEC_ID_TYPE_O>(Dtype::Fp16),   // typeO
-                        eva::constant_id<SPEC_ID_TYPE_I>(Dtype::Fp32)    // typeI
+                        eva::constant_id<SPEC_ID_DTYPE_O>(Dtype::Fp16),   // dtypeO
+                        eva::constant_id<SPEC_ID_DTYPE_I>(Dtype::Fp32)    // dtypeI
                     });
                     // clang-format on
                     descSetCast_ = gVaiDestSetPool(pipeCast_.descSetLayout(0));
@@ -3631,6 +3654,9 @@ inline void Linear::prepare()
             // one subgroup: an even uN. With a split the kernel writes partials for the reduce pass.
             storeInKernel_ = storeAllowed_ && splitCount == 1u && (config_.glu ? xe3Glu() : !plainOutput());
             px.store = storeInKernel_ ? 1u : 0u;
+            px.modBias = px.store ? modBias : 0u;
+            px.modScale = px.store ? modScale : 0u;
+            px.modShift = px.store ? modShift : 0u;
             // Xe3 accumulates in fp32 even when accDtype() Fp16 asks otherwise: under the current
             // driver (jay) fp16 accumulators get 128 GRF and loop-carried shuffles, and run slower.
             px.accF16 = 0u;
@@ -3655,11 +3681,11 @@ inline void Linear::prepare()
                     eva::constant_id<10>(px.smod),                             // smod
                     eva::constant_id<15>(px.store && config_.glu ? 1u : 0u),   // glu
                     eva::constant_id<16>(px.accF16),                           // accF16
-                    eva::constant_id<SPEC_ID_TYPE_O>(oDtype),                  // typeO
+                    eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                 // dtypeO
                     eva::constant_id<SPEC_ID_QUANTIZE>(quantDtype_)            // quantize (W's quantized dtype)
                 };
                 // clang-format on
-                addStoreConstants(spec, bDtype, biasElems, residualElems);
+                addStoreConstants(spec, bDtype, sDtype, modBias, modScale, modShift);
                 pipeTile = pipelinePool().request("linear-cm-xe3", std::move(spec), { .requiredSubgroupSize = 16 });
 
                 if (!descSetTile)
@@ -3679,6 +3705,9 @@ inline void Linear::prepare()
             // With one split the store does the epilogue (the GLU: a lane's columns l, l + 16).
             storeInKernel_ = pi.store =
                 storeAllowed_ && splitCount == 1u && (config_.glu ? gluBlock_ == 16u : !plainOutput());
+            pi.modBias = pi.store ? modBias : 0u;
+            pi.modScale = pi.store ? modScale : 0u;
+            pi.modShift = pi.store ? modShift : 0u;
 
             if (!pipeTile || pi != pipeParamsIntel)
             {
@@ -3689,11 +3718,11 @@ inline void Linear::prepare()
                     eva::constant_id<10>(pi.bandTiles),                        // bandTiles
                     eva::constant_id<11>(pi.accDtype),                         // accType
                     eva::constant_id<12>(pi.store && config_.glu ? 1u : 0u),   // glu
-                    eva::constant_id<SPEC_ID_TYPE_O>(oDtype),                  // typeO
-                    eva::constant_id<SPEC_ID_TYPE_I>(iDtype),                  // typeI
-                    eva::constant_id<SPEC_ID_TYPE_W>(wDtype)                   // typeW
+                    eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                 // dtypeO
+                    eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),                 // dtypeI
+                    eva::constant_id<SPEC_ID_DTYPE_W>(wDtype)                  // dtypeW
                 };
-                addStoreConstants(spec, bDtype, biasElems, residualElems);
+                addStoreConstants(spec, bDtype, sDtype, modBias, modScale, modShift);
                 pipeTile = pipelinePool().request("linear-tile-intel", std::move(spec), { .requiredSubgroupSize = 16 });
                 // clang-format on
 
@@ -3799,11 +3828,13 @@ inline void Linear::prepare()
                 a.fused =
                     !radv && splitCount == 1 && !plainOutput() && !config_.glu;   // the GLU goes to the reduce pass
                 a.hasBias = hasBias();
-                a.hasResidual = hasResidual();
+                a.hasShift = hasShift();
+                a.hasScale = hasScale();
                 a.biasDtype = bDtype;
-                a.biasRepeat = biasElems;
-                a.residualRepeat = residualElems;
-                a.scaleBits = std::bit_cast<uint32_t>(config_.scalarScale);
+                a.scaleDtype = sDtype;
+                a.modBias = modBias;
+                a.modShift = modShift;
+                a.modScale = modScale;
                 a.actType = config_.actType;
                 a.loadWidth = amdStrixLoadWidth(K, t.wgK, splitSize);
                 // The schedule options need Fragments weights and whole k-blocks.
@@ -3815,14 +3846,14 @@ inline void Linear::prepare()
 
             // The locked cooperative matrix shape may only support FP32 accumulation.
             const Dtype acc = (t.tK && amd) || t.accF32 ? Dtype::Fp32 : cmAccDtype;
-            const bool fullResidual =
-                splitCount == 1 && hasResidual() && residualElems == 0 && !hasBias() &&
-                config_.actType == vai::ActType::None && config_.scalarScale == 1.0f;
+            const bool fullShift =
+                splitCount == 1 && hasShift() && modShift == 0 && !hasBias() && !hasScale() &&
+                config_.actType == vai::ActType::None;
             const bool laneGate =
                 amd && !strix && t.tM == 16 && t.tN == 16 && t.tK == 16 && !config_.splitSize && acc == Dtype::Fp32 &&
                 fp16Io;
             if (laneGate)
-                radv = amdLinearLaneTile(M, N, K, splitCount, device(), fullResidual);
+                radv = amdLinearLaneTile(M, N, K, splitCount, device(), fullShift);
             // A packed lane tile reads W packed in the slot, which a weight a
             // net writes would leave behind.
             if (radv && radv->packed && wTen.lastSubmission().first)
@@ -3866,8 +3897,10 @@ inline void Linear::prepare()
             t.wDtype = wDtype;
             t.intDot = intDot_;
             t.biasDtype = t.store ? bDtype : Dtype::None;
-            t.biasRepeat = t.store ? biasElems : 0u;
-            t.residualRepeat = t.store ? residualElems : 0u;
+            t.scaleDtype = t.store ? sDtype : Dtype::None;
+            t.modBias = t.store ? modBias : 0u;
+            t.modScale = t.store ? modScale : 0u;
+            t.modShift = t.store ? modShift : 0u;
 
             if (!pipeTile || t != pipeParamsTile)
             {
@@ -3922,7 +3955,7 @@ inline void Linear::prepare()
                     if (t.lane)
                     {
                         // The lane schedule bakes the whole shape into the pipeline.
-                        spec.addConstant(eva::constant_id<15>(uint32_t(t.lane->fuseResidual)));   // fused
+                        spec.addConstant(eva::constant_id<15>(uint32_t(t.lane->fuseShift)));      // fused
                         spec.addConstant(eva::constant_id<23>(t.lane->stages));                   // stages
                         spec.addConstant(eva::constant_id<24>(t.lane->order));                    // tileOrder
                         spec.addConstant(eva::constant_id<25>(M));                                // specM
@@ -3933,15 +3966,17 @@ inline void Linear::prepare()
                     else
                     {
                         const StrixTile& a = *t.strix;
-                        spec.addConstant(eva::constant_id<10>(a.biasDtype));                 // typeB (bias)
+                        spec.addConstant(eva::constant_id<10>(a.biasDtype));                 // dtypeBias
                         spec.addConstant(eva::constant_id<11>(a.accType));                   // accType
                         spec.addConstant(eva::constant_id<13>(a.groupM));                    // groupM
                         spec.addConstant(eva::constant_id<15>(uint32_t(a.fused)));           // fused
                         spec.addConstant(eva::constant_id<16>(uint32_t(a.hasBias)));         // hasBias
-                        spec.addConstant(eva::constant_id<17>(a.biasRepeat));                // biasElems
-                        spec.addConstant(eva::constant_id<18>(uint32_t(a.hasResidual)));     // hasResidual
-                        spec.addConstant(eva::constant_id<19>(a.residualRepeat));            // residualElems
-                        spec.addConstant(eva::constant_id<21>(a.scaleBits));                 // scaleBits
+                        spec.addConstant(eva::constant_id<17>(a.modBias));                   // modBias
+                        spec.addConstant(eva::constant_id<18>(uint32_t(a.hasShift)));        // hasShift
+                        spec.addConstant(eva::constant_id<19>(a.modShift));                  // modShift
+                        spec.addConstant(eva::constant_id<20>(uint32_t(a.hasScale)));        // hasScale
+                        spec.addConstant(eva::constant_id<21>(a.modScale));                  // modScale
+                        spec.addConstant(eva::constant_id<29>(a.scaleDtype));                // dtypeScale
                         spec.addConstant(eva::constant_id<22>(a.schedule));                  // schedule
                         // The KN schedule bakes N and K.
                         if (a.weights == WeightLayout::Kn)
@@ -3950,9 +3985,9 @@ inline void Linear::prepare()
                             spec.addConstant(eva::constant_id<27>(K));   // specK
                         }
                         spec.addConstant(eva::constant_id<SPEC_ID_ACT_TYPE>(a.actType));    // actType
-                        spec.addConstant(eva::constant_id<SPEC_ID_TYPE_O>(oDtype));         // typeO
-                        spec.addConstant(eva::constant_id<SPEC_ID_TYPE_I>(iDtype));         // typeI
-                        spec.addConstant(eva::constant_id<SPEC_ID_TYPE_W>(wDtype));         // typeW
+                        spec.addConstant(eva::constant_id<SPEC_ID_DTYPE_O>(oDtype));        // dtypeO
+                        spec.addConstant(eva::constant_id<SPEC_ID_DTYPE_I>(iDtype));        // dtypeI
+                        spec.addConstant(eva::constant_id<SPEC_ID_DTYPE_W>(wDtype));        // dtypeW
                         spec.addConstant(eva::constant_id<SPEC_ID_ALIGNED>(a.loadWidth));   // aligned (load width)
                         spec.addConstant(eva::constant_id<SPEC_ID_QUANTIZE>(quantDtype_));   // quantize
                     }
@@ -3981,7 +4016,7 @@ inline void Linear::prepare()
                         eva::constant_id<9>(t.sgpMIter),                            // sgpMIter
                         eva::constant_id<10>(t.sgpNIter),                           // sgpNIter
                         eva::constant_id<12>(robust ? 1u : 0u),                     // robustBufferAccess
-                        eva::constant_id<SPEC_ID_TYPE_O>(oDtype),                   // typeO
+                        eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                  // dtypeO
                         eva::constant_id<SPEC_ID_QUANTIZE>(quantDtype_)             // quantize (W's quantized dtype)
                     }, {
                         .robustBufferAccess = robust,
@@ -4009,9 +4044,9 @@ inline void Linear::prepare()
                         eva::constant_id<13>(t.store && config_.glu ? 1u : 0u),   // glu (linear-cm, linear-cm-nv)
                         eva::constant_id<14>(t.rowMajor),                    // rowMajor (M-first order)
                         eva::constant_id<15>(t.prefetch),                    // prefetch
-                        eva::constant_id<SPEC_ID_TYPE_O>(oDtype),    // typeO
-                        eva::constant_id<SPEC_ID_TYPE_I>(iDtype),            // typeI
-                        eva::constant_id<SPEC_ID_TYPE_W>(wDtype),    // typeW
+                        eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),           // dtypeO
+                        eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),           // dtypeI
+                        eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),           // dtypeW
                         eva::constant_id<SPEC_ID_ALIGNED>(loadCode),         // aligned (linear-cm-nv: load-width code)
                         eva::constant_id<SPEC_ID_QUANTIZE>(quantDtype_)      // quantize (W's quantized dtype)
                     };
@@ -4022,7 +4057,7 @@ inline void Linear::prepare()
                         spec.addConstant(eva::constant_id<17>(t.groupM));                   // groupM
                         spec.addConstant(eva::constant_id<18>(t.accF32 ? 1u : 0u));         // accClamp
                     }
-                    addStoreConstants(spec, bDtype, biasElems, residualElems);
+                    addStoreConstants(spec, bDtype, sDtype, modBias, modScale, modShift);
                     pipeTile = pipelinePool().request(
                         t.kTailMasked ? "linear-cm-nv" : "linear-cm",
                         std::move(spec),
@@ -4057,14 +4092,14 @@ inline void Linear::prepare()
                         eva::constant_id<11>(stageF32 ? Dtype::Fp32 : accDtype),   // accType (fp32 over fp32 staging)
                         eva::constant_id<12>(robust ? 1u : 0u),                    // robustBufferAccess
                         eva::constant_id<13>(t.store && config_.glu ? 1u : 0u),    // glu
-                        eva::constant_id<SPEC_ID_TYPE_O>(oDtype),                  // typeO
-                        eva::constant_id<SPEC_ID_TYPE_I>(iDtype),                  // typeI
-                        eva::constant_id<SPEC_ID_TYPE_W>(wDtype),                  // typeW
+                        eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                 // dtypeO
+                        eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),                 // dtypeI
+                        eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),                 // dtypeW
                         eva::constant_id<SPEC_ID_ALIGNED>(aligned ? 1u : 0u),      // aligned
                         eva::constant_id<SPEC_ID_QUANTIZE>(quantDtype_)            // quantize (W's quantized dtype)
                     };
                     // clang-format on
-                    addStoreConstants(spec, bDtype, biasElems, residualElems);
+                    addStoreConstants(spec, bDtype, sDtype, modBias, modScale, modShift);
                     pipeTile = pipelinePool().request(
                         "linear-tile",
                         std::move(spec),
@@ -4084,13 +4119,16 @@ inline void Linear::prepare()
             // clang-format off
             pipeReduce = pipelinePool().request("linear-reduce", {
                 eva::constant_id<0>(r.wgM),                              // wgM (= local_size_x)
-                eva::constant_id<1>(hasBias() ? 1u : 0u),                 // hasBias
-                eva::constant_id<2>(biasElems),                          // bias repeat (0: covers O)
-                eva::constant_id<3>(hasResidual() ? 1u : 0u),    // hasResidual
-                eva::constant_id<4>(residualElems),                      // residual repeat (0: covers O)
-                eva::constant_id<5>(bDtype),                             // typeB (bias)
+                eva::constant_id<1>(hasBias() ? 1u : 0u),                // hasBias
+                eva::constant_id<2>(modBias),                            // modBias (0: covers O)
+                eva::constant_id<3>(hasShift() ? 1u : 0u),               // hasShift
+                eva::constant_id<4>(modShift),                           // modShift (0: covers O)
+                eva::constant_id<5>(bDtype),                             // dtypeBias
                 eva::constant_id<6>(r.gluBlock),                         // gluBlock
-                eva::constant_id<SPEC_ID_TYPE_O>(oDtype),                // typeO (O, P & residual)
+                eva::constant_id<7>(hasScale() ? 1u : 0u),               // hasScale
+                eva::constant_id<8>(modScale),                           // modScale (0: covers O)
+                eva::constant_id<9>(sDtype),                             // dtypeScale
+                eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),               // dtypeO (O, P & shift)
                 eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)
             });
             // clang-format on
@@ -4112,7 +4150,7 @@ inline void Linear::prepare()
             pipeParamsQuant_ = q;
             // clang-format off
             pipeQuant_ = pipelinePool().request("quantize", {
-                eva::constant_id<SPEC_ID_TYPE_I>(iDtype)   // typeI
+                eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)   // dtypeI
             });
             // clang-format on
 
@@ -4140,7 +4178,8 @@ inline void Linear::run(eva::CommandBuffer cmdBuff)
     uint32_t N = config_.outDim;
     uint32_t K = config_.inDim;
 
-    auto rBuf = hasResidual() ? (*this)["residual"].buffer() : eva::Buffer();
+    auto scaleBuf = hasScale() ? (*this)["scale"].buffer() : eva::Buffer();
+    auto shiftBuf = hasShift() ? (*this)["shift"].buffer() : eva::Buffer();
 
     // An integer kernel reads inQuant at the binding where a float kernel reads
     // in0, so in0 is quantized first.
@@ -4169,15 +4208,15 @@ inline void Linear::run(eva::CommandBuffer cmdBuff)
         inBuf = inQuantBuf;   // what the kernel below reads at binding 1
     }
 
-    // Slab path: bias / activation / the residual are fused in the kernel, so
-    // neither the split-K partial buffer nor the reduce pass runs. M is baked
+    // Slab path: bias / activation / scale / shift are fused in the kernel,
+    // so neither the split-K partial buffer nor the reduce pass runs. M is baked
     // into the pipeline as a spec constant, so the push constants are just
     // {K, N} (the tile kernel below uses {M, N, K, splitSize}).
     if (useSlabPath(M))
     {
         const uint32_t wgN = slabWgN(M);
         auto bBuf = hasBias() ? (*this)["bias"].buffer() : eva::Buffer();
-        struct { uint32_t K, N; float scalarScale; } slabConstants = { K, N, config_.scalarScale };
+        const uint32_t slabConstants[] = { K, N };
 
         // 1 workgroup = wgN N positions. An N past the device's X-grid limit folds
         // into z (ggml's groups_z split — the kernel re-linearizes with the z
@@ -4190,7 +4229,8 @@ inline void Linear::run(eva::CommandBuffer cmdBuff)
             gx = CEIL_DIV(gx, gz);
         }
 
-        descSetSlab.write({ outBuf, inBuf, wBuf, bBuf, rBuf });   // 0 = O, 1 = I, 2 = W, 3 = bias, 4 = residual
+        // 0 = O, 1 = I, 2 = W, 3 = bias, 4 = shift, 5 = scale
+        descSetSlab.write({ outBuf, inBuf, wBuf, bBuf, shiftBuf, scaleBuf });
         cmdBuff
             .bindPipeline(pipeSlab)
             .bindDescSets({descSetSlab})
@@ -4229,13 +4269,13 @@ inline void Linear::run(eva::CommandBuffer cmdBuff)
 
     const bool reduce = needReducePass();
     const auto dst = reduce ? (*this)["partial"].buffer() : outBuf;
-    // linear-cm-amd also binds the bias (3) and the residual (4); an absent one
-    // binds dst as a placeholder.
+    // linear-cm-amd also binds the bias (3), the shift (4) and the scale (5); an
+    // absent one binds dst as a placeholder.
     const bool amdKernel = pipeParamsTile.lane || pipeParamsTile.strix;
     auto& set = amdKernel ? descSetAmd_ : intDot_ ? descSetTileQ_ : descSetTile;
     if (xe3_)
     {
-        // 3: linear-cm-xe3's row scale (Attention's Xe3 path only), 4 / 5: the epilogue's bias / residual.
+        // 3: linear-cm-xe3's row scale (Attention's Xe3 path only), 4 / 5 / 6: the epilogue's bias / shift / scale.
         if (xe3CastInput_)
         {
             // I fp32 -> fp16 into inputF16, which the product reads (one thread an element, folded into y).
@@ -4250,11 +4290,24 @@ inline void Linear::run(eva::CommandBuffer cmdBuff)
                 .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / f16Buf / eva::SYNC_SCOPE::COMPUTE_READ);
             inBuf = f16Buf;
         }
-        set.write({ dst, inBuf, wBuf, dst, hasBias() ? (*this)["bias"].buffer() : dst, hasResidual() ? rBuf : dst });
+        set.write(
+            { dst,
+              inBuf,
+              wBuf,
+              dst,
+              hasBias() ? (*this)["bias"].buffer() : dst,
+              hasShift() ? shiftBuf : dst,
+              hasScale() ? scaleBuf : dst });
     }
-    // linear-tile-q binds no bias or residual; the others' epilogue reads them at 3 / 4.
+    // linear-tile-q binds no bias, shift or scale; the others' epilogue reads them at 3 / 4 / 5.
     else if (amdKernel || intel_ || !intDot_)
-        set.write({ dst, inBuf, wBuf, hasBias() ? (*this)["bias"].buffer() : dst, hasResidual() ? rBuf : dst });
+        set.write(
+            { dst,
+              inBuf,
+              wBuf,
+              hasBias() ? (*this)["bias"].buffer() : dst,
+              hasShift() ? shiftBuf : dst,
+              hasScale() ? scaleBuf : dst });
     else
         set.write({ dst, inBuf, wBuf });
     cmdBuff.bindPipeline(pipeTile).bindDescSets({ set }).setPushConstants(0, constantsSize, constants);
@@ -4263,14 +4316,10 @@ inline void Linear::run(eva::CommandBuffer cmdBuff)
         return;
 
     auto bBuf = hasBias() ? (*this)["bias"].buffer() : eva::Buffer();
-    descSetReduce.write({ outBuf, dst, bBuf, rBuf });
+    descSetReduce.write({ outBuf, dst, bBuf, shiftBuf, scaleBuf });
     constexpr uint32_t reduceBatch  = 4;     // elements folded per invocation
     const uint32_t outputs = config_.glu ? M * (N / 2u) : M * N;   // the GLU halves the output
-    struct
-    {
-        uint32_t MN, splitCount, N;
-        float scalarScale;
-    } reduceConstants = { outputs, splitCount, N, config_.scalarScale };
+    const uint32_t reduceConstants[] = { outputs, splitCount, N };
 
     cmdBuff.bindPipeline(pipeReduce)
         .bindDescSets({ descSetReduce })

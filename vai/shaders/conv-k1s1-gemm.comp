@@ -28,10 +28,10 @@ layout(constant_id = 7) const bool alignK = false;
 layout(constant_id = 8) const uint splitK = 0u;
 layout(constant_id = 9) const bool shortcut = false;
 layout(constant_id = 10) const uint residualOrder = 0u;  // 0: after the activation, 1: before it
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0u;
-layout(constant_id = SPEC_ID_TYPE_P) const uint typeP = 0u;
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0u;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0u;
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0u;
+layout(constant_id = SPEC_ID_DTYPE_P) const uint dtypeP = 0u;
 layout(constant_id = SPEC_ID_HAS_SCALE) const uint hasScale = 0u;
 layout(constant_id = SPEC_ID_HAS_BIAS) const uint hasBias = 1u;
 
@@ -84,10 +84,10 @@ shared float Bs[2][wgK * wgN];
 uint imageInputBase = 0u;
 uint imageOutputBase = 0u;
 
-float readI(uint i) { i += imageInputBase; return typeI == DTYPE_F32 ? bI_f32[i] : float(bI_f16[i]); }
-vec4 readI4(uint i) { i += imageInputBase >> 2u; return typeI == DTYPE_F32 ? bI_4f32[i] : vec4(bI_4f16[i]); }
-float readW(uint i) { return typeW == DTYPE_F32 ? bW_f32[i] : float(bW_f16[i]); }
-float readResidual(uint i) { i += imageOutputBase; return typeI == DTYPE_F32 ? bRes_f32[i] : float(bRes_f16[i]); }
+float readI(uint i) { i += imageInputBase; return dtypeI == DTYPE_F32 ? bI_f32[i] : float(bI_f16[i]); }
+vec4 readI4(uint i) { i += imageInputBase >> 2u; return dtypeI == DTYPE_F32 ? bI_4f32[i] : vec4(bI_4f16[i]); }
+float readW(uint i) { return dtypeW == DTYPE_F32 ? bW_f32[i] : float(bW_f16[i]); }
+float readResidual(uint i) { i += imageOutputBase; return dtypeI == DTYPE_F32 ? bRes_f32[i] : float(bRes_f16[i]); }
 
 // The residual's first `count` elements from i; the rest read as 0.
 vec4 readResidual4(uint i, uint count)
@@ -101,7 +101,7 @@ vec4 readResidual4(uint i, uint count)
 void writeO(uint i, float v)
 {
     i += imageOutputBase;
-    if (typeO == DTYPE_F32)
+    if (dtypeO == DTYPE_F32)
         bO_f32[i] = v;
     else
         bO_f16[i] = float16_t(v);
@@ -137,14 +137,14 @@ void writePartial4(uint partialBase, uint m, uint n0, vec4 v)
 vec4 applyOutput(uint i, uint base, uint count, vec4 acc)
 {
     vec4 value = hasScale == 0u
-        ? acc + vec4(typeW == DTYPE_F32
+        ? acc + vec4(dtypeW == DTYPE_F32
               ? (hasBias != 0u ? bBias_f32[i] : 0.0)
               : (hasBias != 0u ? float(bBias_f16[i]) : 0.0))
-        : fma(vec4(typeP == DTYPE_F32
+        : fma(vec4(dtypeP == DTYPE_F32
                   ? bScale_f32[i]
                   : float(bScale_f16[i])),
               acc,
-              vec4(typeP == DTYPE_F32
+              vec4(dtypeP == DTYPE_F32
                   ? (hasBias != 0u ? bBias_f32[i] : 0.0)
                   : (hasBias != 0u ? float(bBias_f16[i]) : 0.0)));
     const vec4 residual = shortcut ? readResidual4(base, count) : vec4(0.0);
@@ -165,7 +165,7 @@ void writeO4(uint m, uint n0, vec4 acc)
     vec4 v = applyOutput(m, base, alignN ? 4u : min(4u, pc.n - n0), acc);
     if (alignN)
     {
-        if (typeO == DTYPE_F32)
+        if (dtypeO == DTYPE_F32)
             bO_4f32[(imageOutputBase + base) >> 2u] = v;
         else
             bO_4f16[(imageOutputBase + base) >> 2u] = f16vec4(v);

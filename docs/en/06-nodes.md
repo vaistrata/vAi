@@ -183,7 +183,7 @@ so every count below stays per-sequence.
 
 Q, K, V arrive as three separate buffers (so callers can transform K but
 not V in between, e.g. CacheManager's RoPE). Supports GQA (numKVHeads <
-numQHeads). Q and K / V may differ in dtype (typeI / typeKV).
+numQHeads). Q and K / V may differ in dtype (dtypeI / dtypeKV).
 
 Q is token-major, the projection's own layout. Its heads lead each token
 row, which may run on (a fused projection's K / V after them). K / V come
@@ -513,7 +513,7 @@ over any axes as long as the axes it keeps are adjacent, e.g. [1, D] over
 [T, D], or [C, 1, 1] over [C, H, W].
 
 An add is shift alone, a multiply scale alone, and a gated residual x + g * y
-both, EleAffine(in0 = y, scale = g, shift = x) (e.g. pi0.5's adaRMS blocks).
+both, EleAffine(in0 = y, scale = g, shift = x).
 
 **Kernels**
 
@@ -630,7 +630,7 @@ Source: [`vai/nodes/group-norm.h`](../../vai/nodes/group-norm.h)
 **Signature**
 
 - Input: in0 [..., C, H, W], optional residual [..., C, H, W]
-- Output: activation(scale[c] * (in0 - μ[g(c)]) * rsqrt(σ²[g(c)] + eps) + shift[c]) + residual
+- Output: activation(scale[c] * (in0 - μ[g(c)]) * rsqrt(σ²[g(c)] + eps) + shift[c] + residual)
 
 **Slots**
 
@@ -648,7 +648,6 @@ Source: [`vai/nodes/group-norm.h`](../../vai/nodes/group-norm.h)
 |---|---|---|---|
 | `groups` | `uint32_t` | Not specified |  |
 | `eps` | `float` | `1e-5f` |  |
-| `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `inPlace` | `bool` | `false` | out0 is in0 |
 
@@ -656,9 +655,8 @@ Source: [`vai/nodes/group-norm.h`](../../vai/nodes/group-norm.h)
 
 The channel axis is third from the end; the axes before it are independent
 samples. scale / shift [C] are parameters the loader fills, or inputs wired
-from upstream (e.g. AdaGN's timestep modulation); shift applies when present. The "residual" input (input dtype) applies when wired,
-added after the activation or, with ResidualOrder::BeforeActivation,
-before it. The channels split into `groups` consecutive groups; each group's statistics
+from upstream (e.g. AdaGN's timestep modulation); shift applies when present. The "residual" input (input dtype) applies when wired.
+The channels split into `groups` consecutive groups; each group's statistics
 are computed at run time over its C/groups channels and all of their spatial
 positions (unlike BatchNorm, which reads μ/σ² trained offline). One
 workgroup per group (group-norm), statistics from a shifted 1-pass
@@ -813,7 +811,6 @@ Source: [`vai/nodes/layer-norm.h`](../../vai/nodes/layer-norm.h)
 | Slot | Type | Notes |
 |---|---|---|
 | `in0` | Input |  |
-| `residual` | Input |  |
 | `out0` | Output |  |
 | `scale` | PersistentOrInput |  |
 | `shift` | PersistentOrInput |  |
@@ -827,12 +824,13 @@ Source: [`vai/nodes/layer-norm.h`](../../vai/nodes/layer-norm.h)
 
 **Behavior and constraints**
 
-scale / shift   [D] (or [1, D] as an input); parameters the loader fills, or
-inputs wired from upstream (e.g. DiT's adaLN). shift applies
-when present.
-residual        [..., D] as out0, added to the output when wired.
+scale           [D] (or [1, D] as an input)
+shift           [D] (or [1, D] as an input), or out0's shape (e.g. the
+residual stream a post-norm adds back); applies when present
+Parameters the loader fills, or inputs wired from upstream (e.g.
+DiT's adaLN), each at its own dtype.
 
-O[i, j] = (I[i, j] - mean(I[i, :])) * rsqrt(var(I[i, :]) + eps) * scale[j] + shift[j]
+O[i, j] = (I[i, j] - mean(I[i, :])) * rsqrt(var(I[i, :]) + eps) * scale[j] + shift[i, j]
 
 One workgroup per row (layer-norm); the row statistics come from a
 shifted 1-pass reduction (Chan–Golub–LeVeque) accumulated in fp32
@@ -873,10 +871,11 @@ Source: [`vai/nodes/linear.h`](../../vai/nodes/linear.h)
 | Slot | Type | Notes |
 |---|---|---|
 | `in0` | Input |  |
-| `residual` | Input |  |
+| `shift` | Input |  |
 | `out0` | Output |  |
 | `weight` | Persistent |  |
 | `bias` | PersistentOrInput |  |
+| `scale` | PersistentOrInput |  |
 | `inQuant` | Temporary |  |
 | `inputF16` | Temporary |  |
 | `partial` | Temporary |  |
@@ -888,7 +887,6 @@ Source: [`vai/nodes/linear.h`](../../vai/nodes/linear.h)
 | `inDim` | `uint32_t` | Not specified |  |
 | `outDim` | `uint32_t` | Not specified |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
-| `scalarScale` | `float` | `1.0f` | s, right after the activation |
 | `splitSize` | `uint32_t` | `0` | split-K: K length per split (0: the vendor's count per shape) |
 | `glu` | `bool` | `false` |  |
 
@@ -926,18 +924,17 @@ change selects a different tile, the pipeline is re-requested from the pool.
 
 Split-K (splitSize option; 0 selects the vendor's rule per shape)
 accumulates partials P[splitCount, M, N] (oDtype) in a temporary buffer
-and folds them in a second pass (linear-reduce); bias / activation / the
-residual live in that reduce pass, unless linear-cm-amd fuses them into an
+and folds them in a second pass (linear-reduce); bias / activation / scale /
+shift live in that reduce pass, unless linear-cm-amd fuses them into an
 unsplit tile.
 
-O = s · activation(I · Wᵀ + bias) + R
+O = scale ⊙ activation(I · Wᵀ + bias) + shift
 
-s is Config::scalarScale (e.g. dt of an Euler step x + dt · v), 1 by default.
-
-"bias" (its own dtype) is a parameter the weight loader fills, or an input once
-wired (e.g. a per-step row added ahead of the activation); "residual" R (oDtype)
-is an input. Each is [M, N] or rows that repeat over M: [N], or one image's
-position table under a batch. Both slots always exist and apply only when
+"bias" and "scale" (each its own dtype) are parameters the weight loader fills,
+or inputs once wired (e.g. a per-step row added ahead of the activation; an
+Euler step's dt, x + dt · v, or a gated residual's gate); "shift" (oDtype) is
+an input (e.g. a block's skip). Each is [M, N] or rows that repeat over M: [N], or one image's
+position table under a batch. The slots always exist and apply only when
 filled or wired.
 
 A quantized "weight" stays [N, K], never packed: the float kernels
@@ -1143,7 +1140,6 @@ Source: [`vai/nodes/rms-norm.h`](../../vai/nodes/rms-norm.h)
 | Slot | Type | Notes |
 |---|---|---|
 | `in0` | Input |  |
-| `residual` | Input |  |
 | `out0` | Output |  |
 | `scale` | PersistentOrInput |  |
 | `shift` | PersistentOrInput |  |
@@ -1159,12 +1155,13 @@ Source: [`vai/nodes/rms-norm.h`](../../vai/nodes/rms-norm.h)
 
 **Behavior and constraints**
 
-scale / shift   [D] (or [1, D] as an input), each applied when present: a
-parameter the loader filled, or an input wired from upstream
-(e.g. pi0.5's adaRMS)
-residual       [..., D] as out0, added to the output when wired
+scale           [D] (or [1, D] as an input)
+shift           [D] (or [1, D] as an input), or out0's shape (e.g. the
+residual stream a post-norm adds back)
+Each applies when present: a parameter the loader filled, or an
+input wired from upstream (e.g. pi0.5's adaRMS), at its own dtype.
 
-O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[j]) (+ residual[i, j])
+O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[i, j])
 
 The row statistic is a 1-pass sum of squares accumulated in fp32 regardless
 of I/O dtypes. The workgroup size depends on D, so the pipeline is requested in

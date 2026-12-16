@@ -19,8 +19,8 @@
 
 layout(local_size_x = 64) in;
 
-layout(constant_id = 0) const uint vecElems = 4;            // elements per thread
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I and O dtype
+layout(constant_id = 0) const uint vecElems = 4;              // elements per thread
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I and O dtype
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32_V4 { vec4  bO_f32_v4[]; };   // O [count, row]
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32_V2 { vec2  bO_f32_v2[]; };
@@ -55,7 +55,7 @@ void main()
     uint s = (hit ? row : 0u) * rowUnits + w;
     uint d = k * rowUnits + w;
 
-    if (typeI == DTYPE_F32)
+    if (dtypeI == DTYPE_F32)
     {
         if (vecElems == 4)      bO_f32_v4[d] = hit ? bI_f32_v4[s] : vec4(0.0);
         else if (vecElems == 2) bO_f32_v2[d] = hit ? bI_f32_v2[s] : vec2(0.0);

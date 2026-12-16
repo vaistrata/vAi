@@ -28,7 +28,7 @@
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 1;  // W (weight) dtype
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 1;  // W (weight) dtype
 
 layout(set = 0, binding = 0) writeonly buffer D_BUF_F32 { float bD_f32[]; };
 layout(set = 0, binding = 0) writeonly buffer D_BUF_F16 { float16_t bD_f16[]; };
@@ -49,17 +49,17 @@ void main()
 
     // What a row holds, one invocation each: K elements, or a quantized W's words of
     // quants and then its scales.
-    const uint rowWords = K / (typeW == DTYPE_Q4 ? 8u : 4u), rowScales = K / QUANTIZE_BLOCK;
-    const uint rowLen = IS_QUANTIZED(typeW) ? rowWords + rowScales : K;
+    const uint rowWords = K / (dtypeW == DTYPE_Q4 ? 8u : 4u), rowScales = K / QUANTIZE_BLOCK;
+    const uint rowLen = IS_QUANTIZED(dtypeW) ? rowWords + rowScales : K;
     if (e >= N * rowLen) return;
 
     const uint n = e / rowLen, k = e % rowLen, H = N / 2u, G = gluBlock;
     const uint b = n / (2u * G), w = n % (2u * G);
     const uint src = (w < G) ? G * b + w : H + G * b + w - G;
 
-    if (typeW == DTYPE_F32)      bD_f32[e] = bW_f32[src * K + k];
-    else if (typeW == DTYPE_F16) bD_f16[e] = bW_f16[src * K + k];
-    else if (k < rowWords)       bD_i32[n * rowWords + k] = bW_i32[src * rowWords + k];
+    if (dtypeW == DTYPE_F32)      bD_f32[e] = bW_f32[src * K + k];
+    else if (dtypeW == DTYPE_F16) bD_f16[e] = bW_f16[src * K + k];
+    else if (k < rowWords)        bD_i32[n * rowWords + k] = bW_i32[src * rowWords + k];
     else   // a scale: each buffer ends with its own
     {
         const uint block = k - rowWords;

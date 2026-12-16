@@ -11,15 +11,13 @@ static void bindGroupNorm(nb::module_& m)
         m,
         "GroupNormNode",
         "Group normalization over [..., C, H, W]: out0 = activation(scale[c] * (in0 - "
-        "mean) * rsqrt(var + eps) + shift[c]) + residual, the statistics taken "
+        "mean) * rsqrt(var + eps) + shift[c] + residual), the statistics taken "
         "per sample over each of `groups` consecutive channel groups (C must be a "
         "multiple of groups). `scale` and `shift` are [C] parameters, or inputs "
         "once wired from upstream; shift applies when it is set or wired. The "
-        "`residual` input applies when wired, added after the activation or "
-        "before it per residual_order. in_place makes out0 the input itself.",
+        "`residual` input applies when wired. in_place makes out0 the input itself.",
         required("groups", &C::groups).check(atLeast(1u), "must be >= 1"),
         field("eps", &C::eps),
-        field("residual_order", &C::residualOrder),
         field("act_type", &C::actType),
         field("in_place", &C::inPlace));
 }

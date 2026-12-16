@@ -64,13 +64,6 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
         tag(*norm, "Language.RmsNorm");
     tag(actionDecoder.finalNorm, "Action.RmsNorm");
 
-    // The expert's gated residuals, EleAffine in place of Gemma's folded adds.
-    for (auto& b : actionDecoder.blocks)
-    {
-        tag(b.fma1, "Action.EleAffine");
-        tag(b.fma2, "Action.EleAffine");
-    }
-
     tag(promptEmbed, "Language.Embedding");
     tag(actionProj, "Action.ActionProj");
     tag(condTable, "Action.CyclicTableReader");

@@ -344,7 +344,7 @@ private:
             sync();
             positions_.clear();
         }
-        // The position rows are patchEmbed's residual, so they take its output dtype.
+        // The position rows are patchEmbed's shift, so they take its output dtype.
         auto [it, added] = positions_.try_emplace(grid_);
         if (added)
             it->second =

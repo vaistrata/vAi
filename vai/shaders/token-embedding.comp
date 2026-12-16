@@ -4,12 +4,12 @@
        O[n, d] = scale * W[tokenIds[n], d]                          (hasPosEmbed = 0)
        O[n, d] = scale * W[tokenIds[n], d] + posW[kvCacheCount + n, d]  (= 1)
 
- - W        : [V, D], float (typeW) or quantized (quantize, quantize_io.h),
+ - W        : [V, D], float (dtypeW) or quantized (quantize, quantize_io.h),
               dequantized as read
  - posW     : [M, D]   (only read when hasPosEmbed = 1)
  - tokenIds : [..., T] (raw uint32; the leading axes are more sequences)
  - O        : [..., T, D]
- - O (typeO) and W / posW (typeW) are fp32 or fp16, accessed through
+ - O (dtypeO) and W / posW (dtypeW) are fp32 or fp16, accessed through
    same-binding buffer aliases.
  - dispatch : (ceil(D / 32), ceil(rows / 4)) workgroups
 =============================================================================*/
@@ -24,8 +24,8 @@ layout(local_size_x = 32, local_size_y = 4) in;
 layout(constant_id = 0) const uint hasPosEmbed = 0;   // 0: token only, 1: token + positional
 layout(constant_id = 1) const uint batched = 0;       // 0: one sequence, so n is the position
 layout(constant_id = 2) const uint V = 0;             // rows of W: where a quantized W's scales start
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0;  // float W / posW dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0;  // float W / posW dtype
 layout(constant_id = SPEC_ID_QUANTIZE) const uint quantize = DTYPE_NONE;  // W's quantized dtype (DTYPE_NONE: float)
 
 layout(set = 0, binding = 0) buffer O_BUF_F32    { float bO_f32[]; };      // embedding [..., T, D]
@@ -53,10 +53,10 @@ float readW(uint i)
 {
     if (IS_QUANTIZED(quantize))
         return READ_QUANT(quantize, bW_i32, i) * float(bW_f16[SCALE_INDEX(bW_f16, V, D, i)]);
-    return (typeW == DTYPE_F32) ? bW_f32[i] : float(bW_f16[i]);
+    return (dtypeW == DTYPE_F32) ? bW_f32[i] : float(bW_f16[i]);
 }
-float readPosW(uint i) { return (typeW == DTYPE_F32) ? bPosW_f32[i] : float(bPosW_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readPosW(uint i) { return (dtypeW == DTYPE_F32) ? bPosW_f32[i] : float(bPosW_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 void main()
 {

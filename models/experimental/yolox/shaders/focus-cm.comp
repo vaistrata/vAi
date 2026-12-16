@@ -24,16 +24,16 @@ layout(constant_id = 4) const uint sgMSize = 16u;
 layout(constant_id = 5) const uint sgNSize = 16u;
 layout(constant_id = 6) const bool rowAlignedInput = false;
 layout(constant_id = 7) const bool sharedInputPatch = false;
-layout(constant_id = SPEC_ID_TYPE_CI) const uint CI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_CO) const uint CO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_HI) const uint HI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_HO) const uint HO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_WI) const uint WI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_WO) const uint WO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = DTYPE_F32;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = DTYPE_F32;
-layout(constant_id = SPEC_ID_TYPE_P) const uint typeP = DTYPE_F32;
-layout(constant_id = SPEC_ID_TYPE_ACC) const uint typeAcc = DTYPE_F32;
+layout(constant_id = SPEC_ID_CONV_CI) const uint CI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_CO) const uint CO_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_HI) const uint HI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_HO) const uint HO_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_WI) const uint WI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_WO) const uint WO_SPEC = 0u;
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = DTYPE_F32;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = DTYPE_F32;
+layout(constant_id = SPEC_ID_DTYPE_P) const uint dtypeP = DTYPE_F32;
+layout(constant_id = SPEC_ID_DTYPE_ACC) const uint dtypeAcc = DTYPE_F32;
 layout(constant_id = SPEC_ID_HAS_SCALE) const uint hasScale = 1u;
 layout(constant_id = SPEC_ID_HAS_BIAS) const uint hasBias = 1u;
 
@@ -63,8 +63,8 @@ const uint patchWidth = 2u * wgNSize + 4u;
 const uint patchElements = 18u * patchWidth;
 
 // Keep inactive shared allocations 16-byte-sized for cooperative-matrix alignment.
-shared float Cs32[sharedInputPatch ? 4u : (typeAcc == DTYPE_F32 ? sgCount * CM_TILE_ELEMS : CM_TILE_ELEMS)];
-shared float16_t Cs16[!sharedInputPatch && typeAcc == DTYPE_F16 ? sgCount * CM_TILE_ELEMS : 8u];
+shared float Cs32[sharedInputPatch ? 4u : (dtypeAcc == DTYPE_F32 ? sgCount * CM_TILE_ELEMS : CM_TILE_ELEMS)];
+shared float16_t Cs16[!sharedInputPatch && dtypeAcc == DTYPE_F16 ? sgCount * CM_TILE_ELEMS : 8u];
 shared float16_t Bs[panelK * wgNSize];
 shared float16_t inputPatch[sharedInputPatch ? patchElements : 8u];
 
@@ -80,18 +80,18 @@ uint outputBase() { return batched ? gl_WorkGroupID.z * pc.co * pc.ho * pc.wo : 
 float readI(uint index)
 {
     index += inputBase();
-    return typeI == DTYPE_F32 ? bI_f32[index] : float(bI_f16[index]);
+    return dtypeI == DTYPE_F32 ? bI_f32[index] : float(bI_f16[index]);
 }
 float readBias(uint c)
 {
     if (hasBias == 0u) return 0.0;
-    return typeP == DTYPE_F32 ? bBias_f32[c] : float(bBias_f16[c]);
+    return dtypeP == DTYPE_F32 ? bBias_f32[c] : float(bBias_f16[c]);
 }
-float readScale(uint c) { return typeP == DTYPE_F32 ? bScale_f32[c] : float(bScale_f16[c]); }
+float readScale(uint c) { return dtypeP == DTYPE_F32 ? bScale_f32[c] : float(bScale_f16[c]); }
 void writeO(uint index, float value)
 {
     index += outputBase();
-    if (typeO == DTYPE_F32) bO_f32[index] = value;
+    if (dtypeO == DTYPE_F32) bO_f32[index] = value;
     else bO_f16[index] = float16_t(value);
 }
 
@@ -189,7 +189,7 @@ void runSharedInputPatch()
         if (uint(y) < 2u * Ho && uint(x) < 2u * Wo)
         {
             const uint index = inputBase() + ((row / 6u) * (2u * Ho) + uint(y)) * (2u * Wo) + uint(x);
-            value = typeI == DTYPE_F32
+            value = dtypeI == DTYPE_F32
                 ? f16vec2(bI_f32[index], bI_f32[index + 1u])
                 : bI_2f16[index / 2u];
         }
@@ -241,7 +241,7 @@ void runSharedInputPatch()
     [[unroll]]
     for (int element = 0; element < acc.length(); element++)
         acc[element] = applyActivation(fma(acc[element], s[element], b[element]));
-    if (typeO == DTYPE_F32)
+    if (dtypeO == DTYPE_F32)
         coopMatStore(acc, bO_f32, outputBase() + m0 * N + n0, N, gl_CooperativeMatrixLayoutRowMajor);
     else
     {
@@ -278,7 +278,7 @@ void main()
     const uint n0 = wgIdN * wgNSize + sgIdN * sgNSize;
     const uint mTile = m0 / 16u;
 
-    if (typeAcc == DTYPE_F16)
+    if (dtypeAcc == DTYPE_F16)
     {
         accMat16 acc = accMat16(float16_t(0.0));
         for (uint panelBase = 0u; panelBase < paddedK; panelBase += panelK)

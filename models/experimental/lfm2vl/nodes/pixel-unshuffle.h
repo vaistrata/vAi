@@ -76,8 +76,8 @@ inline void PixelUnshuffle::prepare()
         pipeParams_ = p;
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_LFM2VL_SHADER_OUTPUT_DIR, "pixel-unshuffle", {
-            eva::constant_id<SPEC_ID_TYPE_O>(p.oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype),   // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(p.oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype),   // dtypeI
         });
         // clang-format on
         if (!descSet_)

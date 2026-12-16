@@ -150,9 +150,9 @@ inline void Expand::prepare()
         pipeParams_ = p;
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_DA3_SHADER_OUTPUT_DIR, "expand", {
-            eva::constant_id<0>(rank),                  // rank
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype)    // typeI
+            eva::constant_id<0>(rank),                   // rank
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)    // dtypeI
         });
         // clang-format on
         if (!descSet_)

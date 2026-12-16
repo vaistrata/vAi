@@ -88,8 +88,8 @@ inline Activation::Activation(Config config)
 layout(local_size_x = 256) in;
 
 layout(constant_id = 0) const uint inPlace = 0;   // 0: separate out, 1: in-place
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I (input) dtype
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -98,9 +98,9 @@ layout(set = 0, binding = 1) buffer I_BUF_F16 { float16_t bI_f16[]; };
 
 layout(push_constant) uniform PushConstants { uint N; };
 
-float readI(uint i) { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
-float readO(uint i) { return (typeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readI(uint i) { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+float readO(uint i) { return (dtypeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 void main()
 {
@@ -147,8 +147,8 @@ inline void Activation::prepare()
         pipeParams = p;
         pipe = pipelinePool().request("activation", {
             eva::constant_id<0>(config_.inPlace ? 1u : 0u),      // inPlace
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),    // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),            // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),           // dtypeI
             eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)   // actType
         });
         if (!descSet)
@@ -186,8 +186,8 @@ inline void Activation::prepare()
 | `descSet.write({outBuf, inBuf})`의 첫 버퍼 | `set = 0, binding = 0`: 출력 |
 | 같은 목록의 두 번째 버퍼 | `set = 0, binding = 1`: 입력 |
 | `constant_id<0>(...)` | `constant_id = 0`: 제자리 연산 여부 |
-| `constant_id<SPEC_ID_TYPE_O>(...)` | `constant_id = SPEC_ID_TYPE_O`: 출력 dtype |
-| `constant_id<SPEC_ID_TYPE_I>(...)` | `constant_id = SPEC_ID_TYPE_I`: 입력 dtype |
+| `constant_id<SPEC_ID_DTYPE_O>(...)` | `constant_id = SPEC_ID_DTYPE_O`: 출력 dtype |
+| `constant_id<SPEC_ID_DTYPE_I>(...)` | `constant_id = SPEC_ID_DTYPE_I`: 입력 dtype |
 | `constant_id<SPEC_ID_ACT_TYPE>(...)` | `common/activation.h`의 `actType`: 활성화 함수 |
 | 푸시 상수의 `uint32_t N` | `PushConstants`의 `uint N` |
 
@@ -307,9 +307,10 @@ if (caching)
 
 ```cpp
 addSlot("bias", NodeSlot::PersistentOrInput);
-addSlot("residual", NodeSlot::Input);
+addSlot("scale", NodeSlot::PersistentOrInput);
+addSlot("shift", NodeSlot::Input);
 
-bool hasResidual() const { return (*this)["residual"].validShape(); }
+bool hasShift() const { return (*this)["shift"].validShape(); }
 ```
 
 ### 6.2 제자리 연산

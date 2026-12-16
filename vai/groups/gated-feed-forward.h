@@ -9,14 +9,14 @@ namespace vai::group {
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // GatedFeedForward - gated MLP, one projection feeding both GLU halves
-// Input: in0 [..., inDim], optional residual [..., outDim]
+// Input: in0 [..., inDim], optional shift [..., outDim], optional scale [outDim] (out's)
 // Output: out0 [..., outDim] = out(activation(gate(in0)) * value(in0))
 //
 // Gate and value come out of ONE projection over the concatenated weights, so
 // the hidden width is doubled once rather than projected twice. activation
 // names the GLU variant — silu: SwiGLU, gelu: GEGLU.
 //
-// A wired "residual", the block's skip, folds its add into the output projection.
+// A wired "shift", the block's skip, folds its add into the output projection.
 // A block that normalizes its branch output has to add outside instead, and
 // leaves it unwired.
 //
@@ -54,7 +54,8 @@ struct GatedFeedForward : public vai::NodeGroup
         // clang-format on
 
         defineSlot("in0", gateValue.slot("in0"));
-        defineSlot("residual", out.slot("residual"));
+        defineSlot("shift", out.slot("shift"));
+        defineSlot("scale", out.slot("scale"));
         defineSlot("out0", out.slot("out0"));
     }
 };

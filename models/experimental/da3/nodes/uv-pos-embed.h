@@ -88,7 +88,7 @@ inline void UvPosEmbed::prepare()
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_DA3_SHADER_OUTPUT_DIR, "uv-pos-embed", {
             eva::constant_id<SPEC_ID_ALIGNED>(p.aligned ? 1u : 0u),   // aligned
-            eva::constant_id<SPEC_ID_TYPE_O>(p.oDtype)                // typeO
+            eva::constant_id<SPEC_ID_DTYPE_O>(p.oDtype)               // dtypeO
         });
         // clang-format on
         if (!descSet_)

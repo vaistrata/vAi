@@ -53,8 +53,8 @@ struct EncoderBlock : public vai::NodeGroup
     , norm2({ .eps = config.normEps, .inPlace = true })
     {
         // clang-format off
-        input -            mhAttn - norm1 -            ffn - norm2;
-        input - "residual"/mhAttn;  norm1 - "residual"/ffn;
+        input -         mhAttn - norm1 -         ffn - norm2;
+        input - "shift"/mhAttn;  norm1 - "shift"/ffn;
         // clang-format on
 
         defineSlot("in0", input.slot("in0"));

@@ -9,7 +9,7 @@
  - n runs in tileSize x tileSize tiles, raster within a tile and across tiles,
    as Rope's POS_GRID2D reads it; tileSize 1 is plain raster order.
  - gridW (Gw) is a push constant; Gh = N / Gw.
- - O (typeO) and T (typeW) are fp32 or fp16 through same-binding buffer
+ - O (dtypeO) and T (dtypeW) are fp32 or fp16 through same-binding buffer
    aliases; the sample is fp32.
  - Dispatch (host): dispatch2(D, rows), x one element of a row, y one patch row.
 =============================================================================*/
@@ -20,9 +20,9 @@
 
 layout(local_size_x = 64) in;
 
-layout(constant_id = 0) const uint tileSize = 1u;            // patch order; 1 = raster
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;   // O (in place) dtype
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0;   // T (table) dtype
+layout(constant_id = 0) const uint tileSize = 1u;              // patch order; 1 = raster
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;   // O (in place) dtype
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0;   // T (table) dtype
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };   // O [rows, D], rows = B * N
 layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -38,9 +38,9 @@ layout(push_constant) uniform PushConstants {
     uint gridW;   // patches per grid row, Gw
 };
 
-float readO(uint i)          { return (typeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
-float readT(uint i)          { return (typeW == DTYPE_F32) ? bT_f32[i] : float(bT_f16[i]); }
+float readO(uint i)          { return (dtypeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readT(uint i)          { return (dtypeW == DTYPE_F32) ? bT_f32[i] : float(bT_f16[i]); }
 
 // Grid index i of G along one axis -> the two table entries around it and the
 // weight of the upper one, corners aligned.

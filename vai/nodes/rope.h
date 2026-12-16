@@ -142,8 +142,8 @@ inline void Rope::prepare()
         const auto& section = config_.cfg.mropeSection;
         // clang-format off
         pipe = pipelinePool().request("rope", {
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),           // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),   // dtypeI
             eva::constant_id<SPEC_ID_ROPE_POS_TYPE>((uint32_t) config_.cfg.posType),
             eva::constant_id<SPEC_ID_ROPE_SECTION_H>(section[1]),
             eva::constant_id<SPEC_ID_ROPE_SECTION_W>(section[2]),

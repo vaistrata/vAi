@@ -63,8 +63,8 @@ inline void Add::prepare()
         pipeParams = p;
         // clang-format off
         pipe = pipelinePool().request("add", {
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype)            // typeI (in0 & in1)
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)           // dtypeI (in0 & in1)
         });
         // clang-format on
         if (!descSet)

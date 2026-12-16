@@ -9,33 +9,33 @@
 #define DTYPE_Q8 3u   // Dtype::Qint8
 #define DTYPE_Q4 4u   // Dtype::Qint4
 
-// Shape specialization constants: 30-36.
-#define SPEC_ID_TYPE_CI 30
-#define SPEC_ID_TYPE_CO 31
-#define SPEC_ID_TYPE_HI 32
-#define SPEC_ID_TYPE_HO 33
-#define SPEC_ID_TYPE_WI 34
-#define SPEC_ID_TYPE_WO 35
-#define SPEC_ID_TYPE_N 36
+// Convolution shape specialization constants: 30-36.
+#define SPEC_ID_CONV_CI 30
+#define SPEC_ID_CONV_CO 31
+#define SPEC_ID_CONV_HI 32
+#define SPEC_ID_CONV_HO 33
+#define SPEC_ID_CONV_WI 34
+#define SPEC_ID_CONV_WO 35
+#define SPEC_ID_CONV_N 36
 
 // Common data-path specialization constants: 100-105.
-#define SPEC_ID_TYPE_O 100
-#define SPEC_ID_TYPE_I 101
-#define SPEC_ID_TYPE_W 102
+#define SPEC_ID_DTYPE_O 100
+#define SPEC_ID_DTYPE_I 101
+#define SPEC_ID_DTYPE_W 102
 #define SPEC_ID_ALIGNED 103
-#define SPEC_ID_TYPE_P 104
-#define SPEC_ID_TYPE_ACC 105
+#define SPEC_ID_DTYPE_P 104
+#define SPEC_ID_DTYPE_ACC 105
 
-// Common operation specialization constants: 110+.
+// Common operation specialization constants: 110-122.
 #define SPEC_ID_ACT_TYPE 110
-#define SPEC_ID_HAS_SCALE 111
-#define SPEC_ID_HAS_BIAS 112
-// The Linear kernels' epilogue (common/linear-store.h): 113-118.
-#define SPEC_ID_BIAS_ELEMS 113
-#define SPEC_ID_TYPE_B 114
-#define SPEC_ID_HAS_RESIDUAL 115
-#define SPEC_ID_RESIDUAL_ELEMS 116
-#define SPEC_ID_SCALE_BITS 118
+#define SPEC_ID_HAS_BIAS 111
+#define SPEC_ID_MOD_BIAS 112
+#define SPEC_ID_DTYPE_BIAS 113
+#define SPEC_ID_HAS_SHIFT 114
+#define SPEC_ID_MOD_SHIFT 115
+#define SPEC_ID_HAS_SCALE 116
+#define SPEC_ID_MOD_SCALE 117
+#define SPEC_ID_DTYPE_SCALE 118
 // RoPE (common/rope_mixin.h): 119-122.
 #define SPEC_ID_ROPE_POS_TYPE 119
 #define SPEC_ID_ROPE_SECTION_H 120

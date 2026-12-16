@@ -26,7 +26,7 @@
 
 layout(local_size_x = 256) in;
 
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0;
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0;
 layout(constant_id = 0) const uint weightLayout = 1;   // LAYOUT_* below
 
 // weightLayout (= Linear::WeightLayout)
@@ -94,6 +94,6 @@ void main()
     }
     float16_t value = 0.0hf;
     if (n < N && k < K)
-        value = typeW == DTYPE_F32 ? float16_t(wF32[n * K + k]) : wF16[n * K + k];
+        value = dtypeW == DTYPE_F32 ? float16_t(wF32[n * K + k]) : wF16[n * K + k];
     dst[offset] = value;
 }

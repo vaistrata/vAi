@@ -76,7 +76,7 @@ catTokens - decoder - lmHead - topkSampling - output("nextTokenId");
 #### VisionEncoder
 
 SigLIP2 타워와 커넥터를 묶은 그룹으로, [`groups/vision-encoder.h`](../../../models/experimental/lfm2vl/groups/vision-encoder.h)에 있습니다.
-`patchEmbed`는 `processing.h`가 잘라 둔 패치 행에 적용하는 `Linear`이며, 위치 임베딩 행을 residual(`position` 슬롯)로 받습니다.
+`patchEmbed`는 `processing.h`가 잘라 둔 패치 행에 적용하는 `Linear`이며, 위치 임베딩 행을 shift(`position` 슬롯)로 받습니다.
 
 ```cpp
 patchEmbed - encoder - connector;   // [N, 768] -> [N, Dv] -> [N, Dv] -> [N / 4, D]
@@ -94,8 +94,8 @@ unshuffle - linear1 - linear2;   // [gh * gw, C] -> [(gh / 2) * (gw / 2), 4C] ->
 mixer가 `[B | C | x]` 세 블록으로 투영하고, `node::ShortConv`가 `C * conv(B * x)`를 커널 하나로 계산합니다.
 
 ```cpp
-input - norm1 -    mixer - lastRow - norm2 -    ffn;
-input - "residual"/mixer - lastRow - "residual"/ffn;
+input - norm1 - mixer - lastRow - norm2 - ffn;
+input - "shift"/mixer - lastRow - "shift"/ffn;
 ```
 
 #### Decoder

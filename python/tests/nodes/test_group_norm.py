@@ -26,11 +26,7 @@ def test_group_norm_no_shift_batched():
 
 def test_group_norm_activation_residual():
     check_node(
-        lambda: nodes.GroupNormNode(
-            groups=4,
-            residual_order=pyvai.ResidualOrder.BEFORE_ACTIVATION,
-            act_type=pyvai.ActType.RELU,
-        ),
+        lambda: nodes.GroupNormNode(groups=4, act_type=pyvai.ActType.RELU),
         {"in0": (8, 4, 4), "residual": (8, 4, 4)},
         lambda in0, residual, scale, shift: ACTIVATIONS["RELU"](
             F.group_norm(in0[None], 4, scale, shift, 1e-5)[0] + residual

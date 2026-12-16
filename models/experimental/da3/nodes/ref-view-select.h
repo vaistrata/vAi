@@ -92,8 +92,8 @@ inline void RefViewSelect::prepare()
         pipeParams_ = p;
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_DA3_SHADER_OUTPUT_DIR, "ref-view-select", {
-            eva::constant_id<0>(uint32_t(strategy)),   // strategy
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype)   // typeI
+            eva::constant_id<0>(uint32_t(strategy)),    // strategy
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)   // dtypeI
         });
         // clang-format on
         if (!descSet_)

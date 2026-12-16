@@ -2,9 +2,9 @@
  linear-slab.comp: slab (1D) output decomposition, for M <= 8
      (ported from the ggml/llama.cpp Vulkan mul_mat_vec kernel)
 
-     O[j, n] = s * activation( sum_k I[j, k] * W[n, k] + B[j, n] ) + R[j, n]
+     O[j, n] = scale[j, n] * activation( sum_k I[j, k] * W[n, k] + bias[j, n] ) + shift[j, n]
 
- glu = G > 0 (Linear's GLU; wgN == 2, no bias / residual / scale): W's rows come
+ glu = G > 0 (Linear's GLU; wgN == 2, no bias / shift / scale): W's rows come
  gate and up in blocks of G (linear-glu-rows; adjacent pairs for G = 1), and
  rowOf() gives a workgroup the gate row and the up row of output n0 / 2 as its
  two outputs; O is [M, N / 2]:
@@ -16,13 +16,13 @@
  (wgSize > sgSize) folds the per-subgroup sums through shared memory
  (ggml SUBGROUP / HYBRID).
 
- - O [M, N] (typeO), I [M, K] (typeI), W [N, K] (typeW) and bias (typeB) are
+ - O [M, N] (dtypeO), I [M, K] (dtypeI), W [N, K] (dtypeW) and bias (dtypeBias) are
    fp32 or fp16 via same-binding buffer aliases; accumulation is fp32.
  - A quantized W (IS_QUANTIZED(quantize)): a K_PER_ITER chunk takes its block's
    scale (quantize_io.h). Always aligned (K % 32 == 0); the host picks wgN.
- - bias B (typeB) is [N] or [M, N]; residual R
-   (typeO) is [M, N]. A [M, N] operand may be shorter rows that repeat over M
-   (biasElems / residualElems).
+ - bias (dtypeBias) and scale (dtypeScale) are [N] or [M, N]; shift (dtypeO) is
+   [M, N]. A [M, N] operand may be shorter rows that repeat over M
+   (modBias / modScale / modShift).
  - M is a spec constant, not a push constant: one W stream feeds M dot chains.
  - aligned == 1 (K % K_PER_ITER == 0): direct vec4 loads, no masking.
    aligned == 0: scalar-composed loads, K-tail masked on the last iteration.
@@ -48,16 +48,19 @@ layout(constant_id = 1) const uint sgSize = 32;   // pinned subgroup size (host 
 layout(constant_id = 2) const uint M      = 1;    // flattened batch = this workgroup's M extent (ggml NUM_COLS)
 layout(constant_id = 3) const uint wgN    = 1;    // N positions per workgroup (ggml NUM_ROWS)
 layout(constant_id = 4) const uint hasBias = 0;        // 1: bias[N] or bias[M, N]
-layout(constant_id = 5) const uint biasElems = 0;      // 0 covers O; else the bias block repeats
-layout(constant_id = 6) const uint hasResidual = 0;    // 1: residual[M, N]
-layout(constant_id = 7) const uint residualElems = 0;  // 0: the residual covers O; else it repeats
-layout(constant_id = 9) const uint typeB = 0;          // bias dtype
+layout(constant_id = 5) const uint modBias = 0;        // 0 covers O; else the bias block repeats
+layout(constant_id = 6) const uint hasShift = 0;       // 1: shift[N] or shift[M, N]
+layout(constant_id = 7) const uint modShift = 0;       // 0 covers O; else the shift block repeats
+layout(constant_id = 9) const uint dtypeBias = 0;      // bias dtype
 layout(constant_id = 10) const uint glu = 0;           // G > 0: O = activation(gate) * up (see above)
 layout(constant_id = 11) const uint weightLayout = 0;  // LAYOUT_* below
+layout(constant_id = 12) const uint hasScale = 0;      // 1: scale[N] or scale[M, N]
+layout(constant_id = 13) const uint modScale = 0;      // 0 covers O; else the scale block repeats
+layout(constant_id = 14) const uint dtypeScale = 0;    // scale dtype
 
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0;  // W (weight) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0;  // W (weight) dtype
 layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 1;  // 1: K % K_PER_ITER == 0, 0: masked K tail
 layout(constant_id = SPEC_ID_QUANTIZE) const uint quantize = DTYPE_NONE;  // W's quantized dtype (DTYPE_NONE: float)
 
@@ -81,27 +84,31 @@ layout(set = 0, binding = 2) readonly buffer W_BUF_I32   { int bW_i32[]; };     
 layout(set = 0, binding = 3) readonly buffer BIAS_BUF_32 { float bBias_f32[]; };
 layout(set = 0, binding = 3) readonly buffer BIAS_BUF_16 { float16_t bBias_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
-layout(set = 0, binding = 4) readonly buffer R_BUF_F32 { float bR_f32[]; };
-layout(set = 0, binding = 4) readonly buffer R_BUF_F16 { float16_t bR_f16[]; };
+layout(set = 0, binding = 4) readonly buffer SHIFT_BUF_F32 { float bShift_f32[]; };
+layout(set = 0, binding = 4) readonly buffer SHIFT_BUF_F16 { float16_t bShift_f16[]; };
+//////////////////////////////////////////////////////////////////////////////
+layout(set = 0, binding = 5) readonly buffer S_BUF_F32 { float bS_f32[]; };
+layout(set = 0, binding = 5) readonly buffer S_BUF_F16 { float16_t bS_f16[]; };
 
 layout(push_constant) uniform PushConstants {
     uint K;
     uint N;
-    float scalarScale;   // s
 };
 
-float readI(uint i)    { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
-vec4  readI4(uint i4)  { return (typeI == DTYPE_F32) ? bI_4f32[i4] : vec4(bI_4f16[i4]); }
+float readI(uint i)    { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+vec4  readI4(uint i4)  { return (dtypeI == DTYPE_F32) ? bI_4f32[i4] : vec4(bI_4f16[i4]); }
 float readWScale(uint e) { return IS_QUANTIZED(quantize) ? float(bW_f16[SCALE_INDEX(bW_f16, N, K, e)]) : 1.0; }
 
-float readW(uint i)    { return (typeW == DTYPE_F32) ? bW_f32[i] : float(bW_f16[i]); }
-vec4  readW4(uint i4)  { return (typeW == DTYPE_F32) ? bW_4f32[i4] : vec4(bW_4f16[i4]); }
+float readW(uint i)    { return (dtypeW == DTYPE_F32) ? bW_f32[i] : float(bW_f16[i]); }
+vec4  readW4(uint i4)  { return (dtypeW == DTYPE_F32) ? bW_4f32[i4] : vec4(bW_4f16[i4]); }
 // Each operand's element for output index i (row-major over [M, N]).
-uint biasIdx(uint i)     { return (biasElems == 0u) ? i : i % biasElems; }
-uint residualIdx(uint i) { return (residualElems == 0u) ? i : i % residualElems; }
-float readBias(uint i) { return (hasBias == 0u) ? 0.0 : ((typeB == DTYPE_F32) ? bBias_f32[biasIdx(i)] : float(bBias_f16[biasIdx(i)])); }
-float readR(uint i)    { return (hasResidual == 0u) ? 0.0 : ((typeO == DTYPE_F32) ? bR_f32[residualIdx(i)] : float(bR_f16[residualIdx(i)])); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+uint biasIdx(uint i)     { return (modBias == 0u) ? i : i % modBias; }
+uint scaleIdx(uint i)    { return (modScale == 0u) ? i : i % modScale; }
+uint shiftIdx(uint i)    { return (modShift == 0u) ? i : i % modShift; }
+float readBias(uint i)  { return (hasBias == 0u) ? 0.0 : ((dtypeBias == DTYPE_F32) ? bBias_f32[biasIdx(i)] : float(bBias_f16[biasIdx(i)])); }
+float readS(uint i)     { return (hasScale == 0u) ? 1.0 : ((dtypeScale == DTYPE_F32) ? bS_f32[scaleIdx(i)] : float(bS_f16[scaleIdx(i)])); }
+float readShift(uint i) { return (hasShift == 0u) ? 0.0 : ((dtypeO == DTYPE_F32) ? bShift_f32[shiftIdx(i)] : float(bShift_f16[shiftIdx(i)])); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 // One K_PER_ITER-wide read at row-relative offset k0: a direct vec4 when
 // aligned, scalar-composed otherwise. The K-tail mask runs on the last
@@ -193,8 +200,8 @@ void dotKChunk(inout float sums[M][wgN], const uint wBase[wgN],
 shared float tmpsh[M][wgN][wgSize / sgSize];
 
 // The nCount outputs starting at N position n0: accumulate this thread's K
-// chunks, fold the workgroup's partials, and store with bias / activation / the
-// residual applied. nCount is wgN for full groups and a runtime remainder for
+// chunks, fold the workgroup's partials, and store with bias / activation / scale /
+// shift applied. nCount is wgN for full groups and a runtime remainder for
 // the short last one (see main).
 void computeOutputs(const uint n0, const uint nCount)
 {
@@ -282,7 +289,7 @@ void computeOutputs(const uint n0, const uint nCount)
         }
     }
 
-    // Store: thread 0 adds the bias, applies the activation and folds the residual in.
+    // Store: thread 0 adds the bias, applies the activation and the scale, and adds the shift.
     if (tid != 0) return;
     if (glu != 0u)
     {
@@ -296,8 +303,7 @@ void computeOutputs(const uint n0, const uint nCount)
         {
             const uint idx = j * N + n0 + n;
             const float acc = sums[j][n] + readBias(idx);
-            const float r = readR(idx);
-            writeO(idx, scalarScale * applyActivation(acc) + r);
+            writeO(idx, readS(idx) * applyActivation(acc) + readShift(idx));
         }
     }
 }

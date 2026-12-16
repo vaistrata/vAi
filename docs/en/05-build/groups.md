@@ -10,15 +10,16 @@ For a GPU computation that existing nodes cannot express, write a [node and kern
 
 The `decoder` of the [Llama model](../../../models/production/llama3/net.h) contains Transformer blocks, and the `ffn` of each block is a [GatedFeedForward](../../../vai/groups/gated-feed-forward.h). It performs a SwiGLU computation on the normalized input and adds the residual input.
 
-The default path in this page is the configuration Llama uses: built with `fuseGlu = true` and with `residual` connected. Distinguish the group's own default configuration values from the values the model passes.
+The default path in this page is the configuration Llama uses: built with `fuseGlu = true` and with `shift` connected. Distinguish the group's own default configuration values from the values the model passes.
 
 | Exposed slot | Value and shape | Internal slot |
 |---|---|---|
 | `in0` | FFN input `[..., inDim]` | `gateValue.in0` |
-| `residual` | Value to add. In the default example, `[..., outDim]`, the same as the output | `out.residual` |
+| `shift` | Value to add. In the default example, `[..., outDim]`, the same as the output | `out.shift` |
+| `scale` | Value to multiply by, `[outDim]`. Not used in the default example | `out.scale` |
 | `out0` | Sum of the FFN result and the residual `[..., outDim]` | `out.out0` |
 
-`...` denotes the leading axes that are preserved. Llama uses the embedding size for `inDim` and `outDim`. The residual input's dtype must match the output, and more general shape conditions follow the checks in [Linear](../../../vai/nodes/linear.h). The group's output dtype follows the output settings of its internal nodes.
+`...` denotes the leading axes that are preserved. Llama uses the embedding size for `inDim` and `outDim`. The shift input's dtype must match the output, and more general shape conditions follow the checks in [Linear](../../../vai/nodes/linear.h). The group's output dtype follows the output settings of its internal nodes.
 
 <a id="2-distinguish-configuration-values-from-structural-differences"></a>
 
@@ -84,7 +85,8 @@ struct GatedFeedForward : public vai::NodeGroup
             gateValue - gatedMul - out;
 
         defineSlot("in0", gateValue.slot("in0"));
-        defineSlot("residual", out.slot("residual"));
+        defineSlot("shift", out.slot("shift"));
+        defineSlot("scale", out.slot("scale"));
         defineSlot("out0", out.slot("out0"));
     }
 };
@@ -102,11 +104,11 @@ The parent determines the group's configuration and input paths. The following i
 
 ```cpp
 norm2 - ffn;
-gate/"then" - "residual"/ffn;
+gate/"then" - "shift"/ffn;
 defineSlot("out0", ffn.slot("out0"));
 ```
 
-The normalized value goes into `in0`, and the value from the residual path goes into `residual`. The parent group's output refers to `ffn.out0`. If `residual` is not connected, `out` does not add a residual.
+The normalized value goes into `in0`, and the value from the residual path goes into `shift`. The parent group's output refers to `ffn.out0`. If `shift` is not connected, `out` does not add a residual.
 
 Before execution, fill the weights of the internal nodes. The Llama loader concatenates the gate and value weights in that order into `gateValue["weight"]` and puts the output projection weights into `out["weight"]`. The [model's weight loader](models.md#3-write-the-weight-loader) handles this mapping.
 
@@ -186,7 +188,7 @@ splitQ - normQ - "Q"/attn;
 
 If `normQ` holds a node, the path goes through it; if it is empty, the preceding and following slots are connected directly. This path is fixed when the group is constructed.
 
-An input that applies only when connected is exposed unconditionally. The `residual` of `GatedFeedForward` is always exposed, and `out` adds the residual only when the parent connects it. Whether GLU is fused changes only the connection path.
+An input that applies only when connected is exposed unconditionally. The `shift` of `GatedFeedForward` is always exposed, and `out` adds it only when the parent connects it. Whether GLU is fused changes only the connection path.
 
 ### 5.4 Input branching
 
@@ -284,7 +286,7 @@ If the group contains a node that needs an external buffer or state, give the gr
 
 Put the group in a small test model and compare it with a reference computation using the same inputs and weights.
 
-- Check that each exposed name refers to the intended internal slot. Check conditional slots such as `residual` for each configuration.
+- Check that each exposed name refers to the intended internal slot. Check conditional slots such as `shift` for each configuration.
 - Use supported shapes and dtypes, and check that the conditions of each pair of connected operations match.
 - For GatedFeedForward, check the order of residual addition and activation, and the order of the gate and value weights. Compare the fused and unfused results within a tolerance suited to the dtype.
 - Check with and without optional members, with one and with several repeated blocks, and with the separate settings of the last block.

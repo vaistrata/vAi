@@ -3,7 +3,7 @@
   Input : 6×6
   filter: 3×3
   Output: 4×4
- typeW selects transform precision; typeI selects input storage.
+ dtypeW selects transform precision; dtypeI selects input storage.
  Bindings: O=0, I=1.
  Dispatch covers pc.ci*Winograd tiles in x, z=pc.batch images.
  Per image, O holds 36 * pc.ci * storage tiles.
@@ -19,8 +19,8 @@
 
 layout(local_size_x = 128) in;
 
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0u;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0u;
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0u;
 layout(constant_id = 3) const bool tileMajor = false;
 
 layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float bO_f32[]; };
@@ -93,7 +93,7 @@ float readInputF(int h, int w, uint c, uint hi, uint wi)
         return 0.0;
 
     uint index = imageInputBase + (c * hi + uint(h)) * wi + uint(w);
-    return typeI == DTYPE_F32
+    return dtypeI == DTYPE_F32
         ? bI_f32[index]
         : float(bI_f16[index]);
 }
@@ -104,7 +104,7 @@ float16_t readInputH(int h, int w, uint c, uint hi, uint wi)
         return float16_t(0.0);
 
     uint index = imageInputBase + (c * hi + uint(h)) * wi + uint(w);
-    return typeI == DTYPE_F32
+    return dtypeI == DTYPE_F32
         ? float16_t(bI_f32[index])
         : bI_f16[index];
 }
@@ -300,7 +300,7 @@ void main()
         [[unroll]]
         for (uint transform = 0u; transform < 36u; ++transform)
         {
-            if (typeW == DTYPE_F32)
+            if (dtypeW == DTYPE_F32)
                 writeTransformed(
                     transform, pc.ci, numTiles, c, tileIdx, 0.0);
             else
@@ -316,7 +316,7 @@ void main()
     int originH = int(tileH * 4u) - 1;
     int originW = int(tileW * 4u) - 1;
 
-    if (typeW == DTYPE_F32)
+    if (dtypeW == DTYPE_F32)
     {
         float inputTile[WINOGRAD_SIZE][WINOGRAD_SIZE];
         float transformed[WINOGRAD_SIZE][WINOGRAD_SIZE];

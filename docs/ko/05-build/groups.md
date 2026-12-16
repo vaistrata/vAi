@@ -10,15 +10,16 @@
 
 [Llama 모델](../../../models/production/llama3/net.h)의 `decoder`에는 Transformer 블록들이 있고, 각 블록의 `ffn`이 [GatedFeedForward](../../../vai/groups/gated-feed-forward.h)입니다. 정규화된 입력으로 SwiGLU 계산을 수행하고 잔차 입력을 더합니다.
 
-이 문서의 기본 경로는 Llama처럼 `fuseGlu = true`로 만들고 `residual`을 연결하는 구성입니다. 그룹 자체의 기본 설정값과 모델이 넘기는 설정값을 구분합니다.
+이 문서의 기본 경로는 Llama처럼 `fuseGlu = true`로 만들고 `shift`를 연결하는 구성입니다. 그룹 자체의 기본 설정값과 모델이 넘기는 설정값을 구분합니다.
 
 | 공개 슬롯 | 값과 형상 | 내부 슬롯 |
 |---|---|---|
 | `in0` | FFN 입력 `[..., inDim]` | `gateValue.in0` |
-| `residual` | 더할 값. 기본 예제는 출력과 같은 `[..., outDim]` | `out.residual` |
+| `shift` | 더할 값. 기본 예제는 출력과 같은 `[..., outDim]` | `out.shift` |
+| `scale` | 곱할 값 `[outDim]`. 기본 예제에서는 쓰지 않음 | `out.scale` |
 | `out0` | FFN 결과와 잔차를 더한 값 `[..., outDim]` | `out.out0` |
 
-`...`는 유지할 앞쪽 축입니다. Llama는 `inDim`과 `outDim`에 임베딩 크기를 사용합니다. 잔차 입력의 dtype은 출력과 같아야 하며, 더 일반적인 형상 조건은 [Linear](../../../vai/nodes/linear.h)의 검증을 따릅니다. 그룹의 출력 dtype은 내부 노드의 출력 설정을 따릅니다.
+`...`는 유지할 앞쪽 축입니다. Llama는 `inDim`과 `outDim`에 임베딩 크기를 사용합니다. `shift` 입력의 dtype은 출력과 같아야 하며, 더 일반적인 형상 조건은 [Linear](../../../vai/nodes/linear.h)의 검증을 따릅니다. 그룹의 출력 dtype은 내부 노드의 출력 설정을 따릅니다.
 
 <a id="2-설정과-구성-차이-구분하기"></a>
 
@@ -86,7 +87,8 @@ struct GatedFeedForward : public vai::NodeGroup
             gateValue - gatedMul - out;
 
         defineSlot("in0", gateValue.slot("in0"));
-        defineSlot("residual", out.slot("residual"));
+        defineSlot("shift", out.slot("shift"));
+        defineSlot("scale", out.slot("scale"));
         defineSlot("out0", out.slot("out0"));
     }
 };
@@ -106,11 +108,11 @@ struct GatedFeedForward : public vai::NodeGroup
 
 ```cpp
 norm2 - ffn;
-gate/"then" - "residual"/ffn;
+gate/"then" - "shift"/ffn;
 defineSlot("out0", ffn.slot("out0"));
 ```
 
-정규화된 값은 `in0`, 잔차 경로의 값은 `residual`에 들어갑니다. 부모 그룹의 출력은 `ffn.out0`을 가리킵니다. `residual`을 연결하지 않으면 `out`은 잔차를 더하지 않습니다.
+정규화된 값은 `in0`, 잔차 경로의 값은 `shift`에 들어갑니다. 부모 그룹의 출력은 `ffn.out0`을 가리킵니다. `shift`를 연결하지 않으면 `out`은 잔차를 더하지 않습니다.
 
 실행 전에는 내부 노드의 가중치를 채웁니다. Llama 로더는 `gateValue["weight"]`에 게이트와 값의 가중치를 순서대로 합쳐 넣고, `out["weight"]`에는 출력 투영 가중치를 넣습니다. [모델의 가중치 로더](models.md#3-가중치-로더-작성하기)가 이 대응을 담당합니다.
 
@@ -192,7 +194,7 @@ splitQ - normQ - "Q"/attn;
 
 `normQ`가 있으면 그 노드를 거치고, 비어 있으면 앞뒤 슬롯을 직접 잇습니다. 이 경로는 그룹 생성 시 정해집니다.
 
-연결했을 때만 적용하는 입력은 조건 없이 공개합니다. `GatedFeedForward`의 `residual`은 항상 공개하고, 부모가 연결했을 때만 `out`이 잔차를 더합니다. GLU 융합 여부는 연결 경로만 바꿉니다.
+연결했을 때만 적용하는 입력은 조건 없이 공개합니다. `GatedFeedForward`의 `shift`는 항상 공개하고, 부모가 연결했을 때만 `out`이 더합니다. GLU 융합 여부는 연결 경로만 바꿉니다.
 
 <a id="43-출력-분기와-optional-연결"></a>
 
@@ -294,7 +296,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
 
 그룹을 작은 검증용 모델에 넣고, 같은 입력과 가중치로 기준 계산과 비교합니다.
 
-- 공개한 이름이 의도한 내부 슬롯을 가리키는지 확인합니다. `residual`처럼 조건부 슬롯은 설정별로 확인합니다.
+- 공개한 이름이 의도한 내부 슬롯을 가리키는지 확인합니다. `shift`처럼 조건부 슬롯은 설정별로 확인합니다.
 - 지원하는 형상과 dtype을 사용하고, 연결된 두 연산의 조건이 맞는지 확인합니다.
 - GatedFeedForward는 잔차 합산과 활성화 순서, 게이트와 값의 가중치 순서를 확인합니다. 융합 전후 결과를 dtype에 맞는 허용 오차로 비교합니다.
 - 선택적 멤버의 유무, 반복 블록 하나와 여러 개, 마지막 블록의 별도 설정을 확인합니다.

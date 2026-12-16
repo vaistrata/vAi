@@ -501,6 +501,10 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     }
     loadEmbodimentLin(net.actionDecoder.fc2, embodimentLinear(ckpt, "action_head.action_decoder.layer2", embodiment));
 
+    const uint32_t A = modelCfg.actionDim;
+    net.actionDecoder.fc2["scale"] =
+        vai::Tensor({ A }, vai::Dtype::Fp32).setFloats(std::vector<float>(A, 1.0f / net.runtimeCfg.denoiseSteps));
+
     net.stepTable["table"] =
         vai::Tensor({ net.runtimeCfg.denoiseSteps, net.stepRows(), modelCfg.action.embedDim }, vai::Dtype::Fp32)
             .setFloats(stepTable(net, ckpt, w2, w12Bias));

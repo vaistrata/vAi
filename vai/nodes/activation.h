@@ -64,8 +64,8 @@ inline void Activation::prepare()
         // clang-format off
         pipe = pipelinePool().request("activation", {
             eva::constant_id<0>(config_.inPlace ? 1u : 0u),      // inPlace
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),    // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),            // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),           // dtypeI
             eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)   // actType
         });
         // clang-format on

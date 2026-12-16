@@ -34,8 +34,8 @@ struct TransformerBlock : public vai::NodeGroup
 
     TransformerBlock(...)
     {
-        input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
-        input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
+        input - norm1 - mhAttn - lastRow - gate/"then" - norm2 - ffn;
+        input - "shift"/mhAttn - lastRow - gate/"then" - "shift"/ffn;
     }
 };
 ```

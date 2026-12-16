@@ -137,8 +137,8 @@ inline void Concat::prepare()
         pipeParams = p;
         // clang-format off
         pipe = pipelinePool().request("concat", {
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype)            // typeI (all inputs)
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)           // dtypeI (all inputs)
         });
         // clang-format on
         if (!descSet)

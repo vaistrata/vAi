@@ -150,8 +150,8 @@ inline void Permute::prepare()
         pipeParams = p;
         // clang-format off
         pipe = pipelinePool().request("permute", {
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),          // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),                  // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                 // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),                 // dtypeI
             eva::constant_id<0>(rank)                                  // rank
         });
         // clang-format on

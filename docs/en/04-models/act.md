@@ -128,11 +128,11 @@ BatchNorm is not a node. The loader folds the BN statistics into each conv's `sc
 DETR's post-norm block: the residual is added after each sublayer, then normalized.
 
 ```cpp
-input -            mhAttn - norm1 -            ffn - norm2;
-input - "residual"/mhAttn;  norm1 - "residual"/ffn;
+input -         mhAttn - norm1 -         ffn - norm2;
+input - "shift"/mhAttn;  norm1 - "shift"/ffn;
 ```
 
-Instead of a separate `Add`, the last projections of `mhAttn` and `ffn` take the residual through their `residual` slot and add it, and `norm1` and `norm2` normalize the sums.
+Instead of a separate `Add`, the last projections of `mhAttn` and `ffn` take the residual through their `shift` slot and add it, and `norm1` and `norm2` normalize the sums.
 
 #### MultiHeadAttention
 
@@ -166,8 +166,8 @@ Of ACT's one decoder block, only the cross-attention and the FFN are in the grap
 query                                      - "Q"/attn;
 memory - projKV - splitKV - perKV - sliceK - "K"/attn;
                             perKV - sliceV - "V"/attn - mergeOut - projOut;
-projOut - norm1 -            ffn - norm2;
-          norm1 - "residual"/ffn;
+projOut - norm1 -         ffn - norm2;
+          norm1 - "shift"/ffn;
 // projKV [Tk, 2D] -> splitKV [Tk, 16, 64] -> perKV [16, Tk, 64] -> sliceK / sliceV [8, Tk, 64]
 // attn [C, 8, 64] -> mergeOut [C, D]
 ```

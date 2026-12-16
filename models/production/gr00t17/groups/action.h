@@ -66,10 +66,10 @@ struct KvProjection : public vai::NodeGroup
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // CrossAttention - queries from the tokens, keys and values projected beforehand
-// Input: in0      [T, embedDim]
-//        K, V     [numQHeads, N, headDim], from KvProjection
-//        residual [T, embedDim]
-// Output: out0 [T, embedDim] = projOut(attention) + residual
+// Input: in0   [T, embedDim]
+//        K, V  [numQHeads, N, headDim], from KvProjection
+//        shift [T, embedDim]
+// Output: out0 [T, embedDim] = projOut(attention) + shift
 /////////////////////////////////////////////////////////////////////////////////////////
 struct CrossAttention : public vai::NodeGroup
 {
@@ -101,7 +101,7 @@ struct CrossAttention : public vai::NodeGroup
         defineSlot("in0", projQ.slot("in0"));
         defineSlot("K", attn.slot("K"));
         defineSlot("V", attn.slot("V"));
-        defineSlot("residual", projOut.slot("residual"));
+        defineSlot("shift", projOut.slot("shift"));
         defineSlot("out0", projOut.slot("out0"));
     }
 };
@@ -163,8 +163,8 @@ struct ActionDiTBlock : public vai::NodeGroup
         cond - condRows[0] - "scale"/norm1;
         cond - condRows[1] - "shift"/norm1;
 
-        input - norm1 -    selfAttn -            crossAttn - norm3 -    ffn;
-        input - "residual"/selfAttn - "residual"/crossAttn - "residual"/ffn;
+        input - norm1 - selfAttn -         crossAttn - norm3 - ffn;
+        input - "shift"/selfAttn - "shift"/crossAttn - "shift"/ffn;
         // clang-format on
 
         defineSlot("in0", input.slot("in0"));

@@ -68,20 +68,20 @@ layout(constant_id = 2) const uint wgKv         = 64;   // KV columns per tile (
 layout(constant_id = 3) const uint Dh           = 64;   // head dim
 layout(constant_id = 6) const uint sgSize       = 32;   // device subgroup size (forced on the pipeline)
 layout(constant_id = 7) const uint shmemStaging = 0;    // stage K/V tiles through shared f16 (the vendor's choice; = upstream SHMEM_STAGING)
-layout(constant_id = 11) const uint kvHeadFirst = 1;        // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
-layout(constant_id = 12) const uint ringKeys    = 0;        // 1: position p at row p % kvRows
-layout(constant_id = 13) const uint typeI       = 0;        // Q dtype
-layout(constant_id = 15) const uint hasKeyCount = 0;        // 1: the keys are the first keyCount rows
-layout(constant_id = 16) const uint typeKV      = 0;        // K / V dtype
-layout(constant_id = 17) const uint skipEmptySplits = 0;    // a split with no keys marks its partial empty and returns
-layout(constant_id = 18) const uint persistentOAcc = 0;     // staged, f32 O: O stays in the coopmat accumulators across key tiles
-layout(constant_id = 19) const uint kvWideLoads = 0;        // staged: f16 K/V tiles go to shared 16 bytes per load (a uvec4), not 8
-layout(constant_id = 21) const uint prefetchV = 0;          // kvWideLoads: a tile's V part 0 loads before GEMM1
-layout(constant_id = 24) const uint pvDrainParts = 0;       // unstaged: P.V drains through s_s in this many head-dim parts (0 / 1: whole)
-layout(constant_id = 25) const uint directLoadPaddedDh = 0; // unstaged, Dh % 16 != 0, no key count: full f16 tiles load K / V direct; the pad past Dh reads the next row (x Q's zero pad)
-layout(constant_id = 28) const uint smallKvVChunks = 0;     // unstaged: V head-dim chunks the small K/V buffer (SMALL_KV) holds per GEMM2 pass (0: one per subgroup)
-layout(constant_id = 29) const uint stagedPartDims = 0;     // staged: head dims per K / V part (0: 128)
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
+layout(constant_id = 11) const uint kvHeadFirst = 1;         // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
+layout(constant_id = 12) const uint ringKeys    = 0;         // 1: position p at row p % kvRows
+layout(constant_id = 13) const uint dtypeI      = 0;         // Q dtype
+layout(constant_id = 15) const uint hasKeyCount = 0;         // 1: the keys are the first keyCount rows
+layout(constant_id = 16) const uint dtypeKV     = 0;         // K / V dtype
+layout(constant_id = 17) const uint skipEmptySplits = 0;     // a split with no keys marks its partial empty and returns
+layout(constant_id = 18) const uint persistentOAcc = 0;      // staged, f32 O: O stays in the coopmat accumulators across key tiles
+layout(constant_id = 19) const uint kvWideLoads = 0;         // staged: f16 K/V tiles go to shared 16 bytes per load (a uvec4), not 8
+layout(constant_id = 21) const uint prefetchV = 0;           // kvWideLoads: a tile's V part 0 loads before GEMM1
+layout(constant_id = 24) const uint pvDrainParts = 0;        // unstaged: P.V drains through s_s in this many head-dim parts (0 / 1: whole)
+layout(constant_id = 25) const uint directLoadPaddedDh = 0;  // unstaged, Dh % 16 != 0, no key count: full f16 tiles load K / V direct; the pad past Dh reads the next row (x Q's zero pad)
+layout(constant_id = 28) const uint smallKvVChunks = 0;      // unstaged: V head-dim chunks the small K/V buffer (SMALL_KV) holds per GEMM2 pass (0: one per subgroup)
+layout(constant_id = 29) const uint stagedPartDims = 0;      // staged: head dims per K / V part (0: 128)
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0; // O (output) dtype
 
 // All indices below are in vec4 units (Dh % 4 == 0 is host-guaranteed).
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { vec4 bO_f32[]; };   // attention O [B, Tq, Hq, Dh]
@@ -145,11 +145,11 @@ uint spanOrigin(uint t)
     return keyStart(keyPos(t)) & ~(wgKv - 1u);
 }
 
-vec4 readQ4(uint i) { return (typeI == DTYPE_F32) ? bQ_f32[i] : vec4(bQ_f16[i]); }
+vec4 readQ4(uint i) { return (dtypeI == DTYPE_F32) ? bQ_f32[i] : vec4(bQ_f16[i]); }
 // Direct-to-f16 staging readers: f16 sources copy without a f32 roundtrip.
-f16vec4 readK4h(uint i) { return (typeKV == DTYPE_F32) ? f16vec4(bK_f32[i]) : bK_f16[i]; }
-f16vec4 readV4h(uint i) { return (typeKV == DTYPE_F32) ? f16vec4(bV_f32[i]) : bV_f16[i]; }
-void writeO4(uint i, vec4 v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = f16vec4(v); }
+f16vec4 readK4h(uint i) { return (dtypeKV == DTYPE_F32) ? f16vec4(bK_f32[i]) : bK_f16[i]; }
+f16vec4 readV4h(uint i) { return (dtypeKV == DTYPE_F32) ? f16vec4(bV_f32[i]) : bV_f16[i]; }
+void writeO4(uint i, vec4 v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = f16vec4(v); }
 
 const uint MAT           = 16u;                               // cooperative-matrix dimension (16x16x16)
 const uint NUM_SG        = wgSize / sgSize;                   // = rowGroups = 4
@@ -347,7 +347,7 @@ f16vec4 readKv4h(bool isV, uint i) { return isV ? readV4h(i) : readK4h(i); }
 // K or V tile, head-dim part p -> s_kv, its rows clamped to the keys (see the header).
 void stageKvPart(bool isV, uint jBase, uint p, uint rows, uint tileBase, uint kvStep, uint tid)
 {
-    if (WIDE_KV && typeKV != DTYPE_F32)
+    if (WIDE_KV && dtypeKV != DTYPE_F32)
         stageWide(isV, tileBase + jBase * kvStep, kvStep, p, tid, rows);
     else
         [[unroll]] for (uint idx0 = 0u; idx0 < wgKv * DH4_PART; idx0 += wgSize)
@@ -477,9 +477,9 @@ void main()
             // buffer may be longer than its tensor, so those bytes are neither out of bounds nor zero.
             const bool lastTile = kvHead + 1u == gl_NumWorkGroups.z * Hkv && jBase + wgKv == kvRows;
             const bool directLoadTile = (directLoadPaddedDh != 0u) && hasKeyCount == 0u && fullTile && !lastTile
-                                    && typeKV != DTYPE_F32;
+                                    && dtypeKV != DTYPE_F32;
             const bool stagedTile = (shmemStaging != 0u) || ((DH4_PAD != DH4) && !directLoadTile)
-                                  || !(fullTile && typeKV != DTYPE_F32);
+                                  || !(fullTile && dtypeKV != DTYPE_F32);
             const uint tileRows   = min(wgKv, keys - jBase);
 
             // (a) K tile, part 0 -> s_kv (the rest inside GEMM1); SMALL_KV
@@ -494,7 +494,7 @@ void main()
                 barrier();   // previous tile's s_s reads done
 
             // prefetchV: issue this tile's V part-0 loads now (f16 tiles only).
-            const bool vEarly = PREFETCH_V && typeKV != DTYPE_F32;
+            const bool vEarly = PREFETCH_V && dtypeKV != DTYPE_F32;
             uvec4 vpre[WIDE_PER_THREAD];
             if (vEarly) loadWideV(vTile + jBase * kvStep, kvStep, tid, tileRows, vpre);
 

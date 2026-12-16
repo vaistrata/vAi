@@ -40,7 +40,7 @@ enum class ActType : uint32_t {
     Max
 };
 
-// Where Convolution and GroupNorm fold their "residual" in, relative to the activation.
+// Where Convolution folds its "residual" in, relative to the activation.
 enum class ResidualOrder : uint32_t {
     AfterActivation = 0,    // a following Add (e.g. YOLO's bottleneck)
     BeforeActivation = 1,   // an Add ahead of the activation (e.g. ResNet's block)

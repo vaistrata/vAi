@@ -2,7 +2,7 @@
  cyclic-table-reader.comp:
      O = TABLE[rowIndex], rowIndex = dispatchIndex % numRows.
 
- - O (typeO) and TABLE (typeI) are fp32 or fp16 via same-binding buffer
+ - O (dtypeO) and TABLE (dtypeI) are fp32 or fp16 via same-binding buffer
    aliases; a row converts as it is copied when the two differ.
  - aligned == 1 (elemsPerRow % 4 == 0): one thread moves a vec4.
  - WORKGROUP_COUNTER counts workgroups since the host last zeroed it: every
@@ -21,8 +21,8 @@
 
 layout(local_size_x = 256) in;
 
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // TABLE dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // TABLE dtype
 layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 0;  // 1: vec4 loads and stores
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32     { float bO_f32[]; };
@@ -42,10 +42,10 @@ layout(push_constant) uniform PushConstants {
     uint numRows;       // number of rows in the table
 };
 
-float readTable(uint i) { return (typeI == DTYPE_F32) ? bTable_f32[i] : float(bTable_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
-vec4 readTable4(uint i4) { return (typeI == DTYPE_F32) ? bTable_4f32[i4] : vec4(bTable_4f16[i4]); }
-void writeO4(uint i4, vec4 v) { if (typeO == DTYPE_F32) bO_4f32[i4] = v; else bO_4f16[i4] = f16vec4(v); }
+float readTable(uint i) { return (dtypeI == DTYPE_F32) ? bTable_f32[i] : float(bTable_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+vec4 readTable4(uint i4) { return (dtypeI == DTYPE_F32) ? bTable_4f32[i4] : vec4(bTable_4f16[i4]); }
+void writeO4(uint i4, vec4 v) { if (dtypeO == DTYPE_F32) bO_4f32[i4] = v; else bO_4f16[i4] = f16vec4(v); }
 
 shared uint rowIndex;
 

@@ -69,13 +69,6 @@ inline void DecodeNet::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     tagGemma(tag, "Action", actionDecoder);
     tag(actionDecoder.finalNorm, "Action.RmsNorm");
 
-    // The expert's gated residuals, EleAffine in place of Gemma's folded adds.
-    for (auto& b : actionDecoder.blocks)
-    {
-        tag(b.fma1, "Action.EleAffine");
-        tag(b.fma2, "Action.EleAffine");
-    }
-
     tag(actionProj, "Action.ActionProj");
     tag(condTable, "Action.CyclicTableReader");
     tag(velocityHead, "Action.VelocityHead");

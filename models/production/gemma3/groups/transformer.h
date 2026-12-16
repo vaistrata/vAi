@@ -30,7 +30,7 @@ constexpr bool isGlobalBlock(uint32_t block)
 //
 // The post-norms sit on the branch output, before it rejoins the residual, so
 // the residual stream itself is never rescaled. Each post-norm takes that
-// residual and adds it after normalizing; a projection that folded the add in
+// residual as its shift, added after normalizing; a projection that folded the add in
 // would add to a value the norm has not seen yet. Q and K are RMS-normed per
 // head, and the FFN gates with GELU (tanh).
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -89,7 +89,7 @@ struct TransformerBlock : public vai::NodeGroup
 
         // clang-format off
         input - norm1 - mhAttn - norm2 - lastRow - gate/"then" - norm3 - ffn - norm4;
-        input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
+        input -          "shift"/norm2 - lastRow - gate/"then" -       "shift"/norm4;
         // clang-format on
 
         defineSlot("in0", input.slot("in0"));

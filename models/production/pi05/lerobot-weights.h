@@ -258,6 +258,9 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     loadLin(net.velocityHead, "action_out_proj");
 
     const auto& modelCfg = net.modelCfg;
+    const uint32_t A = modelCfg.actionDim;
+    net.velocityHead["scale"] =
+        vai::Tensor({ A }, vai::Dtype::Fp32).setFloats(std::vector<float>(A, -1.0f / net.runtimeCfg.denoiseSteps));
     net.condTable["table"] =
         vai::Tensor({ net.runtimeCfg.denoiseSteps, modelCfg.condRows(), modelCfg.action.embedDim }, vai::Dtype::Fp32)
             .setFloats(condTable(net, ckpt));

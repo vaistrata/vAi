@@ -75,10 +75,10 @@ layout(constant_id = 7) const uint shmemStaging = 0;    // stage K/V tiles throu
 layout(constant_id = 10) const uint accF16      = 0;    // tile-to-tile O accumulator registers in f16 (= upstream O_TYPE Of[]; the rescale+drain runs f16 too)
 layout(constant_id = 11) const uint kvHeadFirst = 1;   // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys    = 0;   // 1: position p at row p % kvRows
-layout(constant_id = 13) const uint typeI       = 0;   // Q dtype
-layout(constant_id = 14) const uint typeKV      = 0;   // K / V dtype
+layout(constant_id = 13) const uint dtypeI      = 0;   // Q dtype
+layout(constant_id = 14) const uint dtypeKV     = 0;   // K / V dtype
 layout(constant_id = 15) const uint hasKeyCount = 0;   // 1: the keys are the first keyCount rows
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
 
 // All indices below are in vec4 units (Dh % 4 == 0 is host-guaranteed).
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { vec4 bO_f32[]; };   // attention O [B, Tq, Hq, Dh]
@@ -130,11 +130,11 @@ uint keyPos(uint t) { return uint(max(int(keyCount()) - int(Tq) + int(t), 0)); }
 // token-major row.
 uint outRow(uint tq, uint hq) { return (gl_WorkGroupID.z * Tq + tq) * Hq + hq; }
 
-vec4 readQ4(uint i) { return (typeI == DTYPE_F32) ? bQ_f32[i] : vec4(bQ_f16[i]); }
+vec4 readQ4(uint i) { return (dtypeI == DTYPE_F32) ? bQ_f32[i] : vec4(bQ_f16[i]); }
 // Direct-to-f16 staging readers: f16 sources copy without a f32 roundtrip.
-f16vec4 readK4h(uint i) { return (typeKV == DTYPE_F32) ? f16vec4(bK_f32[i]) : bK_f16[i]; }
-f16vec4 readV4h(uint i) { return (typeKV == DTYPE_F32) ? f16vec4(bV_f32[i]) : bV_f16[i]; }
-void writeO4(uint i, vec4 v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = f16vec4(v); }
+f16vec4 readK4h(uint i) { return (dtypeKV == DTYPE_F32) ? f16vec4(bK_f32[i]) : bK_f16[i]; }
+f16vec4 readV4h(uint i) { return (dtypeKV == DTYPE_F32) ? f16vec4(bV_f32[i]) : bV_f16[i]; }
+void writeO4(uint i, vec4 v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = f16vec4(v); }
 
 const uint MAT           = 16u;                               // cooperative-matrix dimension (16x16x16)
 const uint NUM_SG        = wgSize / sgSize;                   // = rowGroups = 4
@@ -380,7 +380,7 @@ void main()
             // padded-Dh shape, an f32 source, or the tail tile; unstaged full
             // tiles skip s_kv entirely.
             const bool fullTile   = jBase + wgKv <= keys;
-            const bool stagedTile = (shmemStaging != 0u) || (DH4_PAD != DH4) || !(fullTile && typeKV != DTYPE_F32);
+            const bool stagedTile = (shmemStaging != 0u) || (DH4_PAD != DH4) || !(fullTile && dtypeKV != DTYPE_F32);
 
             // (a) K tile, part 0 -> s_kv (the rest inside GEMM1); SMALL_KV
             // pipelines stage per chunk inside GEMM1/GEMM2 instead.

@@ -67,7 +67,7 @@ lmHead.slot("weight");   // Slot present in Linear
 lmHead.slot("scale");    // Slot not present in Linear: exception
 ```
 
-Slots can also depend on the node configuration. `CacheManager`'s `K_cache` and `V_cache` exist only when `kvCacheSize` is greater than 0. `Linear`'s `bias` and `residual` slots always exist: `bias` applies only when it has a value, and `residual` only when it is connected. Llama's `lmHead` uses no bias.
+Slots can also depend on the node configuration. `CacheManager`'s `K_cache` and `V_cache` exist only when `kvCacheSize` is greater than 0. `Linear`'s `bias`, `scale` and `shift` slots always exist: each applies only when it has a value or is connected. Llama's `lmHead` uses no bias.
 
 The slot tables in [Built-in nodes](../06-nodes.md) show the slot configuration of each built-in node.
 
@@ -119,7 +119,7 @@ input - norm1 - mhAttn - "in0"/add1;
 input                  - "in1"/add1;
 ```
 
-The two connections go to different inputs of `Add`, so `in0` and `in1` are distinguished. The Llama implementation uses the `residual` slot of the projection node instead of a separate `Add`.
+The two connections go to different inputs of `Add`, so `in0` and `in1` are distinguished. The Llama implementation uses the `shift` slot of the projection node instead of a separate `Add`.
 
 ### 2.3 Merging Gate paths
 

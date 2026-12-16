@@ -50,7 +50,7 @@ struct MultiHeadAttention;
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // MultiHeadAttention<Separate> - GQA, one projection per operand
-// Input: in0 [B, Tq, embedDim], optional residual [B, Tq, embedDim]
+// Input: in0 [B, Tq, embedDim], optional shift [B, Tq, embedDim]
 // Output: out0 [B, Tq, embedDim]
 //
 // B sequences share the projections and attend apart. A KV cache holds one
@@ -126,7 +126,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
         defineSlot("in0", input.slot("in0"));
         if (posAdd)
             defineSlot("position", posAdd->slot("in1"));
-        defineSlot("residual", toOut.slot("residual"));
+        defineSlot("shift", toOut.slot("shift"));
         defineSlot("out0", toOut.slot("out0"));
     }
 };
@@ -134,7 +134,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // MultiHeadAttention<Fused> - GQA, one projection over Q, K and V together
-// Input: in0 [B, Tq, embedDim], optional residual [B, Tq, embedDim]
+// Input: in0 [B, Tq, embedDim], optional shift [B, Tq, embedDim]
 // Output: out0 [B, Tq, embedDim]
 //
 // The checkpoint stacks the three projections into one weight (e.g. GPT-2's
@@ -198,7 +198,7 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
         perQKV - sliceV - "V" / attn - mergeOut - toOut;
 
         defineSlot("in0", toQKV.slot("in0"));
-        defineSlot("residual", toOut.slot("residual"));
+        defineSlot("shift", toOut.slot("shift"));
         defineSlot("out0", toOut.slot("out0"));
     }
 };

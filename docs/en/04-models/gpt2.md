@@ -70,11 +70,11 @@ GPT-2 uses these [node groups](../03-usage/node-group.md). All of them are [shar
 #### TransformerBlock
 
 ```cpp
-input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
-input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
+input - norm1 - mhAttn - lastRow - gate/"then" - norm2 - ffn;
+input - "shift"/mhAttn - lastRow - gate/"then" - "shift"/ffn;
 ```
 
-The final projection in each sublayer takes the residual through its `residual` slot and adds it within the kernel, without a separate `Add`.
+The final projection in each sublayer takes the residual through its `shift` slot and adds it within the kernel, without a separate `Add`.
 `lastRow` and `gate` are `optional` members created by the configuration, and an absent one drops out of the connection. GPT-2 creates `lastRow` only in the last block, so only the last row, which determines the next token, reaches the FFN.
 
 #### MultiHeadAttention
@@ -91,7 +91,7 @@ qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 
 `normQK` is an `optional` member that RMS-normalizes Q's and K's heads in place. GPT-2 uses no QK normalization, so it is not created and `qkv` is `splitHeads`.
 
-`projOut` receives the block's residual through `residual` and adds it to the projection result.
+`projOut` receives the block's residual through `shift` and adds it to the projection result.
 
 #### FeedForward
 
@@ -101,7 +101,7 @@ This group connects two `Linear` nodes. GELU is attached as an epilogue to the f
 fc1 - fc2;   // 768 -> 3072 -> 768
 ```
 
-`fc2` also receives the block's residual through `residual`.
+`fc2` also receives the block's residual through `shift`.
 
 ### Nodes used
 

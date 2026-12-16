@@ -59,7 +59,7 @@ layout(constant_id = 2) const uint BKT = 3;          // 16-key tiles a block
 layout(constant_id = 3) const uint hasKeyCount = 0;  // 1: the keys are the first keyCount rows
 layout(constant_id = 4) const uint kSpans = 1;       // > 1: the workgroup's subgroups split one tile's keys (wgSize = 16 * kSpans)
 layout(constant_id = 11) const uint kvHeadFirst = 1; // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -86,7 +86,7 @@ layout(push_constant) uniform PushConstants {
 #define CAUSAL_MASK_BINDING 5
 #include "common/causal_mask.h"
 
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 uint keyCount() { return (hasKeyCount != 0u) ? keyCountValue : kvRows; }
 
