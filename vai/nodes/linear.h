@@ -6,6 +6,7 @@
 #include "common.h"
 #include "linear-tune-table.h"
 #include <optional>
+#include <variant>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
@@ -29,10 +30,10 @@ namespace vai::node {
     (linear-tile, each thread accumulates its own outputs) and
     cooperative-matrix (linear-cm, subgroup MMA tiles; NVIDIA's Fill tiles
     run linear-cm-nv, which masks the K tail per k-block).
-  - AMD on RADV : linear-cm-amd for the
-    tuned shapes, as a wave32 lane schedule (amdLinearLaneTile) or, on Strix,
-    a cooperative schedule with its own load orders (amdLinearTile),
-    reading W packed once on the GPU (linear-preshuffle, packWeightAmd).
+  - AMD on RADV: linear-cm-amd runs tuned shapes with a wave32 lane
+    schedule or a cooperative schedule. Both can read W packed once
+    on the GPU by linear-preshuffle (packWeightAmd). The first packed
+    layout must remain readable when M changes.
     Other shapes keep linear-cm, on those chips also M-first or prefetching.
   - Intel (useIntelTile; every M, slab included): linear-tile-intel, a port of
     OpenVINO's fully_connected_gpu_bf_tiled, reading W packed once on the GPU
@@ -160,7 +161,7 @@ public:
         ScheduleRowCursor = 4096,   // InputStream: one read cursor instead of per-load indices
     };
 
-    // The Strix Point / Halo tile of linear-cm-amd's cooperative schedule: the
+    // The tile of linear-cm-amd's cooperative schedule: the
     // picked split and order, the weight layout, and the activation the kernel
     // fuses when K is not split. All of it is in the pipeline key.
     struct StrixTile
@@ -203,7 +204,7 @@ public:
         uint32_t tK = 0;    // coopmat k tile: k depth per coopMatMulAdd (= device coopmat K);
                             // 0 on the scalar path — doubles as the coopmat-tile marker
         std::optional<LaneTile> lane;     // linear-cm-amd, lane schedule (AMD RADV)
-        std::optional<StrixTile> strix;   // linear-cm-amd, cooperative schedule (Strix Point / Halo)
+        std::optional<StrixTile> strix;   // linear-cm-amd, cooperative schedule
         uint32_t laneM = 0;               // lane: M, which that pipeline bakes in
         uint32_t prefetch = 0;            // linear-cm: Strix prefetch; linear-cm-nv: 1 two stages, 2 + interleaved rows
                                           // (3: one stage, the next k-block held in registers)
@@ -1998,147 +1999,125 @@ inline uint32_t amdHaloGroupM(uint32_t M, uint32_t N, uint32_t K, const Linear::
     return std::min(g.tilesM, 8u);
 }
 
-// A measured Halo tile. wgM == 0: no pick.
-struct AmdHaloPick
+struct AmdStrixPick
 {
-    // ( wgM, wgN, wgK, sgM, sgN, wgSize, split, groupM, sgSize, schedule )
     uint32_t wgM = 0, wgN = 0, wgK = 0, sgM = 0, sgN = 0, wgSize = 0;
-    uint32_t split = 1, groupM = 0;
-    uint32_t sgSize = 0;     // 0 keeps the device default
-    uint32_t schedule = 0;   // Linear::StrixSchedule bits
+    uint32_t split = 1, groupM = 0, sgSize = 0, schedule = 0;
+    Linear::WeightLayout weights = Linear::WeightLayout::Fragments;
 };
 
-// Strix Halo's measured picks: tiles of linear-cm-amd's cooperative schedule on
-// Fragments weights, first by the layers they were measured on (the action
-// expert at M 32..64, the vision tower, the prefix), then by shape range.
-// `io16` is fp16 input and output. No pick (wgM == 0) leaves the shape to
-// amdHaloStagedTile. The picks need the 16x16x16 coopmat at wave64,
-// K % 8 == 0 and pipeline robustness.
-inline AmdHaloPick amdHaloPick(
-    uint32_t M, uint32_t N, uint32_t K, bool accF16, bool io16, const Linear::PipeParamsTile& t, eva::Device device)
+struct AmdStrixRow
 {
-    constexpr AmdHaloPick none{};
+    AmdLinearDevice chip;
+    uint32_t firstM, lastM, K, N;
+    Dtype input, weight, output, acc;
+    AmdStrixPick pick;
+    uint32_t cores = 0;
+    bool gluOnly = false;
+    uint32_t batches = 0;
+};
+
+inline const AmdStrixRow* amdStrixTuneRow(
+    AmdLinearDevice chip, const LinearShape& shape, Dtype input, Dtype weight, Dtype output, Dtype acc, bool fusedGlu,
+    eva::Device device, uint32_t batches = 1)
+{
+    constexpr auto halo = AmdLinearDevice::StrixHalo, point = AmdLinearDevice::StrixPoint;
+    constexpr auto f16 = Dtype::Fp16, f32 = Dtype::Fp32, any = Dtype::None;
+    constexpr auto Rows = Linear::WeightLayout::Rows;
     constexpr uint32_t prefetch = Linear::SchedulePrefetch;
     constexpr uint32_t prefetchVec = prefetch | Linear::ScheduleVectorInput;
     constexpr uint32_t prefetchVec2 = prefetchVec | Linear::ScheduleDoubleInput;
     constexpr uint32_t stream = Linear::ScheduleInputStream;
     constexpr uint32_t streamCursor = stream | Linear::ScheduleRowCursor;
     constexpr uint32_t interleave = Linear::ScheduleInterleave;
-    if (amdLinearDevice(device) != AmdLinearDevice::StrixHalo || t.tK != 16u || t.tN != 16u || t.tM != 16u ||
-        t.sgSize != 64u || K % 8u != 0u || !device.supportsPipelineRobustness())
-        return none;
+    static constexpr AmdStrixRow rows[] = {
+#include "linear-rdna3-table.inc"
+    };
+    constexpr auto key = [](const AmdStrixRow& r) { return std::pair{ r.K, r.N }; };
+    static_assert(std::ranges::is_sorted(rows, {}, key));
+    const auto kn = std::pair{ shape.K, shape.N };
+    for (auto it = std::ranges::lower_bound(rows, kn, {}, key); it != std::end(rows) && key(*it) == kn; ++it)
+    {
+        const auto& r = *it;
+        if (r.chip != chip || shape.M < r.firstM || shape.M > r.lastM)
+            continue;
+        if ((r.input != any && r.input != input) || (r.weight != any && r.weight != weight) ||
+            (r.output != any && r.output != output) || (r.acc != any && r.acc != acc))
+            continue;
+        if (r.cores && r.cores != device.computeBlockCount())
+            continue;
+        if (r.batches && r.batches != batches)
+            continue;
+        if (r.gluOnly && !fusedGlu)
+            continue;
+        return &r;
+    }
+    return nullptr;
+}
 
-    // The four general tiles, by ( split, groupM ).
-    const auto t32 = [](uint32_t s, uint32_t g = 0) { return AmdHaloPick{ 32, 128, 64, 32, 64, 128, s, g }; };
-    const auto t64 = [](uint32_t s, uint32_t g = 0) { return AmdHaloPick{ 64, 64, 64, 32, 64, 128, s, g }; };
-    const auto t6432 = [](uint32_t s) { return AmdHaloPick{ 64, 32, 64, 64, 32, 64, s, 0 }; };
-    const auto t48 = [](uint32_t s) { return AmdHaloPick{ 48, 128, 64, 48, 64, 128, s, 0 }; };
+inline void amdApplyStrixPick(Linear::PipeParamsTile& t, const AmdStrixPick& pick, uint32_t K, Dtype wDtype)
+{
+    t.wgM = pick.wgM;
+    t.wgN = pick.wgN;
+    t.wgK = pick.wgK;
+    t.sgM = pick.sgM;
+    t.sgN = pick.sgN;
+    t.wgSize = pick.wgSize;
+    if (pick.sgSize != 0u)
+        t.sgSize = pick.sgSize;
+    Linear::StrixTile plan;
+    plan.splits = amdShrinkSplitCount(K, pick.split);
+    plan.groupM = pick.groupM;
+    plan.schedule = pick.schedule;
+    if (wDtype != Dtype::Fp16)
+        plan.schedule &= ~uint32_t(Linear::ScheduleRowCursor | Linear::ScheduleInterleave);
+    plan.weights = pick.weights;
+    t.strix = plan;
+}
 
-    if (!accF16 && io16 && M == 666u && K == 16384u && N == 2048u)
-        return AmdHaloPick{ 48, 128, 64, 48, 64, 128, 1, 0, 64, interleave };
+using AmdNavi48Pick = std::variant<Linear::RadvPick, AmdStrixPick>;
 
-    // ACT (one 3x480x640 camera: 302 encoder tokens, 100-action chunk) on fp32 activations,
-    // measured in the full forward: unsplit tiles that fuse the epilogue, except the K 3200
-    // down projections, which keep a split.
-    if (!accF16 && !io16 && (M == 100u || M == 300u || M == 302u) && (K == 512u || K == 3200u))
+inline const AmdNavi48Pick* amdNavi48Pick(const LinearShape& shape, bool biasResidual)
+{
+    constexpr auto prefetchVec = Linear::SchedulePrefetch | Linear::ScheduleVectorInput;
+    struct Row
     {
-        if (M == 302u && K == 512u && N == 1536u)
-            return AmdHaloPick{ 48, 128, 128, 48, 16, 256, 1, 0, 32, stream };   // encoder q, k, v
-        if ((M == 302u || M == 300u) && K == 512u && N == 512u)
-            return AmdHaloPick{ 16, 128, 128, 16, 16, 256, 1, 0, 32, stream };   // encoder o, image projection
-        if (M == 302u && K == 512u && N == 3200u)
-            return AmdHaloPick{ 32, 64, 32, 32, 32, 64, 1, 0, 32, stream };   // encoder FFN up
-        if (M == 302u && K == 3200u && N == 512u)
-            return AmdHaloPick{ 16, 128, 128, 16, 32, 128, 2, 0, 32, stream };   // encoder FFN down
-        if (M == 302u && K == 512u && N == 1024u)
-            return AmdHaloPick{ 48, 32, 32, 48, 32, 64, 1, 0, 64, prefetch };   // decoder k, v
-        if (M == 100u && K == 512u && N == 512u)
-            return AmdHaloPick{ 16, 16, 128, 16, 16, 64, 1, 0, 64, prefetchVec };   // decoder o
-        if (M == 100u && K == 512u && N == 3200u)
-            return AmdHaloPick{ 64, 128, 64, 32, 32, 256, 1, 8, 32, prefetch };   // decoder FFN up
-        if (M == 100u && K == 3200u && N == 512u)
-            return AmdHaloPick{ 16, 64, 128, 16, 32, 64, 4, 0, 32, stream };   // decoder FFN down
-    }
-    // The same layers on fp16 activations, measured in the full forward: smaller tiles at
-    // wave32, mostly streaming the input. The Linear layers take 0.84 -> 0.60 ms.
-    if (!accF16 && io16 && (M == 100u || M == 300u || M == 302u) && (K == 512u || K == 3200u))
-    {
-        if (M == 302u && K == 512u && N == 1536u)
-            return AmdHaloPick{ 32, 64, 64, 32, 16, 128, 1, 0, 32, stream };   // encoder q, k, v
-        if (M == 302u && K == 512u && N == 512u)
-            return AmdHaloPick{ 16, 32, 64, 16, 32, 32, 1, 0, 32, stream };   // encoder o
-        if (M == 300u && K == 512u && N == 512u)
-            return AmdHaloPick{ 16, 32, 128, 16, 32, 64, 1, 0, 64, stream };   // image projection
-        if (M == 302u && K == 512u && N == 3200u)
-            return AmdHaloPick{ 32, 64, 32, 32, 32, 64, 1, 0, 32, stream };   // encoder FFN up
-        if (M == 302u && K == 3200u && N == 512u)
-            return AmdHaloPick{ 16, 64, 64, 16, 64, 32, 4, 0, 32, stream };   // encoder FFN down
-        if (M == 302u && K == 512u && N == 1024u)
-            return AmdHaloPick{ 16, 32, 64, 16, 32, 64, 1, 0, 64, stream };   // decoder k, v
-        if (M == 100u && K == 512u && N == 512u)
-            return AmdHaloPick{ 16, 16, 64, 16, 16, 32, 1, 8, 32, prefetch };   // decoder o
-        if (M == 100u && K == 512u && N == 3200u)
-            return AmdHaloPick{ 64, 32, 32, 16, 32, 128, 1, 8, 32, prefetchVec };   // decoder FFN up
-        if (M == 100u && K == 3200u && N == 512u)
-            return AmdHaloPick{ 16, 32, 128, 16, 16, 64, 1, 0, 32, prefetchVec2 };   // decoder FFN down
-    }
+        LinearShape shape;
+        AmdNavi48Pick cfg;
+        bool biasResidual = false;
+    };
+    static constexpr Row rows[] = {
+#include "linear-rdna4-table.inc"
+    };
+    for (const auto& row : rows)
+        if (row.shape == shape && row.biasResidual == biasResidual)
+            return &row.cfg;
+    return nullptr;
+}
 
-    if (M >= 32u && M <= 64u)
-    {
-        if (K == 1024u && N == 8192u)
-            return AmdHaloPick{ 64, 32, 128, 32, 16, 128, 1, 0, 32, prefetchVec2 };   // gate+up
-        if (K == 1024u && N == 2048u)
-            return AmdHaloPick{ 16, 64, 128, 16, 16, 128, 1, 0, 32, prefetchVec };   // q
-        // k, v
-        if (K == 1024u && N == 256u)
-        {
-            if (!accF16 && io16 && (M == 50u || M == 51u))
-                return AmdHaloPick{ 16, 16, 256, 16, 16, 32, 1, 0, 32, streamCursor };
-            return AmdHaloPick{ 16, 16, 128, 16, 16, 32, 1, 0, 32, prefetch };
-        }
-        if (K == 2048u && N == 1024u)
-            return AmdHaloPick{ 16, 32, 128, 16, 16, 128, 1, 0, 64, prefetchVec };   // o
-        if (K == 4096u && N == 1024u)
-            return AmdHaloPick{ 16, 64, 128, 16, 16, 128, 1, 0, 32, prefetchVec };   // down
-    }
-    else if (M >= 256u && M <= 576u && K == 1152u)   // vision tower, two 256-patch views
-    {
-        if (N == 1152u)
-            return AmdHaloPick{ 48, 64, 64, 48, 32, 64, 1, 8, 32, stream };   // q, k, v, o
-        if (N == 4304u && io16)
-            return AmdHaloPick{ 128, 96, 32, 128, 48, 128, 1, 8, 64 };
-    }
-    else if (M >= 512u && M < 1024u && K == 2048u && N == 32768u)   // prefix gate+up
-    {
-        if (!io16)
-            return AmdHaloPick{ 96, 256, 64, 96, 32, 256, 1, 8, 32 };
-        if (!accF16 && (M == 529u || M == 666u))
-            return AmdHaloPick{ 112, 128, 64, 112, 32, 128, 1, 8, 32, stream };
-        return M <= 600u ? AmdHaloPick{ 96, 128, 64, 96, 32, 128, 1, 8, 32, stream }
-                         : AmdHaloPick{ 96, 128, 64, 48, 64, 128, 1, 8, 32, stream };
-    }
-    else if (io16 && M >= 512u && M < 1024u && K == 2048u && N == 256u)   // prefix k, v
-        return AmdHaloPick{ 16, 128, 64, 16, 32, 128, 4, 8, 32, stream };
-    else if (io16 && M >= 512u && M <= 600u && K == 2048u && N == 2048u)   // prefix q, o
-        return AmdHaloPick{ 96, 128, 64, 48, 32, 256, 1, 8, 32, stream };
-    else if (io16 && M >= 512u && M <= 600u && K == 16384u && N == 2048u)   // prefix down
-        return AmdHaloPick{ 32, 128, 64, 32, 64, 64, 1, 8, 32, stream };
+inline AmdStrixPick amdHaloDefaultPick(uint32_t M, uint32_t N, uint32_t K, bool accF16, bool io16, uint32_t cores)
+{
+    constexpr AmdStrixPick none{};
+    const auto t32 = [](uint32_t s) { return AmdStrixPick{ 32, 128, 64, 32, 64, 128, s }; };
+    const auto t64 = [](uint32_t s, uint32_t g = 0) { return AmdStrixPick{ 64, 64, 64, 32, 64, 128, s, g }; };
+    const auto t6432 = [](uint32_t s) { return AmdStrixPick{ 64, 32, 64, 64, 32, 64, s }; };
+    const auto t48 = [](uint32_t s) { return AmdStrixPick{ 48, 128, 64, 48, 64, 128, s }; };
 
     if (N >= 8192u)
     {
         if (io16 && M >= 512u && M < 1024u && K >= 1024u)
-            return AmdHaloPick{ 96, 128, 64, 48, 64, 256, 1, 8 };
+            return AmdStrixPick{ 96, 128, 64, 48, 64, 256, 1, 8 };
         if (M >= 256u)
-            return K >= 1024u ? AmdHaloPick{ 128, 128, 32, 64, 64, 256, 1, 8 } : none;
+            return K >= 1024u ? AmdStrixPick{ 128, 128, 32, 64, 64, 256, 1, 8 } : none;
         if (M <= 64u)
             return t64(1);
-        return M <= 100u ? AmdHaloPick{ 128, 128, 64, 64, 64, 256, 1, 0 } : none;
+        return M <= 100u ? AmdStrixPick{ 128, 128, 64, 64, 64, 256, 1, 0 } : none;
     }
 
     if (N == 256u && K >= 2048u && M >= 512u && M < 1024u)
     {
         const Linear::TileGrid grid(M, N, 48u, 128u);
-        return AmdHaloPick{ 48, 128, 64, 48, 64, 128, grid.tiles() >= device.computeBlockCount() ? 1u : 4u, 8 };
+        return AmdStrixPick{ 48, 128, 64, 48, 64, 128, grid.tiles() >= cores ? 1u : 4u, 8 };
     }
     if (N <= 512u)
         return M > 50u && (K >= 2048u || N == 512u) ? t6432(4) : none;
@@ -2384,45 +2363,47 @@ inline uint32_t amdHaloStagedSplitCount(
     return ggmlGuessSplitCount(M, N, K, t, device);
 }
 
-// Strix Halo's tile for one shape, on linear-cm-amd's cooperative schedule: the
-// measured pick, else the staged tile with its split and dispatch order. A
-// quantized W, never packed, skips the picks: they were measured on Fragments.
-// The plan (t.strix) carries the split count. Without the cm kernel, ggml's
-// scalar pick and split stand.
-inline Linear::PipeParamsTile amdHaloLinearTile(
-    uint32_t M, uint32_t N, uint32_t K, Dtype iDtype, Dtype wDtype, Dtype oDtype, bool accF16, eva::Device device)
+inline Linear::PipeParamsTile amdStrixLinearTile(
+    AmdLinearDevice chip, uint32_t M, uint32_t N, uint32_t K, Dtype iDtype, Dtype wDtype, Dtype oDtype, bool accF16,
+    eva::Device device, bool fusedGlu, uint32_t batches = 1)
 {
-    Linear::PipeParamsTile t = ggmlMulmmTileParams(M, N, iDtype, wDtype, device);
+    const bool halo = chip == AmdLinearDevice::StrixHalo;
+    auto t =
+        halo ? ggmlMulmmTileParams(M, N, iDtype, wDtype, device)
+             : amdRefinedTileParams(M, N, K, iDtype, wDtype, device);
     if (t.tK == 0u)
-        return t;   // the scalar kernel
+        return t;
 
-    Linear::StrixTile plan;
     const uint32_t cores = device.computeBlockCount();
     const bool io16 = iDtype == Dtype::Fp16 && oDtype == Dtype::Fp16;
-    const AmdHaloPick pick = amdHaloPick(M, N, K, accF16, io16, t, device);
-    if (pick.wgM != 0u && !isQuantized(wDtype))
+    const bool coop = t.tK == 16u && t.tN == 16u && t.tM == 16u && t.sgSize == 64u;
+    if (coop && !isQuantized(wDtype) && (halo ? K % 8u == 0u : !accF16))
     {
-        t.wgM = pick.wgM;
-        t.wgN = pick.wgN;
-        t.wgK = pick.wgK;
-        t.sgM = pick.sgM;
-        t.sgN = pick.sgN;
-        t.wgSize = pick.wgSize;
-        if (pick.sgSize != 0u)
-            t.sgSize = pick.sgSize;
-        plan.schedule = pick.schedule;
-        if (wDtype != Dtype::Fp16)   // these two run on fp16 weights only
-            plan.schedule &= ~uint32_t(Linear::ScheduleRowCursor | Linear::ScheduleInterleave);
-        plan.splits = amdShrinkSplitCount(K, pick.split);
-        plan.groupM = pick.groupM;
-        plan.weights = Linear::WeightLayout::Fragments;
-        t.strix = plan;
-        return t;
+        const auto* row = amdStrixTuneRow(
+            chip, { M, K, N }, iDtype, wDtype, oDtype, accF16 ? Dtype::Fp16 : Dtype::Fp32, fusedGlu, device, batches);
+        const bool robust = device.supportsPipelineRobustness();
+        if (row && (row->gluOnly ? device.minSubgroupSize() <= row->pick.sgSize : robust))
+        {
+            amdApplyStrixPick(t, row->pick, K, wDtype);
+            return t;
+        }
+        if (halo && robust)
+        {
+            const auto pick = amdHaloDefaultPick(M, N, K, accF16, io16, cores);
+            if (pick.wgM != 0u)
+            {
+                amdApplyStrixPick(t, pick, K, wDtype);
+                return t;
+            }
+        }
     }
+    if (!halo)
+        return t;
 
     const bool stageF32 = iDtype == Dtype::Fp32 && wDtype == Dtype::Fp32;
     if (K % 64u == 0u)
         t = amdHaloStagedTile(M, N, K, t, cores, stageF32, device);
+    Linear::StrixTile plan;
     plan.splits = amdHaloStagedSplitCount(M, N, K, t, cores, device);
     plan.groupM = amdHaloGroupM(M, N, K, t);
     t.strix = plan;
@@ -2457,166 +2438,6 @@ inline std::optional<Linear::RadvPick> amdHaloPlainTile(
     return {};
 }
 
-// Strix Point's tile for one shape: amdRefinedTileParams's rule, then the measured
-// picks for linear-cm-amd's cooperative schedule, by the layers they were
-// measured on. A pick never splits and carries its weight layout, dispatch
-// order and schedule options (t.strix). The picks need fp32 accumulation, the
-// 16x16x16 coopmat at wave64 and pipeline robustness.
-inline Linear::PipeParamsTile amdPointLinearTile(
-    uint32_t M, uint32_t N, uint32_t K, Dtype iDtype, Dtype wDtype, bool accF16, eva::Device device)
-{
-    Linear::PipeParamsTile t = amdRefinedTileParams(M, N, K, iDtype, wDtype, device);
-    if (accF16 || t.tK != 16u || t.tN != 16u || t.tM != 16u || t.sgSize != 64u || !device.supportsPipelineRobustness())
-        return t;
-
-    struct PointTile
-    {
-        // ( wgM, wgN, wgK, sgM, sgN, wgSize, groupM, fragments, sgSize, schedule )
-        uint32_t wgM = 0, wgN = 0, wgK = 0, sgM = 0, sgN = 0, wgSize = 0, groupM = 0;
-        bool fragments = false;   // W as Fragments; false: Rows
-        uint32_t sgSize = 0;      // 0 keeps the device default
-        uint32_t schedule = 0;    // Linear::StrixSchedule bits (Fragments weights only)
-    };
-    const PointTile pick = [&]() -> PointTile {
-        constexpr PointTile none{};
-        constexpr uint32_t streamCursor = Linear::ScheduleInputStream | Linear::ScheduleRowCursor;
-        if (wDtype == Dtype::Fp32)   // ACT (fp32 weights, multiplied in fp16), at M 100, 300 and 302
-        {
-            if (M >= 256u && M <= 1024u)
-            {
-                if (K == 512u && N == 3200u)
-                    return { 64, 64, 32, 64, 32, 128, 8, true };   // ffn linear1
-                if (K == 3200u && N == 512u)
-                    return { 64, 64, 32, 32, 32, 256, 0, false };
-                if (K == 512u && N == 1024u)
-                    return { 64, 128, 32, 64, 32, 256, 0, true };   // q, k
-                if (K == 512u && N == 512u)
-                    return { 64, 64, 32, 32, 32, 256, 0, true };   // v, out
-            }
-            else if (M >= 32u && M <= 128u)
-            {
-                if (K == 512u && N == 3200u)
-                    return { 64, 128, 32, 64, 32, 256, 8, true };
-                if (K == 3200u && N == 512u)
-                    return { 32, 64, 32, 32, 64, 64, 0, true };
-                if (K == 512u && N == 512u)
-                    return { 32, 32, 32, 32, 32, 64, 0, true };
-            }
-            return none;
-        }
-        if (wDtype != Dtype::Fp16)
-            return none;
-
-        if (M >= 256u && M <= 1024u)   // vision tower and prefix
-        {
-            // ACT encoder ffn linear1 (bias + ReLU), measured at M 302 in the full forward;
-            // fp32 input keeps the fp32-weight pick, the fastest there too.
-            if (K == 512u && N == 3200u)
-                return iDtype == Dtype::Fp16
-                           ? PointTile{ 64, 64, 64, 64, 16, 128, 8, true, 32, streamCursor }
-                           : PointTile{ 64, 64, 32, 64, 32, 128, 8, true };
-            // ACT encoder self-attention in_proj (q, k, v stacked, bias), measured at M 302 in the
-            // full forward with fp16 and fp32 input. A tile with sgM 80 was 2% faster with fp16
-            // input and one with sgM 160 3% faster with fp32, but linear-cm-amd's prefetch and
-            // stream schedules give NaN at those sgM.
-            if (K == 512u && N == 1536u)
-                return { 32, 192, 64, 32, 48, 128, 8, true, 32 };
-            // ACT encoder self-attention out_proj (M 302) and image feature projection (M 300),
-            // measured in the full forward, the fastest with fp32 input too.
-            if (K == 512u && N == 512u)
-                return { 32, 64, 64, 32, 16, 128, 8, true, 32, streamCursor };
-            // ACT decoder cross-attention k, v from the encoder output, measured at M 302 in the
-            // full forward with fp16 and fp32 input.
-            if (K == 512u && N == 1024u)
-                return { 32, 128, 32, 32, 32, 128, 8, true, 32 };
-            // ACT encoder ffn linear2, measured at M 302 in the full forward, the fastest with
-            // fp32 input too.
-            if (K == 3200u && N == 512u)
-                return { 32, 64, 32, 32, 32, 64, 8, true, 32, Linear::SchedulePrefetch };
-            const bool fullBands =
-                iDtype == Dtype::Fp16 ? M <= 576u : (M >= 312u && M <= 384u) || (M >= 520u && M <= 576u);
-            if (K == 2048u && N == 32768u && iDtype == Dtype::Fp16 && M >= 768u && CEIL_DIV(M, 160u) * 160u - M <= 16u)
-                return { 160, 128, 32, 160, 32, 128, 8, true, 32 };
-            if (K == 2048u && N == 32768u && iDtype == Dtype::Fp16)   // pre gate+up, fp16 input, wave32
-                return { 96, 128, 64, 96, 64, 64, 8, true, 32 };
-            if (K == 2048u && N == 32768u)   // pre gate+up
-                return fullBands ? PointTile{ 192, 64, 32, 96, 32, 256, 8, true }
-                                 : PointTile{ 256, 64, 32, 128, 32, 256, 0, true };
-            if (K == 588u && N == 1152u && iDtype == Dtype::Fp32)
-                return { 64, 384, 64, 64, 96, 128, 8, true, 32 };
-            if (K == 1152u && N == 2048u && iDtype == Dtype::Fp32)
-                return { 96, 128, 32, 96, 64, 64, 8, false, 32 };
-            // no groupM past M 560
-            if (K == 16384u && N == 2048u && iDtype == Dtype::Fp16 && M >= 300u)
-                return (M >= 380u && M <= 560u)
-                           ? PointTile{ 128, 384, 64, 64, 96, 256, 8, true, 32 }
-                           : PointTile{ 192, 256, 64, 96, 64, 256, 0, true, 32 };
-            if (K == 16384u && N == 2048u)   // pre down
-                return { 96, 128, 32, 96, 64, 128, 0, true };
-            if (K == 2048u && N == 2048u && iDtype == Dtype::Fp16)
-                return (M > 600u && M <= 720u)
-                           ? PointTile{ 96, 96, 32, 96, 48, 64, 8, true, 32 }
-                           : PointTile{ 80, 128, 64, 80, 64, 64, 8, true, 32 };
-            if (K == 2048u && N == 2048u)   // pre q, o
-                return (M >= 520u && M <= 576u)
-                           ? PointTile{ 96, 64, 32, 96, 32, 128, 8, true }
-                           : PointTile{ 64, 64, 32, 64, 32, 128, 8, true };
-            if (K == 1152u && N == 1152u && iDtype == Dtype::Fp16)
-                return { 80, 128, 64, 80, 64, 64, 0, true, 32 };
-            if (K == 1152u && N == 1152u)   // vit q, k, v, o
-                return { 128, 64, 32, 128, 32, 128, 0, true };
-            if (K == 1152u && N == 4304u && iDtype == Dtype::Fp16)
-                return { 128, 96, 32, 128, 48, 64, 8, true, 32 };
-            if (K == 1152u && N == 4304u)   // vit fc1
-                return { 256, 64, 32, 128, 64, 128, 0, true };
-            if (K == 4304u && N == 1152u)
-                return { 64, 384, 64, 64, 96, 128, 0, true, 32 };
-        }
-        else if (M >= 32u && M <= 128u)   // action expert
-        {
-            // ACT decoder ffn linear1 (bias + ReLU), measured at M 100 in the full forward;
-            // fp32 input keeps the fp32-weight pick.
-            if (K == 512u && N == 3200u)
-                return iDtype == Dtype::Fp16
-                           ? PointTile{ 64, 128, 64, 64, 32, 256, 0, true }
-                           : PointTile{ 64, 128, 32, 64, 32, 256, 8, true };
-            // ACT decoder cross-attention out_proj, measured at M 100 in the full forward with
-            // fp16 and fp32 input.
-            if (K == 512u && N == 512u)
-                return { 32, 32, 64, 16, 16, 128, 4, true, 32, Linear::SchedulePrefetch | Linear::ScheduleVectorInput };
-            if (K == 1024u && N == 1024u && iDtype == Dtype::Fp32)
-                return { 16, 64, 32, 16, 64, 64, 8, true };
-            if (K == 1024u && N == 8192u)   // ex gate+up
-                return { 64, 128, 32, 64, 32, 256, 0, true };
-            if ((K == 4096u || K == 2048u) && N == 1024u)   // ex down, o
-                return { 16, 64, 64, 16, 32, 128, 0, true };
-            if (K == 1024u && N == 2048u)   // ex q
-                return { 16, 128, 64, 16, 64, 128, 0, true };
-            if (K == 1024u && N == 256u)
-                return { 16, 32, 64, 16, 32, 64, 0, false };
-        }
-        return none;
-    }();
-    if (pick.wgM != 0u)
-    {
-        t.wgM = pick.wgM;
-        t.wgN = pick.wgN;
-        t.wgK = pick.wgK;
-        t.sgM = pick.sgM;
-        t.sgN = pick.sgN;
-        t.wgSize = pick.wgSize;
-        if (pick.sgSize != 0u)
-            t.sgSize = pick.sgSize;
-        Linear::StrixTile plan;
-        plan.splits = 1;
-        plan.groupM = pick.groupM;
-        plan.weights = pick.fragments ? Linear::WeightLayout::Fragments : Linear::WeightLayout::Rows;
-        plan.schedule = pick.schedule;
-        t.strix = plan;
-    }
-    return t;
-}
-
 // Lays a RADV pick over the tile: its geometry, then either the lane
 // schedule's options (t.lane, with M baked into that pipeline) or linear-cm's
 // visit order and prefetch loop.
@@ -2642,20 +2463,14 @@ inline void amdApplyRadvPick(const Linear::RadvPick& pick, uint32_t M, Linear::P
     }
 }
 
-// AMD's tile for one shape: Strix Halo and Strix Point take their tables,
-// every other part amdRefinedTileParams's rules. The vendor's entry point.
 inline Linear::PipeParamsTile amdLinearTile(
-    uint32_t M, uint32_t N, uint32_t K, Dtype iDtype, Dtype wDtype, Dtype oDtype, bool accF16, eva::Device device)
+    uint32_t M, uint32_t N, uint32_t K, Dtype iDtype, Dtype wDtype, Dtype oDtype, bool accF16, eva::Device device,
+    bool fusedGlu = false, uint32_t batches = 1)
 {
-    switch (amdLinearDevice(device))
-    {
-    case AmdLinearDevice::StrixHalo:
-        return amdHaloLinearTile(M, N, K, iDtype, wDtype, oDtype, accF16, device);
-    case AmdLinearDevice::StrixPoint:
-        return amdPointLinearTile(M, N, K, iDtype, wDtype, accF16, device);
-    default:
+    const auto chip = amdLinearDevice(device);
+    if (chip == AmdLinearDevice::Other)
         return amdRefinedTileParams(M, N, K, iDtype, wDtype, device);
-    }
+    return amdStrixLinearTile(chip, M, N, K, iDtype, wDtype, oDtype, accF16, device, fusedGlu, batches);
 }
 
 // The split count of AMD's tile. A Strix tile carries the count its table
@@ -3161,7 +2976,8 @@ inline uint32_t intDotSlabWgN(eva::Device device, uint32_t M)
 // the two together; AMD and the others split the picked tile by their rule.
 inline Linear::PipeParamsTile selectLinearTile(
     uint32_t M, uint32_t N, uint32_t K, Dtype iDtype, Dtype wDtype, Dtype oDtype, Dtype accDtype, eva::Device device,
-    uint32_t& splitCount, uint32_t splitSize = 0, bool fusedGlu = false, bool reduceAlways = false)
+    uint32_t& splitCount, uint32_t splitSize = 0, bool fusedGlu = false, bool reduceAlways = false,
+    uint32_t batches = 1)
 {
     Linear::PipeParamsTile t;
     switch (device.vendorID())
@@ -3170,7 +2986,8 @@ inline Linear::PipeParamsTile selectLinearTile(
         return nvLinearTile(
             M, N, K, iDtype, wDtype, oDtype, accDtype, splitSize, device, splitCount, fusedGlu, reduceAlways);
     case eva::VENDOR_ID::AMD:
-        t = amdLinearTile(M, N, K, iDtype, wDtype, oDtype, accDtype == Dtype::Fp16, device);
+        t = amdLinearTile(
+            M, N, K, iDtype, wDtype, oDtype, accDtype == Dtype::Fp16, device, fusedGlu && splitSize == 0u, batches);
         splitCount = amdLinearSplitCount(M, N, K, t, device);
         return t;
     default:
@@ -3472,7 +3289,6 @@ inline void Linear::prepare()
 
     const Dtype iDtype = inTen.dtype();
     const AmdLinearDevice chip = amdLinearDevice(device());
-    const bool strix = chip != AmdLinearDevice::Other;
     const bool amd = amd_ = device().vendorID() == eva::VENDOR_ID::AMD;
     const Dtype wDtype = wTen.dtype();   // packing keeps it (only fp16 is packed)
     const Dtype accDtype = accDtype_;
@@ -3720,7 +3536,19 @@ inline void Linear::prepare()
                 config_.actType == vai::ActType::None;
             const bool reduceAlways = config_.glu ? !fuseGlu : !plainOutput() && !nvEpilogue;
             PipeParamsTile t = selectLinearTile(
-                M, N, K, iDtype, wDtype, oDtype, cmAccDtype, device(), pickedSplits, splitSize, fuseGlu, reduceAlways);
+                M,
+                N,
+                K,
+                iDtype,
+                wDtype,
+                oDtype,
+                cmAccDtype,
+                device(),
+                pickedSplits,
+                splitSize,
+                fuseGlu,
+                reduceAlways,
+                outerSize(inShape, 2));
             // With Rows, linear-cm-amd also allocates one uvec4 in inputLds4 and one f16vec4 in laneInput.
             constexpr uint32_t amdRowsExtraBytes = 16u + 8u;
             if (chip == AmdLinearDevice::StrixPoint && t.strix &&
@@ -3751,9 +3579,26 @@ inline void Linear::prepare()
 
             std::optional<RadvPick> radv;   // a lane tile or a linear-cm geometry to lay over t
 
-            // A Strix cm tile without a measured plan reads Rows through linear-cm; once
-            // the slot is packed it runs on linear-cm-amd's cooperative schedule instead.
-            if (strix && !t.strix && t.tK != 0u && weightLayoutAmd() != WeightLayout::Rows)
+            const bool navi48 =
+                amd && device().deviceID() == amdNavi48DeviceId && device().driverID() == eva::DRIVER_ID::MESA_RADV &&
+                device().computeBlockCount() == 64u;
+            const bool laneShape = amd && fp16Io && !config_.splitSize && t.tM == 16u && t.tN == 16u && t.tK == 16u;
+            if (navi48 && laneShape && cmAccDtype == Dtype::Fp32 && splitCount == 1u &&
+                device().minSubgroupSize() <= 32u && device().maxSubgroupSize() >= 64u)
+            {
+                const bool biasResidual = hasBias() && hasResidual() && config_.actType == ActType::None;
+                const auto* pick = amdNavi48Pick({ M, K, N }, biasResidual);
+                if (const auto* lane = std::get_if<RadvPick>(pick); lane && (fuseGlu || biasResidual))
+                    radv = *lane;
+                else if (const auto* cm = std::get_if<AmdStrixPick>(pick);
+                         cm && hasBias() && !hasResidual() && !config_.glu && config_.actType == ActType::GeluTanh &&
+                         (weightLayoutAmd() == WeightLayout::Fragments || packableAmd()))
+                    amdApplyStrixPick(t, *cm, K, wDtype);
+            }
+
+            const bool cooperative =
+                chip != AmdLinearDevice::Other || t.strix || (navi48 && weightLayoutAmd() == WeightLayout::Fragments);
+            if (cooperative && !t.strix && t.tK != 0u && weightLayoutAmd() != WeightLayout::Rows)
             {
                 t.strix = StrixTile{};
                 t.strix->splits = splitCount;
@@ -3810,7 +3655,7 @@ inline void Linear::prepare()
                 if (a.weights != WeightLayout::Fragments || a.loadWidth != 1)
                     a.schedule = 0;
             }
-            else if (strix)
+            else if (cooperative)
                 VAI_ASSERT(weightLayoutAmd() == WeightLayout::Rows);   // ggml's scalar tile: no packed reader
 
             // The locked cooperative matrix shape may only support FP32 accumulation.
@@ -3818,16 +3663,14 @@ inline void Linear::prepare()
             const bool fullResidual =
                 splitCount == 1 && hasResidual() && residualElems == 0 && !hasBias() &&
                 config_.actType == vai::ActType::None && config_.scalarScale == 1.0f;
-            const bool laneGate =
-                amd && !strix && t.tM == 16 && t.tN == 16 && t.tK == 16 && !config_.splitSize && acc == Dtype::Fp32 &&
-                fp16Io;
-            if (laneGate)
+            const bool laneGate = laneShape && !cooperative && acc == Dtype::Fp32;
+            if (laneGate && !radv)
                 radv = amdLinearLaneTile(M, N, K, splitCount, device(), fullResidual);
             // A packed lane tile reads W packed in the slot, which a weight a
             // net writes would leave behind.
             if (radv && radv->packed && wTen.lastSubmission().first)
                 radv.reset();
-            if (amd && !strix)
+            if (amd && !cooperative)
             {
                 // One layout for every M: a packed lane tile settles the slot in
                 // PermuteN, and every later tile reads it on the lane schedule.
@@ -3845,7 +3688,8 @@ inline void Linear::prepare()
             }
             if (radv)
                 amdApplyRadvPick(*radv, M, t);
-            else if (!strix && splitSize == K && acc == Dtype::Fp32 && fp16Io && useAmdMFirst(M, N, K, t, device()))
+            else if (!cooperative && splitSize == K && acc == Dtype::Fp32 && fp16Io &&
+                     useAmdMFirst(M, N, K, t, device()))
                 t.rowMajor = CEIL_DIV(M, t.wgM);
             else
                 t = amdNavi48CmTile(M, N, K, splitSize, t, device());
