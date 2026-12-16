@@ -351,6 +351,7 @@ struct VLABenchOptions
     std::string referencePath;   // checked when the file is there; the bench runs unverified without it
     unsigned denoiseSteps = 0;   // the workload's, shown in the table header
     unsigned checkedDims = 0;    // leading action dims compared with the reference (0: all)
+    unsigned checkedSteps = 0;   // leading actions compared with the reference (0: all)
 };
 
 
@@ -365,7 +366,7 @@ bool checkVLAReference(
     const VLABenchOptions& options, unsigned horizon, unsigned dim, Predict&& predict, Actions&& actions,
     ReferenceCheck& check)
 {
-    const std::vector<float> reference = readReference(options.referencePath, size_t(horizon) * dim);
+    std::vector<float> reference = readReference(options.referencePath, size_t(horizon) * dim);
     if (reference.empty())
     {
         printf("accuracy: unverified, no %s\n", options.referencePath.c_str());
@@ -376,6 +377,11 @@ bool checkVLAReference(
     printf("reference: %s\n", options.referencePath.c_str());
     if (options.checkedDims && options.checkedDims < dim)
         printf("compared: the first %u of %u action dims\n", options.checkedDims, dim);
+    if (options.checkedSteps && options.checkedSteps < horizon)
+    {
+        printf("compared: the first %u of %u actions\n", options.checkedSteps, horizon);
+        reference.resize(size_t(options.checkedSteps) * dim);
+    }
 
     std::vector<double> once;
     if (!measureLatency(0, 1, predict, once))

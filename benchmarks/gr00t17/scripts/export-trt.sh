@@ -64,16 +64,20 @@ PLUGIN="$SDK/lib/libNvInfer_edgellm_plugin.so"
     echo "no TensorRT Edge-LLM install with its source at $SDK: run benchmarks/scripts/setup-trt-edge-llm.sh" >&2
     exit 1
 }
+if ! git -C "$SRC" apply --reverse --check "$ROOT/benchmarks/gr00t17/scripts/trt-vl-backbone.patch" 2>/dev/null; then
+    echo "missing GR00T decoder fixes in $SRC: rerun benchmarks/scripts/setup-trt-edge-llm.sh" >&2
+    exit 1
+fi
 
-for file in config.json model.safetensors.index.json; do
-    [ -f "$CHECKPOINT/$file" ] || { echo "missing $CHECKPOINT/$file (see benchmarks/SETUP.md)" >&2; exit 1; }
+for file in config.json model.safetensors.index.json processor_config.json statistics.json embodiment_id.json; do
+    [ -f "$CHECKPOINT/$file" ] || { echo "missing $CHECKPOINT/$file (see benchmarks/gr00t17/README.md)" >&2; exit 1; }
 done
 # The Hub checkpoint has no tokenizer, and Edge-LLM's builder reads it from the checkpoint folder.
 for file in tokenizer.json tokenizer_config.json preprocessor_config.json; do
     [ -f "$CHECKPOINT/tokenizer/$file" ] || {
         echo "missing $CHECKPOINT/tokenizer/$file; stage the Qwen3-VL tokenizer:" >&2
         echo "  hf download Qwen/Qwen3-VL-2B-Instruct --local-dir \"$CHECKPOINT/tokenizer\" \\" >&2
-        echo "      tokenizer.json tokenizer_config.json preprocessor_config.json" >&2
+        echo "      tokenizer.json tokenizer_config.json preprocessor_config.json chat_template.json merges.txt vocab.json" >&2
         exit 1
     }
 done

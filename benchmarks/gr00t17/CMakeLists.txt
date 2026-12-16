@@ -2,6 +2,11 @@ cmake_minimum_required(VERSION 3.21)
 
 project(bench-gr00t17)
 
+add_executable(bench-gr00t17-vai vai/bench.cpp)
+target_include_directories(bench-gr00t17-vai PRIVATE ${CMAKE_SOURCE_DIR}/benchmarks/common)
+target_link_libraries(bench-gr00t17-vai PRIVATE vAi)
+add_dependencies(bench-gr00t17-vai production-gr00t17-shaders)
+
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     return()
 endif()

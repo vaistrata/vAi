@@ -9,6 +9,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace bench::gr00t17 {
@@ -74,8 +75,65 @@ inline constexpr VlaConfig libero10 { .checkpoint = "libero_10", .embodiment = "
 }   // namespace vlaConfigs
 
 
-// The policy's video keys, in the order of the images file.
-inline constexpr const char* vlaCameras[] = { "image", "wrist_image" };
+inline constexpr auto vlaCameras = model::production::gr00t17::liberoSim.cameras;
+
+
+inline bool parseBenchOptions(
+    int argc, char** argv, const VlaConfig& config, VLABenchOptions& options,
+    std::filesystem::path* engineDir = nullptr)
+{
+    options.referencePath = config.referencePath().string();
+    options.denoiseSteps = config.denoiseSteps;
+    options.checkedSteps = config.actionSteps;
+    options.checkedDims = config.actionWidth;
+
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string_view arg = argv[i];
+        if (arg == "--help")
+        {
+            printf(
+                "usage: %s%s [--showActions] [--atol N] [--rtol N] [--warmup N] [--reps N]\n",
+                argv[0],
+                engineDir ? " [--engineDir PATH]" : "");
+            if (engineDir)
+                printf(
+                    "  --engineDir    prebuilt Edge-LLM engines (default: %s)\n"
+                    "  EDGELLM_PLUGIN_PATH overrides the Edge-LLM plugin library\n",
+                    engineDir->string().c_str());
+            printf(
+                "  --showActions  print the first five actions after the table\n"
+                "  --atol/--rtol  tolerances against %s (default: 0.002 / 0.001)\n"
+                "  --warmup/--reps  untimed and timed predictions (default: 3 / 20)\n",
+                options.referencePath.c_str());
+            return false;
+        }
+        if (arg == "--showActions")
+        {
+            options.showActions = true;
+            continue;
+        }
+        if (++i == argc || !*argv[i] || std::string_view(argv[i]).starts_with("--"))
+            throw std::invalid_argument("missing value for " + std::string(arg));
+        if (engineDir && arg == "--engineDir")
+            *engineDir = argv[i];
+        else if (arg == "--warmup" || arg == "--reps")
+        {
+            int& count = arg == "--warmup" ? options.nWarm : options.nReps;
+            if (!parseInt(argv[i], count) || count < 1)
+                throw std::invalid_argument("expected a positive count for " + std::string(arg));
+        }
+        else if (arg == "--atol" || arg == "--rtol")
+        {
+            double& tolerance = arg == "--atol" ? options.atol : options.rtol;
+            if (!parseNumber(argv[i], tolerance) || tolerance < 0)
+                throw std::invalid_argument("expected a nonnegative tolerance for " + std::string(arg));
+        }
+        else
+            throw std::invalid_argument("unknown option " + std::string(arg));
+    }
+    return true;
+}
 
 
 struct Inputs

@@ -216,22 +216,59 @@ sudo apt-get install libnvinfer-dev=$V libnvinfer-headers-dev=$V libnvinfer-safe
     libnvonnxparsers-dev=$V libnvonnxparsers10=$V
 ```
 
-[setup-trt-edge-llm.sh](scripts/setup-trt-edge-llm.sh) installs TensorRT Edge-LLM `v0.11.1`: its C++ libraries, the experimental pi0.5 runtime the bench runs and the policy tools (`pi05_policy_build`), with its CuTe DSL kernels for the SM of GPU `GPU_INDEX` (default 0; `--cuda-arch` or `CUDA_ARCH` names another, and a later run with another SM rebuilds). It links the install at `~/.cache/vai/TensorRT-Edge-LLM`, where CMake reads `TensorRTEdgeLLM_ROOT`, and keeps the clone with its submodules in `~/.cache/vai/TensorRT-Edge-LLM-v0.11.1-src`.
+[setup-trt-edge-llm.sh](scripts/setup-trt-edge-llm.sh) builds the **v0.12.1** C++ runtime,
+plugin and policy tools for both pi0.5 and GR00T N1.7. The CuTe DSL kernels target GPU
+`GPU_INDEX` (default 0). Use `--cuda-arch` or `CUDA_ARCH` for another SM.
+The install lives under `${XDG_CACHE_HOME:-$HOME/.cache}/vai`. CMake uses its
+`TensorRT-Edge-LLM` link unless `TensorRTEdgeLLM_ROOT` names another install.
 
 **Linux**
 
 ```bash
-./benchmarks/scripts/setup-trt-edge-llm.sh                  # clone + CuTe DSL kernels + build + install + link
-./benchmarks/scripts/setup-trt-edge-llm.sh --cuda-arch 120  # another SM than GPU 0's
-./benchmarks/scripts/setup-trt-edge-llm.sh --keep-build     # keep the build tree too, for a faster rebuild
-./benchmarks/scripts/setup-trt-edge-llm.sh --uninstall
+./benchmarks/scripts/setup-trt-edge-llm.sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVAI_BUILD_BENCH=ON
+cmake --build build --target bench-pi05-trt bench-gr00t17-trt
 ```
 
-**Windows**: not supported; the VLA comparison benches run on Linux only.
+`--keep-build` keeps the build tree for a faster rebuild. `--uninstall` removes the
+shared SDK and its downloads. These benchmarks require Linux.
 
 #### Model conversion
 
-The bench reads TensorRT engines from `data/benchmarks/pi05/<size>/engines/`, built on the GPU that runs them. Build them with Edge-LLM's official exporter and builder, as its [pi0.5 guide](https://github.com/NVIDIA/TensorRT-Edge-LLM/blob/v0.11.1/docs/source/user_guide/examples/vla/pi05.md) describes. The results use FP16 engines for the `pi05_libero` policy configuration, from `lerobot/pi05_libero_base`, at the checkpoint's 50-action chunk. Upstream exports `pi05_libero` at 10 actions, so install the exporter from the source [setup-trt-edge-llm.sh](scripts/setup-trt-edge-llm.sh) keeps and patches for 50: `pip install -e ".[export]"` in `~/.cache/vai/TensorRT-Edge-LLM-v0.11.1-src`, in a virtual environment of its own.
+Both benchmarks read `engines/` under their own model data directory.
+Build the engines on the target GPU with the matching plugin. Rebuild pi0.5 engines
+from an older release: they fail to load because the Attention plugin's serialized
+XQA format changed.
+
+The commands here use NVIDIA's [checkpoint-direct builder](https://github.com/NVIDIA/TensorRT-Edge-LLM/blob/v0.12.1/docs/source/user_guide/getting_started/direct-engine-builder.md).
+Use a Python environment with the v0.12.1 builder dependencies and TensorRT bindings
+matching the SDK. The installer keeps the source checkout for this step. Its
+CuTe DSL environment only compiles kernels.
+
+For [GR00T N1.7 LIBERO](gr00t17/README.md), rerun setup to patch the decoder even on an
+existing v0.12.1 install. Rebuild the engines with [gr00t17/scripts/export-trt.sh](gr00t17/scripts/export-trt.sh)
+to use the corrected normalization and causal attention. Supply the `libero_10` checkpoint
+and the Qwen3-VL tokenizer in its `tokenizer/` folder. Set `PYTHON` to the builder interpreter.
+
+For [pi0.5 LIBERO](pi05/README.md#model-preparation), the installer patches the
+`pi05_libero` policy in that checkout to use the checkpoint's 50-action chunk.
+Run the builder from the patched source so the engines use 50 actions.
+The [upstream policy](https://github.com/NVIDIA/TensorRT-Edge-LLM/blob/v0.12.1/docs/source/user_guide/examples/vla/pi05.md)
+defaults to 10. Stage the LIBERO normalization statistics if the checkpoint lacks them.
+
+```bash
+sdk="${XDG_CACHE_HOME:-$HOME/.cache}/vai/TensorRT-Edge-LLM-v0.12.1"
+engines="$PWD/data/benchmarks/pi05/3B/engines"
+PYTHONPATH="$sdk-src${PYTHONPATH:+:$PYTHONPATH}" python -m tensorrt_edgellm.builder.cli \
+    --model-dir "$PWD/data/ckpts/pi05/lerobot/3B" --engine-dir "$engines" \
+    --plugin-path "$sdk/lib/libNvInfer_edgellm_plugin.so" \
+    --pi05-policy-config pi05_libero --pi05-denoise-steps 10 --max-batch-size 1
+if [ ! -d "$engines/assets" ]; then
+    mkdir -p "$engines/assets"
+    curl --fail --location --output "$engines/assets/norm_stats.json" \
+        https://storage.googleapis.com/openpi-assets/checkpoints/pi05_libero/assets/physical-intelligence/libero/norm_stats.json
+fi
+```
 
 ### MIGraphX
 

@@ -27,7 +27,7 @@ The comparison benches read files converted from the checkpoint, in `data/benchm
 | Framework         | Model files |
 | :---------------- | :---------- |
 | vla.cpp           | `model.gguf`, downloaded: vla.cpp's [vrfai/pi05-libero-gguf](https://huggingface.co/vrfai/pi05-libero-gguf) |
-| TensorRT Edge-LLM | `engines/`, from [NVIDIA TensorRT Edge-LLM pi0.5](https://github.com/NVIDIA/TensorRT-Edge-LLM/blob/main/docs/source/user_guide/examples/vla/pi05.md) |
+| TensorRT Edge-LLM | `engines/`, built with the [patched Edge-LLM v0.12.1 builder](../SETUP.md#model-conversion-1) |
 | MIGraphX          | `prefill.fp16.onnx`, `step.fp16.onnx`, their `.weights.bin`, `metadata.json`, `config.txt`, from [`scripts/export-migraphx.sh`](scripts/export-migraphx.sh) |
 
 Every bench checks its prediction against the actions [reference.py](scripts/reference.py) writes there, with the noise they start from and the images the model saw. It runs in any Python environment with LeRobot (measured with lerobot 0.6.0, transformers 5.5.4, torch 2.8.0), from the repository root:
@@ -76,6 +76,9 @@ Options:
 *vla.cpp returns its actions un-normalized with the GGUF's LIBERO statistics; its bench normalizes them again outside the timed prediction, to compare with the reference.*
 
 ## Results
+
+The recorded NVIDIA results use Edge-LLM v0.11.1. The current bench uses v0.12.1 and
+reads a separate engine directory. Rebuild before collecting new results.
 
 Each latency cell is **mean ± SD in milliseconds per prediction**, as printed by the benchmark. `min` is the fastest repetition. Lower latency is better.
 

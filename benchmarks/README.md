@@ -7,8 +7,9 @@ Every comparison framework is optional (CMake leaves out a bench whose framework
 |---|---|---|
 | [LLM](#llm-benchmarks) | [GPT-2](gpt2/README.md) (124M) · [Llama 3](llama3/README.md) (3.2-1B, 3.2-3B) · [Gemma 3](gemma3/README.md) (270M, 1B, 4B as text) · [LFM2.5-VL](lfm2vl/README.md) (450M, 1.6B, 3B, image + text) | [llama.cpp](SETUP.md#llamacpp) |
 | [VLA](#vla-benchmarks) | [pi0.5](pi05/README.md) (LIBERO) | [vla.cpp](SETUP.md#vlacpp) and [TensorRT Edge-LLM](SETUP.md#tensorrt-edge-llm) on NVIDIA, [MIGraphX](SETUP.md#migraphx) on AMD |
+| [VLA](#vla-benchmarks) | [GR00T N1.7](gr00t17/README.md) (LIBERO) | [TensorRT Edge-LLM](SETUP.md#tensorrt-edge-llm) on NVIDIA |
 
-Sizes listed are the ones measured; each bench's `--size` takes more, listed in the model's README.
+The LLM benches accept additional sizes through `--size`, listed in each model's README.
 
 ## Building and running
 
@@ -79,12 +80,12 @@ What the benches leave to each framework, to keep in mind when reading the resul
 
 ## VLA benchmarks
 
-- Benches, with their results and how to run them: [pi0.5](pi05/README.md)
+- See [pi0.5](pi05/README.md) and [GR00T N1.7](gr00t17/README.md) for setup, commands and results.
 - Comparison frameworks: [vla.cpp](https://github.com/VinRobotics/vla.cpp) and [TensorRT Edge-LLM](https://github.com/NVIDIA/TensorRT-Edge-LLM) on NVIDIA, [MIGraphX](https://github.com/ROCm/AMDMIGraphX) on AMD
 
 ### Requirements
 
-vAi reads the checkpoint where the demos do, the tokenizer from `data/tokenizers/paligemma/` and the weights from `data/ckpts/<model>/lerobot/<size>/`. The comparison frameworks read files converted from it, in `data/benchmarks/<model>/<size>/`. The model's README lists the exact files. Installing the comparison frameworks, which run on Linux only, and making their model files: see [SETUP.md](SETUP.md#vla-benchmarks).
+pi0.5 uses PaliGemma and weights under `data/ckpts/pi05/lerobot/`. GR00T N1.7 uses Qwen3-VL and weights under `data/ckpts/gr00t17/nvidia/`. Each model's README lists the files to prepare. The comparison frameworks read converted files in `data/benchmarks/<model>/<size>/`. See [SETUP.md](SETUP.md#vla-benchmarks) for the Linux tools.
 
 | | Format | Found by (CMake) |
 |---|---|---|
@@ -101,18 +102,18 @@ Whatever the framework, the VLA benches share one code skeleton (`runVLABench` i
 
 | | Shared condition |
 |---|---|
-| Input | `common/bench-inputs.h`: the camera images, the task and the robot state; the noise and the preprocessed images come from the model's reference script when it has written them |
+| Input | pi0.5 uses `common/bench-inputs.h`. GR00T uses a LIBERO observation. See each model's README for input preparation and initial noise. |
 | Warmup | 3 predictions |
 | Measurement | 20 predictions, each timed from uploading its host inputs to the complete action chunk in host memory |
 | Reported | Milliseconds per prediction, **mean ± SD**, and the fastest; the maximum absolute error against the reference |
 
 #### Matched settings
 
-vAi and the framework it is compared with run the same configuration, a `VlaConfig` in `<model>/common/vla-config.h`: the checkpoint size, the policy, the cameras, the action chunk and the denoise steps. The comparison bench always runs its own; the vAi bench picks it with `--comparison <framework>`.
+Each model defines its shared configuration in `<model>/common/vla-config.h`. All GR00T benches use `libero_10`. For pi0.5, select the comparison configuration with `--comparison <framework>` on the vAi bench.
 
 | | Matched how |
 |---|---|
-| Policy | The checkpoint's own LeRobot policy, which puts the discretized robot state in the prompt |
+| Policy | pi0.5 puts the discretized robot state in the prompt. GR00T takes a normalized, padded state tensor. |
 | Action chunk, denoise steps | The framework's: vAi runs whichever the configuration names |
 | Noise, images | The reference's, read by every bench, so the comparison covers the model, not the image preprocessing |
 
@@ -123,5 +124,5 @@ What the benches leave to each framework, to keep in mind when reading the resul
 | | vAi | vla.cpp | TensorRT Edge-LLM | MIGraphX |
 |---|---|---|---|---|
 | GPU API | Vulkan | CUDA (ggml) | CUDA (TensorRT) | HIP (ROCm 10.1) |
-| Precision | FP16 weights, K/V cache and block branches; FP32 vision accumulation and vision / language residuals; FP16 action expert residual | Framework-specific | Framework-specific | As exported, then as MIGraphX compiles it |
+| Precision | pi0.5 uses FP16 weights, K/V cache, block branches and action expert residuals with FP32 vision accumulation and vision / language residuals. GR00T uses FP16 weights and activations with FP32 norm parameters and action updates. | Framework-specific | Framework-specific | As exported, then as MIGraphX compiles it |
 | Action output | Normalized | Un-normalized | Normalized | Normalized |

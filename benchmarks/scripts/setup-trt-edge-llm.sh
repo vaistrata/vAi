@@ -1,17 +1,11 @@
 #!/usr/bin/env bash
 #==============================================================================
-# Installs the TensorRT Edge-LLM the pi0.5 benches compare against: pinned tag,
-# its C++ libraries, the experimental pi0.5 runtime and the policy tools.
+# Installs TensorRT Edge-LLM for the pi0.5 and GR00T N1.7 benchmarks.
+# The shared install contains the C++ runtimes, plugin and policy tools.
+# Build the engines separately as described in benchmarks/SETUP.md.
 #
-# Installs to ${XDG_CACHE_HOME:-~/.cache}/vai/TensorRT-Edge-LLM-<tag> and links
-# it at ${XDG_CACHE_HOME:-~/.cache}/vai/TensorRT-Edge-LLM, where the bench's
-# CMake looks for it: Edge-LLM has no CMake package. Builds no model files;
-# benchmarks/pi05/scripts/export-trt.sh builds the engines, with the exporter
-# it installs from the source this script keeps.
-#
-# Patches that source's exporter to export pi05_libero at the checkpoint's
-# 50-action chunk, which the benches run, instead of openpi's 10. The patch
-# changes Python only, so the libraries and tools are upstream's.
+# Patches the Python builder for pi05_libero's 50-action chunk and GR00T's
+# decoder output and causal attention. The C++ libraries and tools stay upstream.
 #
 # Needs Linux, git, cmake, a CUDA-compatible C++17 compiler, Python 3 with venv
 # (Ubuntu: python3-venv), CUDA 12 or 13 (nvcc; CUDA_HOME if it is not on PATH),
@@ -33,8 +27,8 @@
 #==============================================================================
 set -euo pipefail
 
-# The pinned release; benchmarks/pi05/CMakeLists.txt warns on any other.
-TAG=v0.11.1
+TAG=v0.12.1
+TOOLS=(pi05_policy_build pi05_policy_inference gr00t_policy_build gr00t_policy_inference)
 
 [ "$(uname -s)" = Linux ] || { echo "this Edge-LLM build is set up for Linux only" >&2; exit 1; }
 [ -n "${HOME:-}" ] || { echo "HOME is not set: the install lives under \$HOME/.cache; set it and re-run" >&2; exit 2; }
@@ -159,16 +153,21 @@ diff --git a/tensorrt_edgellm/models/pi05/policy_assets.py b/tensorrt_edgellm/mo
              f"{name} is a {expected}-step configuration; the checkpoint and the "
 PATCH
 )
+GR00T_PATCH=$(cat "$(dirname "${BASH_SOURCE[0]}")/../gr00t17/scripts/trt-vl-backbone.patch")
 
-# Each of these does nothing when the patch is already in that state.
 patch_exporter() {
-    git -C "$SRC" apply --reverse --check - <<<"$HORIZON_PATCH" 2>/dev/null && return
-    git -C "$SRC" apply - <<<"$HORIZON_PATCH"
-    echo "      patched the exporter: pi05_libero exports at a 50-action chunk"
+    local patch
+    for patch in "$HORIZON_PATCH" "$GR00T_PATCH"; do
+        git -C "$SRC" apply --reverse --check - <<<"$patch" 2>/dev/null && continue
+        git -C "$SRC" apply - <<<"$patch"
+    done
 }
 unpatch_exporter() {
-    git -C "$SRC" apply --reverse --check - <<<"$HORIZON_PATCH" 2>/dev/null || return 0
-    git -C "$SRC" apply --reverse - <<<"$HORIZON_PATCH"
+    local patch
+    for patch in "$HORIZON_PATCH" "$GR00T_PATCH"; do
+        git -C "$SRC" apply --reverse --check - <<<"$patch" 2>/dev/null || continue
+        git -C "$SRC" apply --reverse - <<<"$patch"
+    done
 }
 
 #------------------------------------------------------------------------------
@@ -178,7 +177,9 @@ unpatch_exporter() {
 #------------------------------------------------------------------------------
 if [ -f "$PREFIX/.installed" ]; then
     installedArch="$(cat "$PREFIX/.cuda-arch" 2>/dev/null || true)"
-    if [ $FORCE -eq 0 ] && [ "$installedArch" = "$CUDA_ARCH" ]; then
+    if [ $FORCE -eq 0 ] && [ "$installedArch" = "$CUDA_ARCH" ] &&
+        [ -f "$PREFIX/lib/libpi05Experimental.a" ] && [ -f "$PREFIX/lib/libgr00tExperimental.a" ] &&
+        [ -f "$PREFIX/lib/libcutedsl_$(uname -m).a" ]; then
         link_install    # restore the link if it was removed by hand
         # An install made before the patch existed gets it here, without a rebuild.
         if [ -d "$SRC/.git" ]; then patch_exporter; fi
@@ -295,7 +296,7 @@ run_logged "$SRC/configure.log" cmake -S "$SRC" -B "$SRC/build" "${GENERATOR[@]}
     -DENABLE_CUTE_DSL=fmha -DCUTE_DSL_ARTIFACT_TAG="sm_$CUDA_ARCH" \
     -DBUILD_EXPERIMENTAL_MODELS=ON -DBUILD_UNIT_TESTS=OFF
 run_logged "$SRC/build.log" cmake --build "$SRC/build" -j "$JOBS" --target \
-    NvInfer_edgellm_plugin pi05_policy_build pi05_policy_inference
+    NvInfer_edgellm_plugin "${TOOLS[@]}"
 
 #------------------------------------------------------------------------------
 # Install (upstream does not provide a complete SDK install target)
@@ -306,20 +307,21 @@ run_logged "$SRC/build.log" cmake --build "$SRC/build" -j "$JOBS" --target \
 echo "[3/3] installing..."
 rm -rf "$STAGE"
 mkdir -p "$STAGE/include/tensorrt_edgellm" "$STAGE/lib" "$STAGE/bin"
-# Keep core and pi0.5 headers in the locations searched by the bench CMake.
 cp -R "$SRC/cpp/." "$STAGE/include/tensorrt_edgellm/"
 cp -R "$SRC/experimental_models/pi05/cpp/." "$STAGE/include/"
+cp -R "$SRC/experimental_models/gr00t_n1d7/cpp/." "$STAGE/include/"
+cp "$SRC/cpp/kernels/cuteDSLArtifact/$(uname -m)/sm_$CUDA_ARCH/libcutedsl_$(uname -m).a" "$STAGE/lib/"
 cp -R "$SRC/3rdParty/nlohmannJson/include/nlohmann" "$STAGE/include/"
 # cp -P keeps the plugin's version symlinks as links, not three copies of it.
 find "$SRC/build" \( -type f -o -type l \) \
     \( -name '*.a' -o -name '*.so' -o -name '*.so.*' \) \
     -exec cp -P -t "$STAGE/lib" {} +
-for tool in pi05_policy_build pi05_policy_inference; do
+for tool in "${TOOLS[@]}"; do
     found="$(find "$SRC/build" -type f -name "$tool" -executable -print -quit)"
     [ -n "$found" ] || { echo "build finished but $tool is missing" >&2; exit 1; }
     cp "$found" "$STAGE/bin/"
 done
-for lib in libpi05Experimental.a libedgellmCore.a libedgellmChatTemplate.a libxgrammarCore.a \
+for lib in libpi05Experimental.a libgr00tExperimental.a libedgellmCore.a libedgellmChatTemplate.a libxgrammarCore.a \
            libNvInfer_edgellm_plugin.so; do
     [ -f "$STAGE/lib/$lib" ] || { echo "build finished but $lib is missing" >&2; exit 1; }
 done
@@ -353,6 +355,6 @@ echo "linked for the bench's CMake at $LINK"
 echo "downloads kept in $SRC ($(du -sh "$SRC" | cut -f1)); --uninstall removes them"
 echo
 echo "Next:"
-echo "  ./benchmarks/pi05/scripts/export-trt.sh    # the engines, on this GPU"
+echo "  Build the $TAG engines for this GPU as described in benchmarks/SETUP.md"
 echo "  cmake -B build -DCMAKE_BUILD_TYPE=Release -DVAI_BUILD_BENCH=ON -DTENSORRT_ROOT=$TRT_PACKAGE_DIR"
-echo "  cmake --build build --target bench-pi05-trt"
+echo "  cmake --build build --target bench-pi05-trt bench-gr00t17-trt"

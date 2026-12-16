@@ -228,7 +228,7 @@ int main(int argc, char** argv)
     trt_edgellm::rt::Tensor inImages(
         trt_edgellm::rt::Coords{ int64_t(B), int64_t(C), int64_t(S), int64_t(S) },
         trt_edgellm::rt::DeviceType::kGPU,
-        nvinfer1::DataType::kHALF);
+        trt_edgellm::DataType::kHALF);
     std::vector<float> nextAction;
 
     // Each prediction includes H2D pixels, inference and the host action chunk.
