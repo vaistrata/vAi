@@ -285,6 +285,10 @@ struct Net : public vai::NeuralNet
         decoder.resetCache();
     }
 
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
+
 private:
     eva::Buffer hostBuffer(uint32_t words)
     {

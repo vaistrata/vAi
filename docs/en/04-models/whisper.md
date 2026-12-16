@@ -48,7 +48,7 @@ The included `data/audio/jfk.wav` should transcribe to:
 
 - **Encoder.** `Conv1d(k=3, pad=1)` runs as a 2D `Convolution` over a `[numMels, 1, 3000]` image. The loader places each 1D kernel in the middle row of a 3x3 kernel whose other rows are zero. The blocks are `vai::group::Transformer<Classic, Separate>` with an all-zero causal mask, which makes them bidirectional. Each decoder layer's cross K / V projections run on the encoder output.
 - **Decoder.** Each layer is causal self-attention with a KV cache, then cross-attention over the encoder's K / V, then an MLP. Cross-attention is `vai::node::Attention` with no KV cache and no causal mask: the K / V carry the encoder's length (1500) and every query attends all of them.
-- **Accumulation.** `Linear` accumulates in fp32 by default. Whisper's activation outliers make fp16 sums lose accuracy, so no setting is needed.
+- **Accumulation.** `Linear` accumulates in fp16 by default. Whisper's activation outliers make fp16 sums lose accuracy, so the `"base"` dtype set the constructor picks makes every `Linear` accumulate in fp32.
 
 ## Limits
 

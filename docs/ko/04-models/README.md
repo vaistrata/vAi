@@ -6,6 +6,7 @@ vAi로 구현한 모델들입니다.
 models/<impl>/<model>/
 ├── net.h                        모델 정의 및 NodeGroup 정의
 ├── <배포명>-weights.h             배포 체크포인트 → 그래프 슬롯 매핑 (loadWeights<"배포명">)
+├── profile.h                     프로파일 태그 정의 (defineProfileTags<"이름">)
 ├── nodes/                        모델 전용 노드 (있는 경우)
 ├── shaders/                      전용 노드의 커널 (있는 경우)
 ├── demo.cpp                      demo-<model> - 모델 추론 및 추론 시간 측정

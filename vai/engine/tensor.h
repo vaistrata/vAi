@@ -66,7 +66,7 @@ inline Dtype dtypeFromString(const std::string& s)
 
 
 // Element-wise dtype conversion of `count` elements (host-side).
-// Handles all fp32 / fp16 combinations; same-dtype is a memcpy.
+// Handles all fp32 / fp16 combinations and fp32 / fp16 to a quantized dtype; same-dtype is a memcpy.
 void convertDtype(const void* src, Dtype srcDtype, void* dst, Dtype dstDtype, size_t count);
 
 // [rows, cols] of 2- or 4-byte elements to [cols, rows] (host-side), in cache
@@ -93,6 +93,11 @@ Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targe
 Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype);
 
 
+// A float tensor's host data converted to dtype, in a new tensor; src itself when it is already dtype.
+// A shape a quantized dtype cannot hold converts to Fp16 instead, as Tensor(SafetensorRef, Dtype) loads it.
+Tensor convert(const Tensor& src, Dtype dtype);
+
+
 // Smallest power of two >= n (with nextPow2(0) == 1). Used to bucket grow-only
 // buffer capacities so they grow only occasionally and reuse across shapes.
 inline size_t nextPow2(size_t n) noexcept
@@ -115,6 +120,7 @@ class TensorData
     friend Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype);
     friend Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targetDtype);
     friend Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype);
+    friend Tensor convert(const Tensor& src, Dtype dtype);
 
     HostBuffer hostData_;
     bool hostUploaded_ = false;     // hostData_ is already on the device; a setter clears it
@@ -143,6 +149,7 @@ class Tensor
     friend Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype);
     friend Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targetDtype);
     friend Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype);
+    friend Tensor convert(const Tensor& src, Dtype dtype);
 
     std::shared_ptr<TensorData> data_;
     std::vector<uint32_t> shape_;

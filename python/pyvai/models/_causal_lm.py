@@ -45,9 +45,9 @@ class _CausalLM:
         self.tokenizer = Tokenizer(str(tokenizer_json))
         return self
 
-    def set_profile_tags(self):
+    def enable_profile(self):
         """Turn on per-node GPU profiling."""
-        self.model.set_profile_tags()
+        self.model.enable_profile()
         return self
 
     def print_profile(self) -> None:

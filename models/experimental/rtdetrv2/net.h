@@ -161,21 +161,34 @@ struct Net : public vai::NeuralNet
         decoder / "pred_logits" - output("pred_logits");
         decoder / "pred_boxes" - output("pred_boxes");
 
-        const auto key = dtypeKey();
-        querySelection.classHead.setODtype(vai::Dtype::Fp32, key);
-        querySelection.bbox2.setODtype(vai::Dtype::Fp32, key);
-        querySelection.anchorAdd.setODtype(vai::Dtype::Fp32, key);
-        decoder.initBoxes.setODtype(vai::Dtype::Fp32, key);
-        for (auto& block : decoder.blocks)
-        {
-            block.bbox2.setODtype(vai::Dtype::Fp32, key);
-            block.layer.cross.offsets.setODtype(vai::Dtype::Fp32, key);
-            block.layer.cross.logits.setODtype(vai::Dtype::Fp32, key);
-            if (block.classHead)
-                block.classHead->setODtype(vai::Dtype::Fp32, key);
-        }
+        selectDtypes<"base">();
     }
+
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
+
+    // One specialization per dtype name, "base" below; selectDtypes<Name>() picks it.
+    template <vai::FixedString Name>
+    void tuneDtypes(vai::DtypeTuner& tune) = delete;
 };
+
+
+// The constructor picks it.
+template <>
+inline void Net::tuneDtypes<"base">(vai::DtypeTuner& tune)
+{
+    tune(querySelection.classHead.oDtype(), vai::Dtype::Fp32);
+    tune(querySelection.bbox2.oDtype(), vai::Dtype::Fp32);
+    tune(querySelection.anchorAdd.oDtype(), vai::Dtype::Fp32);
+    tune(decoder.initBoxes.oDtype(), vai::Dtype::Fp32);
+    for (auto& block : decoder.blocks)
+    {
+        tune(block.bbox2.oDtype(), vai::Dtype::Fp32);
+        tune(block.layer.cross.offsets.oDtype(), vai::Dtype::Fp32);
+        tune(block.layer.cross.logits.oDtype(), vai::Dtype::Fp32);
+    }
+}
 
 }   // namespace model::experimental::rtdetrv2
 

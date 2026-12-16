@@ -133,7 +133,7 @@ Putting only new values into the same input buffer allows the recording to be re
 | Input GPU buffer | `InputNode::recordedInputBuffer_` |
 | Input offset | `InputNode::recordedInputBaseOffset_` |
 | Output storage | `data_` of the requested output `Tensor` and `cachedOutput_.data_` |
-| Profile tags | Invalidated directly by `setProfileTag()` and `clearProfileTags()` |
+| Profile tags | Invalidated directly by `enableProfile()` and `disableProfile()` |
 | Gate selection | `Gate::setOpen()` calls `invalidateCommandBuffer()` when the state changes |
 | Explicit request | `invalidateCommandBuffer()` |
 | Weight preparation | Right after `uploadModelParams()` |

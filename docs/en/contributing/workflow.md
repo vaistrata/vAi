@@ -159,7 +159,7 @@ uint32_t numQHeads;      // Variable
 | Construct | Rule | Example |
 |---|---|---|
 | Classes, structs, `enum`, type aliases, `concept` | `PascalCase` | `NeuralNet`, `PipeParams` |
-| Functions, member functions | `camelCase` | `loadWeights()`, `setProfileTag()` |
+| Functions, member functions | `camelCase` | `loadWeights()`, `enableProfile()` |
 | Variables, parameters | `camelCase` | `outShape`, `targetDtype` |
 | `public` member variables | `camelCase` | `kvHeadFirst`, `iDtype` |
 | `private`, `protected` member variables | `camelCase` followed by `_` | `device_`, `cmdBuffer_` |

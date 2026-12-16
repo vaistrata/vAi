@@ -146,7 +146,7 @@ struct Net : public vai::NeuralNet
         input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
         catCamsPrompt - languageEncoder;
 
-        input("inState") - stateProj - output("outStateToken");
+        input("inState") - stateProj - output("outStateToken", config().oDefaultDtype);
 
         input("inStateToken")                                                       - "in0"/catStateActs;
         input("inActions") - actionProj              - actionTimeIn - actionTimeOut - "in1"/catStateActs;
@@ -173,8 +173,6 @@ struct Net : public vai::NeuralNet
             (*dec.cacheMgr)["V_cache"] = (*enc.cacheMgr)["V_cache"];
             dec.setStartPos(enc.cacheMgr->endPos());
         }
-
-        velocityHead.setODtype(vai::Dtype::Fp32, dtypeKey());
     }
 
     uint32_t prefixLength_ = 0;
@@ -216,6 +214,10 @@ struct Net : public vai::NeuralNet
 
         return runtime.numCameras * model.numPatches() + model.maxPromptTokens + 1 + actionChunk;
     }
+
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
 };
 
 

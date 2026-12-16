@@ -122,35 +122,38 @@ Precision is configured in three areas:
 | Configuration target | Configuration location | Default |
 |---|---|---|
 | Weights and node outputs | `wDefaultDtype`, `oDefaultDtype` in `NeuralNetConfig` | FP16, FP32 |
-| Per-node output and accumulation | Node methods `setODtype`, `setAccDtype` (called in the network constructor) | Output: network default. Linear accumulation: FP32 on AMD, weight dtype otherwise |
+| Per-node output and accumulation | Node dtype knobs `oDtype()`, `accDtype()` (set in the network's `tuneDtypes<Name>()`) | Output: network default. Linear accumulation: FP16 |
 | K/V cache | `RuntimeConfig::kvCacheDtype` | FP16 |
 
-Node dtype setters require a `DtypeKey` argument.
+A node dtype knob is a `DtypeKnob`. Anyone can read it, but only a `DtypeTuner` can set it.
 
-This key is obtained through `NeuralNet::dtypeKey()` and is used to restrict precision configuration to the model network implementation.
+Only `NeuralNet` creates a `DtypeTuner`, and it passes the tuner only to the network's `tuneDtypes<Name>()`, which restricts precision configuration to that function.
 
-Model-specific precision settings are applied in the network constructor.
+Model-specific precision settings are applied in a `tuneDtypes<Name>()` specialization. The application picks one with `selectDtypes<Name>()` before the first forward, and it runs right before the weights are uploaded.
 
 For example, [PR #46](https://github.com/vaistrata/vAi/pull/46) configures the precision of selected operations in the vision blocks as follows:
 
 ```cpp
-const auto f16 = vai::Dtype::Fp16, f32 = vai::Dtype::Fp32;
-const auto key = dtypeKey();
-
-for (auto& b : visionEncoder.blocks)
+template <>
+inline void Net::tuneDtypes<"base">(vai::DtypeTuner& tune)
 {
-    auto& a = b.mhAttn;
-    a.projQ.setAccDtype(f32, key);  // Accumulation: FP32
-    b.ffn.fc1.setAccDtype(f32, key);
-    b.norm1.setODtype(f16, key);    // Output: FP16
-    a.attn.setODtype(f16, key);
-    // ...
+    const auto f16 = vai::Dtype::Fp16, f32 = vai::Dtype::Fp32;
+
+    for (auto& b : visionEncoder.blocks)
+    {
+        auto& a = b.mhAttn;
+        tune(a.projQ.accDtype(), f32);  // Accumulation: FP32
+        tune(b.ffn.fc1.accDtype(), f32);
+        tune(b.norm1.oDtype(), f16);    // Output: FP16
+        tune(a.attn.oDtype(), f16);
+        // ...
+    }
 }
 ```
 
 These settings specify the output dtype and accumulation precision of individual nodes.
 
-However, not all operation precision can be modified through dtype setters. Some operations have their precision determined by the GPU backend kernel implementation.
+However, not all operation precision can be modified through dtype knobs. Some operations have their precision determined by the GPU backend kernel implementation.
 
 #### Attention
 
@@ -158,7 +161,7 @@ The Flash Attention kernels on NVIDIA and AMD accumulate QKᵀ and P·V matrix m
 
 The relevant implementation is defined in [attention.h](../vai/nodes/attention.h).
 
-`setQkAccDtype` and `setOAccDtype` apply only to Intel kernels. Therefore, these setters do not change the Flash Attention accumulation precision on NVIDIA or AMD.
+`qkAccDtype()` and `oAccDtype()` apply only to Intel kernels. Therefore, these knobs do not change the Flash Attention accumulation precision on NVIDIA or AMD.
 
 #### Normalization
 

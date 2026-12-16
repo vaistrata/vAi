@@ -153,8 +153,6 @@ struct Net : public vai::NeuralNet
             (*dec.cacheMgr)["V_cache"] = (*enc.cacheMgr)["V_cache"];
             dec.setStartPos(enc.cacheMgr->endPos());
         }
-
-        velocityHead.setODtype(vai::Dtype::Fp32, dtypeKey());
     }
 
     // Input: images [cameras, C, S, S], promptTokenIds [T] carrying task and state.
@@ -189,6 +187,10 @@ struct Net : public vai::NeuralNet
 
         return runtime.numCameras * model.numPatches() + model.maxPromptTokens + actionChunk;
     }
+
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
 };
 
 

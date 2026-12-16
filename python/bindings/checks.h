@@ -44,15 +44,6 @@ inline void requireFloatDtype(vai::Dtype dtype, const std::string& what)
             (what + " must be Dtype.F32 or Dtype.F16; a quantized dtype is a weight tensor's").c_str());
 }
 
-// A model's quantization option: the quantized dtype its weights load as, or
-// None to leave them float. The loader reads a float dtype as None, so one is
-// refused here.
-inline void requireQuantizedDtype(std::optional<vai::Dtype> dtype, const std::string& what)
-{
-    if (dtype && !vai::isQuantized(*dtype))
-        throw nb::value_error((what + " must be Dtype.Q8, Dtype.Q4 or None").c_str());
-}
-
 // A quantized tensor is [N, K] with K whole scale blocks: the core asserts on
 // any other shape.
 inline void requireQuantizedShape(vai::Dtype dtype, const std::vector<uint32_t>& shape, const std::string& what)

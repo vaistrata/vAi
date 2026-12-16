@@ -3,8 +3,8 @@
 #include "python/bindings/convert.h"
 #include "python/bindings/models/config-base.h"
 #include "python/bindings/models/pi05/processing.h"
-#include "python/bindings/models/pi05/profile-tags.h"
 #include "models/production/pi05/net.h"
+#include "models/production/pi05/profile.h"
 #include "models/production/pi05/lerobot-weights.h"
 #include <algorithm>
 #include <cmath>
@@ -15,6 +15,8 @@
 
 
 namespace pyvai {
+
+namespace pi05 = ::model::production::pi05;   // the bindings' short name for it
 
 namespace {
 
@@ -172,13 +174,13 @@ void bindPi05(nb::module_& m)
                 "cache is max_context deep: num_cameras cameras (None: config.max_cameras), "
                 "the prompt and action_chunk actions (0: config.action_chunk, the trained "
                 "chunk, which is advised).");
-    bindWeightsAndTags<pi05::Net>(cls,
-                                  "Pi05Model",
-                                  pi05::lerobot::loadWeights,
-                                  "Load the LeRobot pi0.5 checkpoint (lerobot/pi05_base) from its folder "
-                                  "(data/pi05/ckpts/<variant>): every *.safetensors shard in it is read. "
-                                  "The action stack's per-step condition is computed here, for denoise_steps.",
-                                  examples::setProfileTags);
+    bindWeightsAndProfile<pi05::Net>(
+        cls,
+        "Pi05Model",
+        pi05::lerobot::loadWeights,
+        "Load the LeRobot pi0.5 checkpoint (lerobot/pi05_base) from its folder "
+        "(data/pi05/ckpts/<variant>): every *.safetensors shard in it is read. "
+        "The action stack's per-step condition is computed here, for denoise_steps.");
 
     cls.def(
            "prefill",

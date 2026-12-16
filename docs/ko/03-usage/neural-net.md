@@ -25,6 +25,8 @@ input("inTokenIds") - embedding - decoder - lmHead - topkSampling - output("next
 
 그룹이 공개한 슬롯은 그래프 안에서 연결할 때 사용합니다. 모델 밖에서 이름으로 값을 넘기거나 받을 지점은 `input()`과 `output()`으로 등록합니다.
 
+모델 출력의 dtype은 `output(name, dtype)`의 두 번째 인자이고 기본값은 `Dtype::Fp32`입니다. 그 출력에 연결된 노드가 이 dtype으로 쓰며, 그 노드의 결과를 받는 다른 노드도 같은 dtype을 받습니다. 같은 이름으로 다시 부르면 마지막 호출의 dtype이 적용됩니다.
+
 <a id="2-연결"></a>
 
 <a id="4-그래프-확정"></a>
@@ -186,7 +188,7 @@ prefill은 입력 토큰 구간을 처리하고, decode는 이전 결과 토큰�
 | 입력의 형상, GPU 버퍼, 오프셋 | 호출이 재기록 |
 | 출력 텐서의 저장소 | 호출이 재기록 |
 | Gate 선택 | `setOpen()`이 재기록 요청 |
-| 프로파일 태그 | `setProfileTag()`, `clearProfileTags()`가 재기록 요청 |
+| 프로파일 태그 | `enableProfile()`, `disableProfile()`이 재기록 요청 |
 | `invalidateCommandBuffer()` 호출 | 재기록. 실행 순서는 그대로 |
 | 모델 입출력 생성, 슬롯 연결 | 첫 호출 뒤의 변경은 반영되지 않음 |
 | 노드 추가, 이동, 제거 | 연결이 무효가 될 수 있음. 새 모델 인스턴스를 만듦 |

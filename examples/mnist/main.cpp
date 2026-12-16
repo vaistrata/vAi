@@ -108,11 +108,27 @@ struct Net : public vai::NeuralNet
         // clang-format off
         input("in0") - convX2 - flatten - linear - output("out0");
         // clang-format on
-
-        // The logits are read back as fp32, whatever oDefaultDtype is.
-        linear.setODtype(Dtype::Fp32, dtypeKey());
     }
+
+    // One specialization per profile name, below; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
 };
+
+
+// Path tags: a `.` nests the rows, so each block keeps its own entry.
+template <>
+inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
+{
+    for (uint32_t i = 0; i < convX2.blocks.size(); ++i)
+    {
+        auto& b = convX2.blocks[i];
+        std::string p = "convX2.block" + std::to_string(i) + ".";
+        tag(b.conv, p + "conv");
+        tag(b.maxpool, p + "maxpool");
+    }
+    tag(linear, "linear");
+}
 
 } // namespace mnist
 
@@ -139,25 +155,6 @@ void loadWeights<"jroot", mnist::Net>(mnist::Net& net)
 }
 
 
-#ifdef PROFILE_ON
-    // Tag nodes for profiling by name. Same-name nodes are accumulated together;
-    // unnamed nodes are excluded from per-name results.
-void setProfileTags(mnist::Net& net)
-{
-    // Hierarchical path tags: '.' builds a tree following the member-access
-    // path; each block is kept as its own entry.
-    for (uint32_t i = 0; i < net.convX2.blocks.size(); ++i)
-    {
-        auto& b = net.convX2.blocks[i];
-        std::string p = "convX2.block" + std::to_string(i) + ".";
-        b.conv.setProfileTag(p + "conv");
-        b.maxpool.setProfileTag(p + "maxpool");
-    }
-    net.linear.setProfileTag("linear");
-}
-#endif
-
-
 int main()
 {
     // Load the 28x28 gray image and normalize it to [0, 1]
@@ -176,8 +173,8 @@ int main()
     loadWeights<"jroot">(net);
 
 #ifdef PROFILE_ON
-    // Tag nodes for profiling
-    setProfileTags(net);
+    // Tag the nodes as Net::defineProfileTags() says, which turns profiling on.
+    net.enableProfile();
 #endif
 
     Tensor input = Tensor({1, 28, 28}, Dtype::Fp32).setFloats(std::move(inputData));

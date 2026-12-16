@@ -3,8 +3,8 @@
 #include "python/bindings/convert.h"
 #include "python/bindings/models/config-base.h"
 #include "python/bindings/models/pi0/processing.h"
-#include "python/bindings/models/pi0/profile-tags.h"
 #include "models/production/pi0/net.h"
+#include "models/production/pi0/profile.h"
 #include "models/production/pi0/lerobot-weights.h"
 #include <cstdint>
 #include <stdexcept>
@@ -14,6 +14,8 @@
 
 
 namespace pyvai {
+
+namespace pi0 = ::model::production::pi0;   // the bindings' short name for it
 
 namespace {
 
@@ -167,12 +169,12 @@ void bindPi0(nb::module_& m)
                 "is max_context deep: num_cameras cameras (None: config.max_cameras), the "
                 "prompt, the state token and action_chunk actions (0: config.action_chunk, "
                 "the trained chunk, which is advised).");
-    bindWeightsAndTags<pi0::Net>(cls,
-                                 "Pi0Model",
-                                 pi0::lerobot::loadWeights,
-                                 "Load the LeRobot pi0 checkpoint (lerobot/pi0_base) from its folder "
-                                 "(data/pi0/ckpts/<variant>): every *.safetensors shard in it is read.",
-                                 examples::setProfileTags);
+    bindWeightsAndProfile<pi0::Net>(
+        cls,
+        "Pi0Model",
+        pi0::lerobot::loadWeights,
+        "Load the LeRobot pi0 checkpoint (lerobot/pi0_base) from its folder "
+        "(data/pi0/ckpts/<variant>): every *.safetensors shard in it is read.");
 
     cls.def(
            "prefill",

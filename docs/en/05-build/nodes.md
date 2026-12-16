@@ -20,7 +20,7 @@ First, define the values to compute and the supported input conditions. These co
 
 Document any restrictions on rank, dimension sizes, or alignment. For example, an operation that normalizes only the last dimension should specify that axis and the size of its weights.
 
-Configuration is set when the `Node` is created. The actual input shape and `dtype` are read in `prepare()`. The output `dtype` is not part of the `Node` configuration. `prepare()` takes the model's default output `dtype` from `oDefaultDtype()`. When only one `Node` has to output a different `dtype`, the model sets it in its constructor with `setODtype()`, and the `Node` reads it as `oDtype_`. A weight's `dtype` is not configured either: it is read from the `Tensor` in the slot.
+Configuration is set when the `Node` is created. The actual input shape and `dtype` are read in `prepare()`. The output `dtype` is not part of the `Node` configuration. `prepare()` takes the model's default output `dtype` from `oDefaultDtype()`. When only one `Node` has to output a different `dtype`, the model sets it in its `tuneDtypes<Name>()` with `tune(node.oDtype(), dtype)`, and the `Node` reads it as `oDtype_`. A weight's `dtype` is not configured either: it is read from the `Tensor` in the slot.
 
 The following example declares a `Node` configured for ReLU as a model member. It leaves `inPlace` at its default value of `false`.
 ```cpp

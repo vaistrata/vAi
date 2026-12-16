@@ -274,10 +274,10 @@ struct Net : public vai::NeuralNet
         }
 
         languageEncoder - vlln - vlSelfAttention;
-        vlSelfAttention - textTokens  - textKv  - output("outTextKv");
-        vlSelfAttention - imageTokens - imageKv - output("outImageKv");
+        vlSelfAttention - textTokens  - textKv  - output("outTextKv", config().oDefaultDtype);
+        vlSelfAttention - imageTokens - imageKv - output("outImageKv", config().oDefaultDtype);
 
-        input("inState") - stateEncoder - output("outStateFeatures");
+        input("inState") - stateEncoder - output("outStateFeatures", config().oDefaultDtype);
 
         // The action decode, i.e. the denoise steps, starts here.
         for (uint32_t j = 0; j < crossBlocks; ++j)
@@ -309,8 +309,6 @@ struct Net : public vai::NeuralNet
         languageEncoder.setImageIndex(imageIndex);
         languageEncoder.setPositions(tokenPositions);
         imageTokens.setIndex(imageIndex, modelCfg.embodiment.frameCount() * modelCfg.tokensPerImage());
-
-        actionDecoder.fc2.setODtype(vai::Dtype::Fp32, dtypeKey());
 
         writeConstantBuffer();
     }
@@ -413,6 +411,10 @@ struct Net : public vai::NeuralNet
             (*this)(std::move(inputs), { { "outActions", action } }, false);
         }
     }
+
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
 
 private:
     // Checks a new prompt's image placeholders sit where writeConstantBuffer() laid them out.

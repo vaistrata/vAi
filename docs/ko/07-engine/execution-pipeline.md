@@ -133,7 +133,7 @@ model(inputs, outputs)
 | 입력 GPU 버퍼 | `InputNode::recordedInputBuffer_` |
 | 입력 오프셋 | `InputNode::recordedInputBaseOffset_` |
 | 출력 저장소 | 요청 출력 `Tensor`의 `data_`와 `cachedOutput_.data_` |
-| 프로파일 태그 | `setProfileTag()`, `clearProfileTags()`가 직접 무효화 |
+| 프로파일 태그 | `enableProfile()`, `disableProfile()`이 직접 무효화 |
 | Gate 선택 | `Gate::setOpen()`이 상태가 바뀌면 `invalidateCommandBuffer()` 호출 |
 | 명시적 요청 | `invalidateCommandBuffer()` |
 | 가중치 준비 | `uploadModelParams()` 직후 |

@@ -9,6 +9,7 @@
 =============================================================================*/
 
 #include "net.h"
+#include "profile.h"
 #include "liquid-weights.h"
 #include "processing.h"
 #include "vai/utils/tokenizer.h"
@@ -20,89 +21,6 @@
 
 using namespace vai;
 namespace lfm2vl = model::experimental::lfm2vl;
-
-
-/////////////////////////////////////////////////////////////////////////////////////////
-// Tag nodes for profiling — group by kernel shape, so identical-shape ops across
-// a tower collapse to one row per distinct kernel.
-/////////////////////////////////////////////////////////////////////////////////////////
-void setProfileTags(lfm2vl::Net& net)
-{
-    auto lin = [](const char* tower, uint32_t in, uint32_t out) {
-        return std::string(tower) + ".Linear.[" + std::to_string(in) + "x" + std::to_string(out) + "]";
-    };
-
-    // Vision tower — SigLIP2, one shape for every block.
-    const auto& modelCfg = net.modelCfg;
-    const auto& vit = modelCfg.vision;
-    const uint32_t Dv = vit.embedDim;
-    const uint32_t Dvff = vit.ffnHiddenDim;
-    const uint32_t f2 = modelCfg.mergeSize * modelCfg.mergeSize;
-
-    auto& ve = net.visionEncoder;
-    for (auto& b : ve.encoder.blocks)
-    {
-        b.norm1.setProfileTag("Vision.LayerNorm");
-        b.mhAttn.projQ.setProfileTag(lin("Vision", Dv, Dv));
-        b.mhAttn.projK.setProfileTag(lin("Vision", Dv, Dv));
-        b.mhAttn.projV.setProfileTag(lin("Vision", Dv, Dv));
-        b.mhAttn.attn.setProfileTag("Vision.Attn");
-        b.mhAttn.projOut.setProfileTag(lin("Vision", Dv, Dv));
-        b.norm2.setProfileTag("Vision.LayerNorm");
-        b.ffn.fc1.setProfileTag(lin("Vision", Dv, Dvff));
-        b.ffn.fc2.setProfileTag(lin("Vision", Dvff, Dv));
-    }
-    ve.patchEmbed.setProfileTag(lin("Vision", 3 * modelCfg.patchSize * modelCfg.patchSize, Dv));
-    if (auto& norm = ve.encoder.finalNorm)
-        norm->setProfileTag("Vision.LayerNorm");
-    ve.connector.unshuffle.setProfileTag("Vision.PixelUnshuffle");
-    ve.connector.linear1.setProfileTag(lin("Vision", f2 * Dv, modelCfg.projHiddenDim));
-    ve.connector.linear2.setProfileTag(lin("Vision", modelCfg.projHiddenDim, modelCfg.language.embedDim));
-
-    // Text tower — LFM2, conv and attention blocks.
-    const auto& trf = modelCfg.language;
-    const uint32_t D = trf.embedDim;
-    const uint32_t Dq = trf.numQHeads * trf.headDim;
-    const uint32_t Dkv = trf.numKVHeads * trf.headDim;
-    const uint32_t Dff = trf.ffnHiddenDim;
-
-    // The QK norm and cache manager nodes are optional members of the attention block.
-    auto tagOptional = [](auto& node, const char* tag) {
-        if (node)
-            node->setProfileTag(tag);
-    };
-    for (auto& b : net.decoder.attnBlocks)
-    {
-        b.norm1.setProfileTag("Text.RmsNorm");
-        b.mhAttn.projQ.setProfileTag(lin("Text", D, Dq));
-        b.mhAttn.projK.setProfileTag(lin("Text", D, Dkv));
-        b.mhAttn.projV.setProfileTag(lin("Text", D, Dkv));
-        tagOptional(b.mhAttn.normQ, "Text.QKNorm");
-        tagOptional(b.mhAttn.normK, "Text.QKNorm");
-        tagOptional(b.mhAttn.cacheMgr, "Text.CacheManager");
-        b.mhAttn.attn.setProfileTag("Text.Attn");
-        b.mhAttn.projOut.setProfileTag(lin("Text", Dq, D));
-        b.norm2.setProfileTag("Text.RmsNorm");
-        b.ffn.gateValue.setProfileTag(lin("Text", D, 2 * Dff));
-        b.ffn.gatedMul.setProfileTag("Text.GatedMul");
-        b.ffn.out.setProfileTag(lin("Text", Dff, D));
-    }
-    for (auto& b : net.decoder.convBlocks)
-    {
-        b.norm1.setProfileTag("Text.RmsNorm");
-        b.mixer.inProj.setProfileTag(lin("Text", D, 3 * D));
-        b.mixer.shortConv.setProfileTag("Text.ShortConv");
-        b.mixer.outProj.setProfileTag(lin("Text", D, D));
-        b.norm2.setProfileTag("Text.RmsNorm");
-        b.ffn.gateValue.setProfileTag(lin("Text", D, 2 * Dff));
-        b.ffn.gatedMul.setProfileTag("Text.GatedMul");
-        b.ffn.out.setProfileTag(lin("Text", Dff, D));
-    }
-    net.embedding.setProfileTag("Text.Embedding");
-    net.decoder.finalNorm.setProfileTag("Text.RmsNorm");
-    net.lmHead.setProfileTag(lin("Text", D, net.modelCfg.vocabSize));
-    net.topkSampling.setProfileTag("Text.Sampling");
-}
 
 
 int main()
@@ -120,7 +38,7 @@ int main()
     // clang-format on
 
     // Configure the per-node GPU execution-time profiler
-    setProfileTags(net);
+    net.enableProfile();
 
     // Load weights
     printf("Loading weights...\n");

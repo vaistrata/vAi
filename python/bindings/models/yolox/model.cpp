@@ -1,14 +1,16 @@
 #include "python/bindings/models/models.h"
 #include "python/bindings/models/yolo.h"
-#include "python/bindings/models/yolox/profile-tags.h"
 #include "python/bindings/models/yolox/processing.h"
 #include "models/experimental/yolox/net.h"
+#include "models/experimental/yolox/profile.h"
 #include "models/experimental/yolox/megvii-weights.h"
 #include <string>
 #include <utility>
 
 
 namespace pyvai {
+
+namespace yolox = ::model::experimental::yolox;   // the bindings' short name for it
 
 void bindYOLOX(nb::module_& m)
 {
@@ -72,14 +74,13 @@ void bindYOLOX(nb::module_& m)
                        "Build a YOLOX model (COCO config). image_size must be a multiple "
                        "of 32. out0 is [N, 5 + 80]: one row per anchor of cx, cy, w, h, "
                        "objectness and the class scores, in network pixels.");
-    bindWeightsAndTags<yolox::Net>(
+    bindWeightsAndProfile<yolox::Net>(
         cls,
         "YOLOXModel",
         yolox::megvii::loadWeights,
         "Load weights from a checkpoint folder (data/yolox/ckpts/<tier name>; the "
         "Megvii .pth converted with models/experimental/yolox/megvii-weights-convertor.py): every "
-        "*.safetensors in it is read, and it must match this model's tier.",
-        examples::setProfileTags);
+        "*.safetensors in it is read, and it must match this model's tier.");
     cls.def_prop_ro(
         "num_classes", [](yolox::Net& self) { return self.cfg.numClasses; }, "Class count of the head (80, COCO).");
 

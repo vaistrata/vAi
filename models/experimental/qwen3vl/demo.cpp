@@ -9,6 +9,7 @@
 =============================================================================*/
 
 #include "net.h"
+#include "profile.h"
 #include "qwen-weights.h"
 #include "processing.h"
 #include "vai/utils/tokenizer.h"
@@ -20,87 +21,6 @@
 
 using namespace vai;
 namespace qwen3vl = model::experimental::qwen3vl;
-
-
-/////////////////////////////////////////////////////////////////////////////////////////
-// Tag nodes for profiling — group by kernel shape, so identical-shape ops across
-// a tower collapse to one row per distinct kernel.
-/////////////////////////////////////////////////////////////////////////////////////////
-void setProfileTags(qwen3vl::Net& net)
-{
-    auto lin = [](const char* tower, uint32_t in, uint32_t out) {
-        return std::string(tower) + ".Linear.[" + std::to_string(in) + "x" + std::to_string(out) + "]";
-    };
-
-    // Vision tower
-    const auto& vitCfg = net.modelCfg.vision;
-    const uint32_t Dv = vitCfg.embedDim;
-    const uint32_t Dvff = vitCfg.ffnHiddenDim;
-    const uint32_t D = net.modelCfg.language.embedDim;
-
-    auto& vision = net.visionEncoder;
-    for (auto& b : vision.encoder.blocks)
-    {
-        b.norm1.setProfileTag("Vision.LayerNorm");
-        b.mhAttn.projQKV.setProfileTag(lin("Vision", Dv, 3 * Dv));
-        if (b.mhAttn.cacheMgr)
-            b.mhAttn.cacheMgr->setProfileTag("Vision.CacheManager");
-        b.mhAttn.attn.setProfileTag("Vision.Attn");
-        b.mhAttn.projOut.setProfileTag(lin("Vision", Dv, Dv));
-        b.norm2.setProfileTag("Vision.LayerNorm");
-        b.ffn.fc1.setProfileTag(lin("Vision", Dv, Dvff));
-        b.ffn.fc2.setProfileTag(lin("Vision", Dvff, Dv));
-    }
-    vision.patchEmbed.perPatches.setProfileTag("Vision.Permute");
-    vision.patchEmbed.project.setProfileTag(lin("Vision", vision.patchEmbed.K, Dv));
-    vision.posEmbed.setProfileTag("Vision.PosEmbed");
-
-    if (auto& norm = vision.encoder.finalNorm)
-        norm->setProfileTag("Vision.LayerNorm");
-    vision.connector.projector.fc1.setProfileTag(lin("Vision", 4 * Dv, 4 * Dv));
-    vision.connector.projector.fc2.setProfileTag(lin("Vision", 4 * Dv, D));
-    for (auto& c : vision.deepConnectors)
-    {
-        c.tokenNorm->setProfileTag("Vision.LayerNorm");
-        c.projector.fc1.setProfileTag(lin("Vision", 4 * Dv, 4 * Dv));
-        c.projector.fc2.setProfileTag(lin("Vision", 4 * Dv, D));
-    }
-    net.imageCopy.setProfileTag("Vision.IndexCopy");
-
-    // Text tower
-    const auto& langCfg = net.modelCfg.language;
-    const uint32_t Hq = langCfg.numQHeads;
-    const uint32_t Hkv = langCfg.numKVHeads;
-    const uint32_t Dh = langCfg.headDim;
-    const uint32_t Dq = Hq * Dh;     // Q projection
-    const uint32_t Dkv = Hkv * Dh;   // K/V projection
-    const uint32_t Dff = langCfg.ffnHiddenDim;
-    const uint32_t V = net.modelCfg.vocabSize;
-
-    for (auto& b : net.decoder.blocks)
-    {
-        b.norm1.setProfileTag("Text.RmsNorm");
-        b.mhAttn.projQ.setProfileTag(lin("Text", D, Dq));
-        b.mhAttn.projK.setProfileTag(lin("Text", D, Dkv));
-        b.mhAttn.projV.setProfileTag(lin("Text", D, Dkv));
-        b.mhAttn.normQ->setProfileTag("Text.RmsNorm.QK");
-        b.mhAttn.normK->setProfileTag("Text.RmsNorm.QK");
-        if (b.mhAttn.cacheMgr)
-            b.mhAttn.cacheMgr->setProfileTag("Text.CacheManager");
-        b.mhAttn.attn.setProfileTag("Text.Attn");
-        b.mhAttn.projOut.setProfileTag(lin("Text", Dq, D));
-        b.norm2.setProfileTag("Text.RmsNorm");
-        b.ffn.gateValue.setProfileTag(lin("Text", D, 2 * Dff));
-        b.ffn.gatedMul.setProfileTag("Text.GatedMul");
-        b.ffn.out.setProfileTag(lin("Text", Dff, D));
-    }
-    for (auto& add : net.decoder.deepAdds)
-        add.setProfileTag("Text.IndexAdd");
-    net.embedding.setProfileTag("Text.Embedding");
-    net.decoder.finalNorm.setProfileTag("Text.RmsNorm");
-    net.lmHead.setProfileTag(lin("Text", D, V));
-    net.topkSampling.setProfileTag("Text.Sampling");
-}
 
 
 int main()
@@ -118,7 +38,7 @@ int main()
     // clang-format on
 
     // Configure the per-node GPU execution-time profiler
-    setProfileTags(net);
+    net.enableProfile();
 
     // Load weights
     printf("Loading weights...\n");

@@ -118,7 +118,6 @@ struct RuntimeConfig
     vai::Dtype kvCacheDtype = vai::Dtype::Fp16;
     uint32_t maxRuntimeContext = uint32_t(-1);
     uint32_t prefillChunk = 512;   // 0: the sliding window; an image never splits
-    vai::Dtype langLinearQuantType = vai::Dtype::None;   // None or a quantized dtype; vision stays float
 };
 
 
@@ -199,18 +198,7 @@ struct Net : public vai::NeuralNet
             imageCopy.setIndex(imageIndex);
         }
 
-        // The residual stream outgrows the fp16 range.
-        // So its nodes and the branch outputs the post-norms add to it write fp32, whatever oDefaultDtype is.
-        embedding.setODtype(vai::Dtype::Fp32, dtypeKey());
-        for (auto& block : decoder.blocks)
-        {
-            block.mhAttn.projOut.setODtype(vai::Dtype::Fp32, dtypeKey());
-            block.norm2.setODtype(vai::Dtype::Fp32, dtypeKey());
-            if (block.lastRow)
-                block.lastRow->setODtype(vai::Dtype::Fp32, dtypeKey());
-            block.ffn.out.setODtype(vai::Dtype::Fp32, dtypeKey());
-            block.norm4.setODtype(vai::Dtype::Fp32, dtypeKey());
-        }
+        selectDtypes<"base">();
     }
 
     // Input: images [B, C, S, S]; empty for text only. promptTokenIds [T].
@@ -365,6 +353,14 @@ struct Net : public vai::NeuralNet
         decoder.resetCache();
     }
 
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
+
+    // One specialization per dtype name, "base" below and the others in dtypes.h; selectDtypes<Name>() picks it.
+    template <vai::FixedString Name>
+    void tuneDtypes(vai::DtypeTuner& tune) = delete;
+
 private:
     // Each call continues after the cached tokens: the caches advance their counts on the GPU.
     void step(const vai::Tensor& inImages, const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
@@ -382,6 +378,24 @@ private:
         (*this)(std::move(inputs), std::move(outputs), false);
     }
 };
+
+
+// The constructor picks it. The residual stream outgrows the fp16 range, so its nodes and the
+// branch outputs the post-norms add to it write fp32, whatever oDefaultDtype is.
+template <>
+inline void Net::tuneDtypes<"base">(vai::DtypeTuner& tune)
+{
+    tune(embedding.oDtype(), vai::Dtype::Fp32);
+    for (auto& block : decoder.blocks)
+    {
+        tune(block.mhAttn.projOut.oDtype(), vai::Dtype::Fp32);
+        tune(block.norm2.oDtype(), vai::Dtype::Fp32);
+        if (block.lastRow)
+            tune(block.lastRow->oDtype(), vai::Dtype::Fp32);
+        tune(block.ffn.out.oDtype(), vai::Dtype::Fp32);
+        tune(block.norm4.oDtype(), vai::Dtype::Fp32);
+    }
+}
 
 
 }   // namespace model::production::gemma3

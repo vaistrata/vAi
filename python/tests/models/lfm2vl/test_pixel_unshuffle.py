@@ -55,7 +55,7 @@ def test_pixel_unshuffle_f16():
         def __init__(self):
             super().__init__(w_default_dtype=pyvai.Dtype.F16, o_default_dtype=pyvai.Dtype.F16)
             self.node = lfm2vl.PixelUnshuffleNode(grid_h=gh, grid_w=gw, channels=c)
-            self.input("in0") - "in0" / self.node - self.output("out0")
+            self.input("in0") - "in0" / self.node - self.output("out0", self.o_default_dtype)
 
     x = np.random.default_rng(0).standard_normal((gh * gw, c)).astype(np.float16)
     got = Net()(in0=pyvai.Tensor.from_numpy(x)).to_numpy()

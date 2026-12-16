@@ -44,17 +44,14 @@ This determines the dtype and the amount of KV cache to allocate, the unit in wh
 | `kvCacheDtype` | `Dtype::Fp16` |
 | `maxRuntimeContext` | `uint32_t(-1)`: up to `maxTrainedContext` |
 | `prefillChunk` | `512` (`0`: `slidingWindow`) |
-| `langLinearQuantType` | `Dtype::None`: weights are loaded at `wDefaultDtype` |
 
 A prompt is fed in chunks of `prefillChunk` tokens. A chunk never splits an image, so with `vision` set, `prefillChunk` must be at least 256, the number of tokens one image takes.
 
-Setting `langLinearQuantType` to `Dtype::Qint8` or `Dtype::Qint4` makes the loader quantize the language model's Linear weights as it reads the checkpoint (see [Quantized dtypes](../03-usage/tensor.md#23-quantized-dtypes)). The checkpoint is the same float file, so no separately quantized file is needed. The weight of `embedding`, which `lmHead` shares, is loaded as Qint8 with either value, and each norm's parameters remain Fp32. `visionEncoder` and `projector` keep `wDefaultDtype`.
+Calling `selectDtypes<"q8">()` or `selectDtypes<"q4">()` from `dtypes.h` before the first call quantizes the language model's Linear weights to Qint8 or Qint4 right before they are uploaded (see [Quantized dtypes](../03-usage/tensor.md#23-quantized-dtypes)). The checkpoint is the same float file, so no separately quantized file is needed. The weight of `embedding`, which `lmHead` shares, becomes Qint8 with either set, and each norm's parameters remain Fp32. `visionEncoder` and `projector` keep `wDefaultDtype`.
 
 ```cpp
-gemma3::Net net({ .device = device }, modelCfg, {
-    .maxRuntimeContext    = 4096,
-    .langLinearQuantType = Dtype::Qint4,
-});
+gemma3::Net net({ .device = device }, modelCfg, { .maxRuntimeContext = 4096 });
+net.selectDtypes<"q4">();
 ```
 
 ## vAi graph

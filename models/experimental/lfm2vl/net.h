@@ -293,6 +293,10 @@ struct Net : public vai::NeuralNet
         decoder.resetCache();
     }
 
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
+
 private:
     uint32_t tokensSoFar_ = 0;
     std::pair<uint32_t, uint32_t> grid_{ 0, 0 };                       // the grid the recording was made for

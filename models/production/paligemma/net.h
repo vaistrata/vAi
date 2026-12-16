@@ -119,6 +119,10 @@ struct Net : public vai::NeuralNet
         decoder.resetCache();
     }
 
+    // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
+    template <vai::FixedString Name>
+    void defineProfileTags(vai::ProfileTagger& tag) = delete;
+
 private:
     // Each call continues after the cached tokens: the caches advance their counts on the GPU.
     void step(const vai::Tensor& inImage, const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)

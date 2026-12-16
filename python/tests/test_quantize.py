@@ -85,6 +85,8 @@ def test_quantized_dtype_is_for_weights(rng):
                 nodes.CacheManagerNode(
                     head_dim=4, num_kv_heads=1, kv_cache_size=8, kv_cache_dtype=q8
                 )
+            with pytest.raises(ValueError, match="dtype"):
+                self.output("out0", q8)
             self.input("in0") - nodes.IdentityNode() - self.output("out0")
 
     weight = pyvai.Tensor.from_numpy(rng.standard_normal((2, 32)).astype(np.float32), dtype=q8)
@@ -131,8 +133,8 @@ def test_quantized_table_lookup(rng, dtype):
 
 def test_unquantizable_weights_load_as_f16(tmp_path, rng):
     """A Llama 3 whose widths are off the blocks of 32: a quantized dtype holds none of
-    its weights, so with lang_linear_quant_type set each loads as F16 and the model
-    is the F16 model."""
+    its weights, so with a quantizing dtype set each stays F16 and the model is the
+    F16 model."""
     cfg = Llama3Config.preset("3.2-1B")
     cfg.vocab_size = 96
     trf = cfg.trf
@@ -158,8 +160,8 @@ def test_unquantizable_weights_load_as_f16(tmp_path, rng):
         tensors[p + "mlp.down_proj.weight"] = w(d, f)
     _write_safetensors(str(tmp_path / "model.safetensors"), tensors)
 
-    def tokens(quant_type):
-        model = Llama3Model(cfg, max_runtime_context=32, lang_linear_quant_type=quant_type)
+    def tokens(dtypes):
+        model = Llama3Model(cfg, max_runtime_context=32, dtypes=dtypes)
         model.load_weights(str(tmp_path))
         token = model.prefill(pyvai.Tensor.from_u32([1, 5, 9, 2, 7]))
         ids = [int(token.to_u32()[0])]
@@ -169,5 +171,5 @@ def test_unquantizable_weights_load_as_f16(tmp_path, rng):
         return ids
 
     f16 = tokens(None)
-    assert tokens(pyvai.Dtype.Q8) == f16
-    assert tokens(pyvai.Dtype.Q4) == f16
+    assert tokens("q8") == f16
+    assert tokens("q4") == f16
