@@ -20,7 +20,7 @@
  - One workgroup, one thread per view (S <= 64; more fall back to view 0). Each
    thread reduces its own view, and thread 0 picks once all are in. first and
    middle read no token.
- - I (typeI) [S, T, D] is fp32 or fp16, accessed through same-binding buffer
+ - I (dtypeI) [S, T, D] is fp32 or fp16, accessed through same-binding buffer
    aliases. The statistics are always fp32. O [S] is raw uint32.
 
  Dispatch (host): dispatch(1).
@@ -39,7 +39,7 @@ const uint STRATEGY_SADDLE_BALANCED = 2u;
 const uint STRATEGY_SADDLE_SIM_RANGE = 3u;
 
 layout(constant_id = 0) const uint strategy = 0u;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;   // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0u;   // I (input) dtype
 
 layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_U32 { uint bO_u32[]; };
 layout(set = 0, binding = 1) restrict readonly buffer I_BUF_F32 { float bI_f32[]; };
@@ -51,7 +51,7 @@ layout(push_constant) uniform PushConstants {
     uint D;   // embedding dimension
 };
 
-float readI(uint i) { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+float readI(uint i) { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
 
 shared float sNorm[MAX_VIEWS];    // |c[s]|
 shared float sVar[MAX_VIEWS];     // variance of c[s] / |c[s]|

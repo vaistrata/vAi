@@ -54,8 +54,8 @@ inline void Add::prepare()
     pipe_ = pipelinePool().request(
         "add",
         {
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),          // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(in0Ten.dtype())   // typeI (in0 & in1)
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),          // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(in0Ten.dtype())   // dtypeI (in0 & in1)
         });
     if (!descSet_)
         descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));

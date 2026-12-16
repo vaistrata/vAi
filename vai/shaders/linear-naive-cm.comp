@@ -6,11 +6,11 @@
  interface (W[N,K], bias[N], activation) so the host can swap shaders.
  Handles arbitrary M by tiling rows into tM-row blocks.
 
-   * typeW applies to W and bias
+   * dtypeW applies to W and bias
    * matrix inputs are always fp16 (fp32 storage is cast to fp16 before the
      multiply); accumulator precision is accType (fp32 or fp16).
 
- I and O are fp32; W and bias are uint[] params (READ_F via typeW). I is staged
+ I and O are fp32; W and bias are uint[] params (READ_F via dtypeW). I is staged
  straight into shared fp16 tiles (As), W via READ_F (Ws); the coopmat ops only
  ever touch shared memory. The output is stored per-element along N (one
  invocation per column) -> race-free, no alignment constraint.
@@ -29,7 +29,7 @@
 #include "common/activation.h"
 #include "common/dtype_io.h"
 
-layout(constant_id = 0)  const uint typeW   = 0;   // 0: fp32, 1: fp16 — W and bias
+layout(constant_id = 0)  const uint dtypeW  = 0;   // 0: fp32, 1: fp16 — W and bias
 layout(constant_id = 1)  const uint hasBias = 1;   // 0: no bias,  1: bias[N]
 layout(constant_id = 2)  const uint tM      = 16;  // coopmat M (queried shape)
 layout(constant_id = 3)  const uint tN      = 8;   // coopmat N (queried shape)
@@ -64,8 +64,8 @@ shared float16_t Cs_f16[tM * STRIDE];  // accumulator store, accType == DTYPE_F1
 #define accMatF32 coopmat<float,     gl_ScopeSubgroup, tM, tN, gl_MatrixUseAccumulator>
 #define accMatF16 coopmat<float16_t, gl_ScopeSubgroup, tM, tN, gl_MatrixUseAccumulator>
 
-float readW(uint i)    { return READ_F(bW, i, typeW); }
-float readBias(uint n) { return (hasBias == 0u) ? 0.0 : READ_F(bBias, n, typeW); }
+float readW(uint i)    { return READ_F(bW, i, dtypeW); }
+float readBias(uint n) { return (hasBias == 0u) ? 0.0 : READ_F(bBias, n, dtypeW); }
 
 // Stage A and W tiles into shared fp16. Out-of-range rows (>= M) / columns
 // (>= N) are zeroed. Caller issues the barrier.

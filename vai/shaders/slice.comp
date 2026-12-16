@@ -10,7 +10,7 @@
    input, so no atomics are needed.
  - axis 0 never reaches this kernel — there the run is contiguous and the node
    aliases or copies it on the host side.
- - O (typeO) and I (typeI) are fp32 or fp16, accessed through same-binding
+ - O (dtypeO) and I (dtypeI) are fp32 or fp16, accessed through same-binding
    buffer aliases. Dispatch (host): dispatch2(total).
 =============================================================================*/
 #version 450
@@ -20,8 +20,8 @@
 
 layout(local_size_x = 64) in;
 
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I (input) dtype
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };       // sliced O [outer, count, inner]
 layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -37,8 +37,8 @@ layout(push_constant) uniform PushConstants {
     uint total;      // output elements
 };
 
-float readI(uint i) { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readI(uint i) { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 void main()
 {

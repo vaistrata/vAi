@@ -1,9 +1,9 @@
 /*=============================================================================
  quantize.comp: an activation as int8 blocks, an fp16 scale per 32
 
-     I [M, K] (typeI) -> inQuant [M, K]: int8 quants, four per int32 word,
-                         then an fp16 scale per block of 32, in the one buffer
-                         (quantize_io.h), as a quantized weight is laid out
+     I [M, K] (dtypeI) -> inQuant [M, K]: int8 quants, four per int32 word,
+                          then an fp16 scale per block of 32, in the one buffer
+                          (quantize_io.h), as a quantized weight is laid out
 
  A block is 32 consecutive elements of a row (K % 32 == 0, so a block never
  crosses rows). Eight threads share a block, a vec4 each: every thread leaves
@@ -25,7 +25,7 @@
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;   // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;   // I (input) dtype
 
 layout(set = 0, binding = 0) readonly buffer I_BUF_4F32 { vec4 bI_4f32[]; };
 layout(set = 0, binding = 0) readonly buffer I_BUF_4F16 { f16vec4 bI_4f16[]; };
@@ -36,7 +36,7 @@ layout(push_constant) uniform PushConstants {
     uint numBlocks;   // M * K / 32
 };
 
-vec4 readI4(uint i4) { return (typeI == DTYPE_F32) ? bI_4f32[i4] : vec4(bI_4f16[i4]); }
+vec4 readI4(uint i4) { return (dtypeI == DTYPE_F32) ? bI_4f32[i4] : vec4(bI_4f16[i4]); }
 
 // Four integral values in [-127, 127] into one word, the lowest first.
 int pack4(vec4 q)

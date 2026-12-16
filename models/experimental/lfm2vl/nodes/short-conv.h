@@ -96,9 +96,9 @@ inline void ShortConv::prepare()
         pipe_ = pipelinePool().request(EXPERIMENTAL_LFM2VL_SHADER_OUTPUT_DIR, "short-conv", {
             eva::constant_id<0>(config_.convLen),          // convLen (L)
             eva::constant_id<1>(tileT),                    // tileT
-            eva::constant_id<SPEC_ID_TYPE_O>(p.oDtype),    // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype),    // typeI
-            eva::constant_id<SPEC_ID_TYPE_W>(p.wDtype),    // typeW
+            eva::constant_id<SPEC_ID_DTYPE_O>(p.oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype),   // dtypeI
+            eva::constant_id<SPEC_ID_DTYPE_W>(p.wDtype),   // dtypeW
         });
         // clang-format on
         if (!descSet_)

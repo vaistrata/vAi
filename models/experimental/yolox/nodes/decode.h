@@ -88,8 +88,8 @@ inline void Decode::prepare()
                 eva::constant_id<0>(config_.imageSize),
                 eva::constant_id<1>(config_.numClasses),
                 eva::constant_id<2>(p.batched),
-                eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype),
-                eva::constant_id<SPEC_ID_TYPE_O>(oDtype),
+                eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype),
+                eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),
             });
         if (!descSet_)
             descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));

@@ -26,16 +26,16 @@ layout(constant_id = 7) const bool alignK = false;
 layout(constant_id = 8) const bool shortcut = false;
 layout(constant_id = 9) const bool directK1S2 = false;
 layout(constant_id = 12) const uint residualOrder = 0u;  // 0: after the activation, 1: before it
-layout(constant_id = SPEC_ID_TYPE_CI) const uint CI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_CO) const uint CO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_HI) const uint HI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_HO) const uint HO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_WI) const uint WI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_WO) const uint WO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0u;
-layout(constant_id = SPEC_ID_TYPE_P) const uint typeP = 0u;
+layout(constant_id = SPEC_ID_CONV_CI) const uint CI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_CO) const uint CO_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_HI) const uint HI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_HO) const uint HO_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_WI) const uint WI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_WO) const uint WO_SPEC = 0u;
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0u;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0u;
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0u;
+layout(constant_id = SPEC_ID_DTYPE_P) const uint dtypeP = 0u;
 layout(constant_id = SPEC_ID_HAS_SCALE) const uint hasScale = 0u;
 layout(constant_id = SPEC_ID_HAS_BIAS) const uint hasBias = 1u;
 
@@ -73,29 +73,29 @@ const uint A_STRIDE = wgM + 4u;
 const uint A_ELEMS = wgK * A_STRIDE;
 const uint B_ELEMS = wgK * wgN;
 
-shared float As32[typeW == DTYPE_F32 ? A_ELEMS : 1u];
-shared float Bs32[typeW == DTYPE_F32 ? B_ELEMS : 1u];
-shared float16_t As16[typeW == DTYPE_F16 ? A_ELEMS : 1u];
-shared float16_t Bs16[typeW == DTYPE_F16 ? B_ELEMS : 1u];
+shared float As32[dtypeW == DTYPE_F32 ? A_ELEMS : 1u];
+shared float Bs32[dtypeW == DTYPE_F32 ? B_ELEMS : 1u];
+shared float16_t As16[dtypeW == DTYPE_F16 ? A_ELEMS : 1u];
+shared float16_t Bs16[dtypeW == DTYPE_F16 ? B_ELEMS : 1u];
 
 // The workgroup's image within I, and within O and the residual.
 uint imageInputBase = 0u;
 uint imageOutputBase = 0u;
 
-float readI(uint index) { index += imageInputBase; return typeI == DTYPE_F32 ? bI_f32[index] : float(bI_f16[index]); }
-float readW(uint index) { return typeW == DTYPE_F32 ? bW_f32[index] : float(bW_f16[index]); }
+float readI(uint index) { index += imageInputBase; return dtypeI == DTYPE_F32 ? bI_f32[index] : float(bI_f16[index]); }
+float readW(uint index) { return dtypeW == DTYPE_F32 ? bW_f32[index] : float(bW_f16[index]); }
 float readBias(uint channel)
 {
     if (hasBias == 0u) return 0.0;
-    return typeP == DTYPE_F32 ? bBias_f32[channel] : float(bBias_f16[channel]);
+    return dtypeP == DTYPE_F32 ? bBias_f32[channel] : float(bBias_f16[channel]);
 }
-float readScale(uint channel) { return typeP == DTYPE_F32 ? bScale_f32[channel] : float(bScale_f16[channel]); }
-float readResidual(uint index) { index += imageOutputBase; return typeI == DTYPE_F32 ? bRes_f32[index] : float(bRes_f16[index]); }
+float readScale(uint channel) { return dtypeP == DTYPE_F32 ? bScale_f32[channel] : float(bScale_f16[channel]); }
+float readResidual(uint index) { index += imageOutputBase; return dtypeI == DTYPE_F32 ? bRes_f32[index] : float(bRes_f16[index]); }
 
 void writeO(uint index, float value)
 {
     index += imageOutputBase;
-    if (typeO == DTYPE_F32)
+    if (dtypeO == DTYPE_F32)
         bO_f32[index] = value;
     else
         bO_f16[index] = float16_t(value);
@@ -103,18 +103,18 @@ void writeO(uint index, float value)
 
 void writeA(uint index, float value)
 {
-    if (typeW == DTYPE_F32) As32[index] = value;
+    if (dtypeW == DTYPE_F32) As32[index] = value;
     else As16[index] = float16_t(value);
 }
 
 void writeB(uint index, float value)
 {
-    if (typeW == DTYPE_F32) Bs32[index] = value;
+    if (dtypeW == DTYPE_F32) Bs32[index] = value;
     else Bs16[index] = float16_t(value);
 }
 
-float readA(uint index) { return typeW == DTYPE_F32 ? As32[index] : float(As16[index]); }
-float readB(uint index) { return typeW == DTYPE_F32 ? Bs32[index] : float(Bs16[index]); }
+float readA(uint index) { return dtypeW == DTYPE_F32 ? As32[index] : float(As16[index]); }
+float readB(uint index) { return dtypeW == DTYPE_F32 ? Bs32[index] : float(Bs16[index]); }
 
 float readConvInput(uint k, uint n, uint Hi, uint Wi, uint Wo, uint Ci, uint kernel, uint stride)
 {

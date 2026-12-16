@@ -25,7 +25,7 @@ layout(constant_id = 8) const bool alignN = false;
 layout(constant_id = 9) const bool alignK = true;
 layout(constant_id = 10) const bool storeMode = false; // false: scalar output, true: vec4 output
 layout(constant_id = 11) const bool loadMode = false; // false: scalar staging, true: vec4 staging
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0u;
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0u;
 
 layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_4F32 { vec4 bO_4f32[]; };
@@ -58,39 +58,39 @@ const uint A_ELEMS = wgK * A_STRIDE;
 const uint B_ELEMS = wgK * B_STRIDE;
 const uint B4_ELEMS = wgK * wgN / 4u;
 
-shared float As[2][typeW == DTYPE_F32 ? A_ELEMS : 1u];
-shared float Bs[2][typeW == DTYPE_F32 ? B_ELEMS : 1u];
-shared vec4 B4s[2][typeW == DTYPE_F32 ? B4_ELEMS : 1u];
-shared float16_t As16[2][typeW == DTYPE_F16 ? A_ELEMS : 1u];
-shared float16_t Bs16[2][typeW == DTYPE_F16 ? B_ELEMS : 1u];
-shared f16vec4 B4s16[2][typeW == DTYPE_F16 ? B4_ELEMS : 1u];
+shared float As[2][dtypeW == DTYPE_F32 ? A_ELEMS : 1u];
+shared float Bs[2][dtypeW == DTYPE_F32 ? B_ELEMS : 1u];
+shared vec4 B4s[2][dtypeW == DTYPE_F32 ? B4_ELEMS : 1u];
+shared float16_t As16[2][dtypeW == DTYPE_F16 ? A_ELEMS : 1u];
+shared float16_t Bs16[2][dtypeW == DTYPE_F16 ? B_ELEMS : 1u];
+shared f16vec4 B4s16[2][dtypeW == DTYPE_F16 ? B4_ELEMS : 1u];
 
-float readI(uint index) { return typeW == DTYPE_F32 ? bI_f32[index] : float(bI_f16[index]); }
-float readW(uint index) { return typeW == DTYPE_F32 ? bW_f32[index] : float(bW_f16[index]); }
+float readI(uint index) { return dtypeW == DTYPE_F32 ? bI_f32[index] : float(bI_f16[index]); }
+float readW(uint index) { return dtypeW == DTYPE_F32 ? bW_f32[index] : float(bW_f16[index]); }
 
 // TODO: Investigate NVIDIA specialization/DCE codegen for the dual FP32/FP16 shared-memory paths.
 // Keep the FP16 specialization first as a temporary workaround for the observed performance regression.
 // Replace this workaround after the driver codegen root cause is understood.
 void writeA(uint page, uint index, float value)
 {
-    if (typeW == DTYPE_F16) As16[page][index] = float16_t(value);
+    if (dtypeW == DTYPE_F16) As16[page][index] = float16_t(value);
     else As[page][index] = value;
 }
 
 float readA(uint page, uint index)
 {
-    return typeW == DTYPE_F16 ? float(As16[page][index]) : As[page][index];
+    return dtypeW == DTYPE_F16 ? float(As16[page][index]) : As[page][index];
 }
 
 void writeB(uint page, uint index, float value)
 {
-    if (typeW == DTYPE_F16) Bs16[page][index] = float16_t(value);
+    if (dtypeW == DTYPE_F16) Bs16[page][index] = float16_t(value);
     else Bs[page][index] = value;
 }
 
 void writeB4(uint page, uint index, vec4 value)
 {
-    if (typeW == DTYPE_F16) B4s16[page][index] = f16vec4(value);
+    if (dtypeW == DTYPE_F16) B4s16[page][index] = f16vec4(value);
     else B4s[page][index] = value;
 }
 
@@ -103,13 +103,13 @@ void writeO(uint i, uint n0, vec4 v)
     {
         if (remaining >= 4u)
         {
-            if (typeW == DTYPE_F32) bO_4f32[i >> 2u] = v;
+            if (dtypeW == DTYPE_F32) bO_4f32[i >> 2u] = v;
             else bO_4f16[i >> 2u] = f16vec4(v);
         }
         return;
     }
 
-    if (typeW == DTYPE_F32)
+    if (dtypeW == DTYPE_F32)
     {
         bO_f32[i] = v.x;
         if (remaining > 1u) bO_f32[i + 1u] = v.y;
@@ -147,11 +147,11 @@ vec4 readBs(uint page, uint dotIdx, uint t_n)
     if (loadMode)
     {
         uint index = dotIdx * (wgN / 4u) + t_n;
-        return typeW == DTYPE_F16 ? vec4(B4s16[page][index]) : B4s[page][index];
+        return dtypeW == DTYPE_F16 ? vec4(B4s16[page][index]) : B4s[page][index];
     }
 
     uint bBase = dotIdx * B_STRIDE + t_n * tN;
-    return typeW == DTYPE_F16
+    return dtypeW == DTYPE_F16
         ? vec4(Bs16[page][bBase], Bs16[page][bBase + 1u], Bs16[page][bBase + 2u], Bs16[page][bBase + 3u])
         : vec4(Bs[page][bBase], Bs[page][bBase + 1u], Bs[page][bBase + 2u], Bs[page][bBase + 3u]);
 }

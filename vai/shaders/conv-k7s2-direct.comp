@@ -8,7 +8,7 @@
  stride-2 reads are unit-stride across lanes. W is the [CI*KS*KS][CO] fp32
  copy conv-k7s2-direct-weight writes: every lane reads the same weights,
  which the compiler loads once per subgroup as scalars.
- out = activation(scale * conv + bias), fp32 input and arithmetic, fp32 or fp16 output (typeO).
+ out = activation(scale * conv + bias), fp32 input and arithmetic, fp32 or fp16 output (dtypeO).
  Bindings: O=0, I=1, W=2 (transformed), BIAS=3, SCALE=4.
  Dispatch: x=ceil(Wo / TX), y=ceil(Ho / TY), z=pc.batch images.
  Push constants: PushConstants.
@@ -25,12 +25,12 @@ layout(constant_id = 0) const uint TX = 32u;         // output columns per workg
 layout(constant_id = 1) const uint TY = 16u;         // output rows per workgroup
 layout(constant_id = 2) const uint CO_BLOCK = 16u;   // output channels per pass over the taps
 layout(constant_id = 3) const uint KS = 7u;          // kernel size, odd; padding KS / 2
-layout(constant_id = SPEC_ID_TYPE_CI) const uint CI = 3u;
-layout(constant_id = SPEC_ID_TYPE_CO) const uint CO = 64u;
-layout(constant_id = SPEC_ID_TYPE_P) const uint typeP = 0u;
+layout(constant_id = SPEC_ID_CONV_CI) const uint CI = 3u;
+layout(constant_id = SPEC_ID_CONV_CO) const uint CO = 64u;
+layout(constant_id = SPEC_ID_DTYPE_P) const uint dtypeP = 0u;
 layout(constant_id = SPEC_ID_HAS_SCALE) const uint hasScale = 0u;
 layout(constant_id = SPEC_ID_HAS_BIAS) const uint hasBias = 1u;
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;   // O dtype: DTYPE_F32 or DTYPE_F16
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0u;   // O dtype: DTYPE_F32 or DTYPE_F16
 
 layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -69,18 +69,18 @@ uint patchIndex(uint c, uint row, uint parity, uint column)
 float readBias(uint co)
 {
     if (hasBias == 0u) return 0.0;
-    return typeP == DTYPE_F32 ? bBias_f32[co] : float(bBias_f16[co]);
+    return dtypeP == DTYPE_F32 ? bBias_f32[co] : float(bBias_f16[co]);
 }
 
 float readScale(uint co)
 {
     if (hasScale == 0u) return 1.0;
-    return typeP == DTYPE_F32 ? bScale_f32[co] : float(bScale_f16[co]);
+    return dtypeP == DTYPE_F32 ? bScale_f32[co] : float(bScale_f16[co]);
 }
 
 void writeO(uint index, float value)
 {
-    if (typeO == DTYPE_F32) bO_f32[index] = value;
+    if (dtypeO == DTYPE_F32) bO_f32[index] = value;
     else bO_f16[index] = float16_t(value);
 }
 

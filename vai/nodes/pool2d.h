@@ -157,8 +157,8 @@ inline void Pool2d<mode>::prepare()
             eva::constant_id<7>(config_.countIncludePad ? 1u : 0u),    // countIncludePad
             eva::constant_id<8>(p.interior),                          // interior
             eva::constant_id<SPEC_ID_ALIGNED>(p.aligned ? 1u : 0u),   // aligned (vec4 over C)
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),         // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype)                  // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)                 // dtypeI
         });
         // clang-format on
 

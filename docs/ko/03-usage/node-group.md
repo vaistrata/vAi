@@ -12,7 +12,8 @@ Llama의 각 Transformer 블록에는 `ffn`이라는 [GatedFeedForward](../../..
 |---|---|---|
 | `in0` | `gateValue.in0` | FFN에 넣을 값 |
 | `out0` | `out.out0` | FFN의 결과 |
-| `residual` | `out.residual` | 결과에 더할 값. 연결했을 때만 적용 |
+| `shift` | `out.shift` | 결과에 더할 값. 연결했을 때만 적용 |
+| `scale` | `out.scale` | 결과에 곱할 값. 값이 있거나 연결했을 때만 적용 |
 
 밖에서 `ffn`의 `in0`에 연결하면 실제로는 `gateValue` 노드의 `in0`에 연결됩니다.
 
@@ -78,8 +79,8 @@ Llama 모델 (NeuralNet)
 Transformer 블록은 같은 입력을 주 연산 경로와 잔차 경로로 보냅니다. 다음은 [TransformerBlock](../../../vai/groups/transformer.h)의 연결 발췌입니다.
 
 ```cpp
-input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
-input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
+input - norm1 - mhAttn - lastRow - gate/"then" - norm2 - ffn;
+input - "shift"/mhAttn - lastRow - gate/"then" - "shift"/ffn;
 ```
 
 여기서 `input`은 데이터를 그대로 내보내는 `Identity` 노드입니다. 첫 줄은 정규화와 어텐션, FFN의 주 경로이고, 둘째 줄은 잔차 입력으로 보내는 경로입니다. Llama는 각 그룹의 마지막 투영 노드에서 잔차를 더합니다.

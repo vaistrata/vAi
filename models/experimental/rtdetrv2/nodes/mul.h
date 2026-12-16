@@ -59,7 +59,7 @@ inline void Mul::prepare()
     pipe_ = pipelinePool().request(
         EXPERIMENTAL_RTDETRV2_SHADER_OUTPUT_DIR,
         "mul",
-        { eva::constant_id<SPEC_ID_TYPE_O>(oDtype), eva::constant_id<SPEC_ID_TYPE_I>(in0Ten.dtype()) });
+        { eva::constant_id<SPEC_ID_DTYPE_O>(oDtype), eva::constant_id<SPEC_ID_DTYPE_I>(in0Ten.dtype()) });
     if (!descSet_)
         descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));
 

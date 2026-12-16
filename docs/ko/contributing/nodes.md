@@ -58,7 +58,7 @@
      O[i] = activation(I[i])     (element-wise; activation via spec constant)
 
  // ... 옵션 설명
- - O (typeO) and I (typeI) are fp32 or fp16, accessed through same-binding
+ - O (dtypeO) and I (dtypeI) are fp32 or fp16, accessed through same-binding
    buffer aliases. Dispatch (host): dispatch2(N).
 =============================================================================*/
 ```

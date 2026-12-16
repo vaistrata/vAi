@@ -138,7 +138,6 @@ struct Net : public vai::NeuralNet
     , velocityHead({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.actionDim,
-          .scalarScale = -1.0f / runtimeCfg.denoiseSteps,
       })
     {
         // clang-format off
@@ -151,7 +150,7 @@ struct Net : public vai::NeuralNet
         input("inStateToken")                                                       - "in0"/catStateActs;
         input("inActions") - actionProj              - actionTimeIn - actionTimeOut - "in1"/catStateActs;
         input("inActions") - stepTimeBias - "bias"/actionTimeIn;
-        input("inActions")               - "residual"/velocityHead;
+        input("inActions")                  - "shift"/velocityHead;
         catStateActs - actionDecoder - sliceActions - velocityHead - output("outActions");
         // clang-format on
 

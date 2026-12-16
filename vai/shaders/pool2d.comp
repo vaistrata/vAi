@@ -8,7 +8,7 @@
    rounded up with ceilMode, so a window may then run past the padding.
  - CHW folds the leading axes into C on the host; HWC folds them into z, so a
    window never crosses from one image into the next.
- - O (typeO) and I (typeI) are fp32 or fp16, accessed through same-binding
+ - O (dtypeO) and I (dtypeI) are fp32 or fp16, accessed through same-binding
    buffer aliases; the reduction runs in fp32.
  - aligned (HWC, C % 4 == 0): one thread owns 4 channels through vec4 aliases.
  - Workgroup size is specialized by ID 0. ID 8 enables the
@@ -35,8 +35,8 @@ layout(constant_id = 6) const uint ceilMode = 0;               // 1: Ho rounds u
 layout(constant_id = 7) const uint countIncludePad = 1;        // Avg: padding counts in the area
 layout(constant_id = 8) const bool interior = false;
 layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 0;  // 1: vec4 over channels
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;     // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;     // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;   // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;   // I (input) dtype
 
 layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32  { float bO_f32[]; };
 layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F16  { float16_t bO_f16[]; };
@@ -52,10 +52,10 @@ layout(push_constant) uniform PushConstants {
     uint Hi, Wi, Ho, Wo, C;
 };
 
-float readI(uint i) { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
-vec4 readI4(uint i) { return (typeI == DTYPE_F32) ? bI_4f32[i] : vec4(bI_4f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
-void writeO4(uint i, vec4 v) { if (typeO == DTYPE_F32) bO_4f32[i] = v; else bO_4f16[i] = f16vec4(v); }
+float readI(uint i) { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+vec4 readI4(uint i) { return (dtypeI == DTYPE_F32) ? bI_4f32[i] : vec4(bI_4f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+void writeO4(uint i, vec4 v) { if (dtypeO == DTYPE_F32) bO_4f32[i] = v; else bO_4f16[i] = f16vec4(v); }
 
 #define FLT_LOWEST -3.402823466e+38
 

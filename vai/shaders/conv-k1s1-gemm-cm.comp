@@ -34,12 +34,12 @@ layout(constant_id = 13) const uint swapXY = 0u;
 layout(constant_id = 14) const bool directOutput = false;
 layout(constant_id = 15) const bool shortcut = false;
 layout(constant_id = 16) const uint residualOrder = 0u;  // 0: after the activation, 1: before it
-layout(constant_id = SPEC_ID_TYPE_CI) const uint CI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_N) const uint N_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;
-layout(constant_id = SPEC_ID_TYPE_P) const uint typeP = 0u;
-layout(constant_id = SPEC_ID_TYPE_ACC) const uint typeAcc = 0u;
+layout(constant_id = SPEC_ID_CONV_CI) const uint CI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_N) const uint N_SPEC = 0u;
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0u;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0u;
+layout(constant_id = SPEC_ID_DTYPE_P) const uint dtypeP = 0u;
+layout(constant_id = SPEC_ID_DTYPE_ACC) const uint dtypeAcc = 0u;
 layout(constant_id = SPEC_ID_HAS_SCALE) const uint hasScale = 0u;
 layout(constant_id = SPEC_ID_HAS_BIAS) const uint hasBias = 1u;
 
@@ -94,8 +94,8 @@ const uint C16_ELEMS = sgCount * accFrags * tM * tN;
 const uint C32_ELEMS = sgCount * accStoreBatchSize * tM * tN;
 
 shared float Cs32[
-    typeAcc == DTYPE_F16 && !directOutput ? C32_ELEMS : tM * tN];
-shared float16_t Cs16[typeAcc == DTYPE_F32 ? C16_ELEMS : 1u];
+    dtypeAcc == DTYPE_F16 && !directOutput ? C32_ELEMS : tM * tN];
+shared float16_t Cs16[dtypeAcc == DTYPE_F32 ? C16_ELEMS : 1u];
 
 shared f16vec4 Bs[loadMode != 0u ? B_ELEMS / 4u : 1u];
 
@@ -109,16 +109,16 @@ uint imageInputBase = 0u;
 uint imageOutputBase = 0u;
 
 // The four elements of I from element i, a multiple of 4 with the image's base.
-vec4 readI4(uint i) { i = (imageInputBase + i) >> 2u; return typeI == DTYPE_F32 ? bI_4f32[i] : vec4(bI_4f16[i]); }
-float readI(uint i) { i += imageInputBase; return typeI == DTYPE_F32 ? bI_f32[i] : float(bI_f16[i]); }
+vec4 readI4(uint i) { i = (imageInputBase + i) >> 2u; return dtypeI == DTYPE_F32 ? bI_4f32[i] : vec4(bI_4f16[i]); }
+float readI(uint i) { i += imageInputBase; return dtypeI == DTYPE_F32 ? bI_f32[i] : float(bI_f16[i]); }
 
 float readBias(uint i)
 {
     if (hasBias == 0u) return 0.0;
-    return typeP == DTYPE_F32 ? bBias_f32[i] : float(bBias_f16[i]);
+    return dtypeP == DTYPE_F32 ? bBias_f32[i] : float(bBias_f16[i]);
 }
-float readScale(uint i) { return typeP == DTYPE_F32 ? bScale_f32[i] : float(bScale_f16[i]); }
-float readResidual(uint i) { i += imageOutputBase; return typeI == DTYPE_F32 ? bRes_f32[i] : float(bRes_f16[i]); }
+float readScale(uint i) { return dtypeP == DTYPE_F32 ? bScale_f32[i] : float(bScale_f16[i]); }
+float readResidual(uint i) { i += imageOutputBase; return dtypeI == DTYPE_F32 ? bRes_f32[i] : float(bRes_f16[i]); }
 vec4 readResidual4(uint i) { return vec4(readResidual(i), readResidual(i + 1u), readResidual(i + 2u), readResidual(i + 3u)); }
 
 vec4 readCs32(uint base, uint index)
@@ -160,7 +160,7 @@ vec4 applyOutputVec4(uint m, uint base, vec4 value)
 void writeO(uint i, float value)
 {
     i += imageOutputBase;
-    if (typeO == DTYPE_F32)
+    if (dtypeO == DTYPE_F32)
         bO_f32[i] = value;
     else
         bO_f16[i] = float16_t(value);
@@ -169,7 +169,7 @@ void writeO(uint i, float value)
 void writeO4(uint i, vec4 value)
 {
     i += imageOutputBase >> 2u;
-    if (typeO == DTYPE_F32)
+    if (dtypeO == DTYPE_F32)
         bO_4f32[i] = value;
     else
         bO_4f16[i] = f16vec4(value);
@@ -254,7 +254,7 @@ void writeOutputFragmentDirect(
     accMatF32 biasValues;
     if (hasBias == 0u)
         biasValues = accMatF32(0.0);
-    else if (typeP == DTYPE_F32)
+    else if (dtypeP == DTYPE_F32)
         coopMatLoad(
             biasValues, bBias_f32, m0, 0u,
             gl_CooperativeMatrixLayoutColumnMajor);
@@ -270,7 +270,7 @@ void writeOutputFragmentDirect(
     accMatF32 scaleValues;
     if (hasScale != 0u)
     {
-        if (typeP == DTYPE_F32)
+        if (dtypeP == DTYPE_F32)
             coopMatLoad(
                 scaleValues, bScale_f32, m0, 0u,
                 gl_CooperativeMatrixLayoutColumnMajor);
@@ -288,7 +288,7 @@ void writeOutputFragmentDirect(
     accMatF32 residualValues = accMatF32(0.0);
     if (shortcut)
     {
-        if (typeI == DTYPE_F32)
+        if (dtypeI == DTYPE_F32)
             coopMatLoad(
                 residualValues, bRes_f32, outputBase, effectiveN,
                 gl_CooperativeMatrixLayoutRowMajor);
@@ -316,7 +316,7 @@ void writeOutputFragmentDirect(
         acc[element] = value;
     }
 
-    if (typeO == DTYPE_F32)
+    if (dtypeO == DTYPE_F32)
         coopMatStore(
             acc, bO_f32, outputBase, effectiveN,
             gl_CooperativeMatrixLayoutRowMajor);
@@ -360,7 +360,7 @@ void main()
         ? min(kStart + splitK, effectiveCi)
         : effectiveCi;
 
-    if (typeAcc == DTYPE_F32)
+    if (dtypeAcc == DTYPE_F32)
     {
         accMatF16 acc[accFrags];
 

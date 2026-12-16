@@ -15,7 +15,7 @@
 layout(local_size_x = 64) in;
 
 layout(constant_id = 0) const uint K = 1;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;
 
 // Intermediate output: interleaved (value bits, index). Final output: value bits.
 layout(set = 0, binding = 0) writeonly buffer O_BUF_U32 { uint bO_u32[]; };
@@ -37,7 +37,7 @@ bool topkBetter(uvec2 a, uvec2 b)
     if (a.y == 0xffffffffu) return false;
     if (b.y == 0xffffffffu) return true;
     // Keep FP16 comparisons in FP16; original value bits still travel unchanged.
-    if (typeI == 1u)
+    if (dtypeI == 1u)
     {
         float16_t x = unpackFloat2x16(a.x).x;
         float16_t y = unpackFloat2x16(b.x).x;
@@ -91,7 +91,7 @@ void main()
     {
         if (nextGroups == 1)
         {
-            if (typeI == 0u)
+            if (dtypeI == 0u)
                 bO_u32[row * K + rank] = value.x;
             else
                 bO_u16[row * K + rank] = uint16_t(value.x);

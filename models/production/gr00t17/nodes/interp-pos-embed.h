@@ -99,8 +99,8 @@ inline void InterpPosEmbed::prepare()
         // clang-format off
         pipe_ = pipelinePool().request(PRODUCTION_GR00T17_SHADER_OUTPUT_DIR, "interp-pos-embed", {
             eva::constant_id<0>(config_.tileSize),         // tileSize
-            eva::constant_id<SPEC_ID_TYPE_O>(p.oDtype),    // typeO
-            eva::constant_id<SPEC_ID_TYPE_W>(p.wDtype)     // typeW
+            eva::constant_id<SPEC_ID_DTYPE_O>(p.oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_W>(p.wDtype)    // dtypeW
         });
         // clang-format on
         if (!descSet_)

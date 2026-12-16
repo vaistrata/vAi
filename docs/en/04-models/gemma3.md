@@ -92,10 +92,10 @@ Gemma 3 uses these [node groups](../03-usage/node-group.md). `Transformer`, `Tra
 
 ```cpp
 input - norm1 - mhAttn - norm2 - lastRow - gate/"then" - norm3 - ffn - norm4;
-input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
+input -          "shift"/norm2 - lastRow - gate/"then" -       "shift"/norm4;
 ```
 
-Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output (`norm2`, `norm4`). The output norms take the residual through their `residual` slot and add it after normalizing, within the kernel and without a separate `Add`.
+Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output (`norm2`, `norm4`). The output norms take the residual through their `shift` slot and add it after normalizing, within the kernel and without a separate `Add`.
 `lastRow` and `gate` exist only in the last block. `lastRow` sends only the last row, which determines the next token, to the FFN. `gate` closes for a chunk that produces no token and skips the computation from `norm3` on.
 
 #### MultiHeadAttention

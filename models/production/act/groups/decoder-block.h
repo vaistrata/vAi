@@ -75,7 +75,7 @@ struct DecoderBlock : public vai::NodeGroup
         memory - projKV - splitKV - perKV - sliceK - "K"/attn;
                                     perKV - sliceV - "V"/attn - mergeOut - projOut;
         projOut - norm1 -            ffn - norm2;
-                  norm1 - "residual"/ffn;
+                  norm1 -    "shift"/ffn;
         // clang-format on
 
         defineSlot("memory", memory.slot("in0"));

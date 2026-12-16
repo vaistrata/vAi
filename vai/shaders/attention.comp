@@ -6,7 +6,7 @@
  so the merge back to [B, Tq, Hq*Dh] is a reshape and needs no permute pass; this
  also matches the llama.cpp flash-attention store layout the FA path ports.
 
- - O (typeO), Q (typeI) and K / V (typeKV) are fp32 or fp16, accessed through
+ - O (dtypeO), Q (dtypeI) and K / V (dtypeKV) are fp32 or fp16, accessed through
    same-binding buffer aliases.
  - one thread per output head-dim element; dispatch (Dh, Tq, B*Hq).
    x, y and z are all taken, so the sequence folds into z with the head.
@@ -32,11 +32,11 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(constant_id = 0) const uint ringKeys    = 0;   // 1: position p at row p % kvRows
-layout(constant_id = 1) const uint typeI       = 0;   // Q dtype
+layout(constant_id = 1) const uint dtypeI      = 0;   // Q dtype
 layout(constant_id = 3) const uint hasKeyCount = 0;   // 1: the keys are the first keyCount rows
-layout(constant_id = 4) const uint typeKV      = 0;   // K / V dtype
+layout(constant_id = 4) const uint dtypeKV     = 0;   // K / V dtype
 layout(constant_id = 11) const uint kvHeadFirst = 1;  // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };   // attention O [B, Tq, Hq, Dh]
 layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -75,10 +75,10 @@ uint keyPos(uint t) { return uint(max(int(keyCount()) - int(Tq) + int(t), 0)); }
 // The row that holds position p.
 uint rowOf(uint p) { return (ringKeys != 0u) ? p % kvRows : p; }
 
-float readQ(uint i)      { return (typeI == DTYPE_F32) ? bQ_f32[i] : float(bQ_f16[i]); }
-float readK(uint i)      { return (typeKV == DTYPE_F32) ? bK_f32[i] : float(bK_f16[i]); }
-float readV(uint i)      { return (typeKV == DTYPE_F32) ? bV_f32[i] : float(bV_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readQ(uint i)      { return (dtypeI == DTYPE_F32) ? bQ_f32[i] : float(bQ_f16[i]); }
+float readK(uint i)      { return (dtypeKV == DTYPE_F32) ? bK_f32[i] : float(bK_f16[i]); }
+float readV(uint i)      { return (dtypeKV == DTYPE_F32) ? bV_f32[i] : float(bV_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 
 // One online-softmax accumulation step (first iteration lPrev = 0 -> acc*0 = 0;

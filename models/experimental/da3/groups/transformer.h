@@ -4,7 +4,6 @@
 #include "multi-head-attention.h"
 #include "vai/groups/feed-forward.h"
 #include "vai/groups/transformer.h"
-#include "vai/nodes/ele-affine.h"
 #include "vai/nodes/identity.h"
 #include "vai/nodes/layer-norm.h"
 #include "vai/nodes/reshape.h"
@@ -22,7 +21,8 @@ namespace model::experimental::da3::group {
 //
 // out0 = h + gamma2 * ffn(norm2(h)),  h = in0 + gamma1 * mhAttn(norm1(in0))
 //
-// gamma1 and gamma2 are DINOv2's LayerScale, a learned weight per channel.
+// gamma1 and gamma2 are DINOv2's LayerScale, a learned weight per channel, the scale of
+// each branch's last projection.
 //
 // base.withQkNorm and base.ropeCfg give the QK norm and the 2D RoPE (the any-view half's),
 // which counts the camera token ahead of each grid. The sequences ahead of T attend apart;
@@ -41,10 +41,8 @@ struct TransformerBlock : public vai::NodeGroup
     vai::node::Identity input;
     vai::node::LayerNorm norm1;
     MultiHeadAttention mhAttn;   // [..., T, D] -> [..., T, D]
-    vai::node::EleAffine ls1;    // h = in0 + gamma1 * mhAttn
     vai::node::LayerNorm norm2;
     vai::group::FeedForward ffn;                 //             -> [..., T, D]
-    vai::node::EleAffine ls2;                    // h + gamma2 * ffn
     std::optional<vai::node::Reshape> toLocal;   // global: -> [S, T, D]
 
     TransformerBlock(Config config)
@@ -78,12 +76,12 @@ struct TransformerBlock : public vai::NodeGroup
 
         // clang-format off
         toGlobal - input;
-        input - norm1 - mhAttn - "in0"/ls1 - norm2 - ffn - "in0"/ls2 - toLocal;
-        input -                "shift"/ls1 -             "shift"/ls2;
+        input - norm1 - mhAttn - norm2 - ffn - toLocal;
+        input - "shift"/mhAttn - "shift"/ffn;
         // clang-format on
 
         defineSlot("in0", toGlobal ? toGlobal->slot("in0") : input.slot("in0"));
-        defineSlot("out0", toLocal ? toLocal->slot("out0") : ls2.slot("out0"));
+        defineSlot("out0", toLocal ? toLocal->slot("out0") : ffn.slot("out0"));
     }
 };
 

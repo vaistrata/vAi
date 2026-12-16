@@ -1,6 +1,6 @@
 /*=============================================================================
  General FP16 cooperative-matrix implicit-GEMM convolution.
- A/B operands are FP16. typeAcc selects FP16 (0) or FP32 (1) accumulation.
+ A/B operands are FP16. dtypeAcc selects FP16 (0) or FP32 (1) accumulation.
  Bindings: O=0, I=1, W=2, BIAS=3, SCALE=4, RESIDUAL=5.
  Dispatch: x/y are plan-selected pc.n/pc.co tiles, z=pc.batch images.
  Push constants: PushConstants.
@@ -26,16 +26,16 @@ layout(constant_id = 6) const bool shortcut = false;
 layout(constant_id = 7) const uint residualOrder = 0u;  // 0: after the activation, 1: before it
 layout(constant_id = 8) const uint KERNEL_SPEC = 0u;    // kernel side; 0 reads pc.kernel
 layout(constant_id = 9) const uint STRIDE_SPEC = 0u;    // stride; 0 reads pc.stride
-layout(constant_id = SPEC_ID_TYPE_CI) const uint CI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_CO) const uint CO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_HI) const uint HI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_HO) const uint HO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_WI) const uint WI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_WO) const uint WO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;
-layout(constant_id = SPEC_ID_TYPE_P) const uint typeP = 0u;
-layout(constant_id = SPEC_ID_TYPE_ACC) const uint typeAcc = 1u;
+layout(constant_id = SPEC_ID_CONV_CI) const uint CI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_CO) const uint CO_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_HI) const uint HI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_HO) const uint HO_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_WI) const uint WI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_WO) const uint WO_SPEC = 0u;
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0u;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0u;
+layout(constant_id = SPEC_ID_DTYPE_P) const uint dtypeP = 0u;
+layout(constant_id = SPEC_ID_DTYPE_ACC) const uint dtypeAcc = 1u;
 layout(constant_id = SPEC_ID_HAS_SCALE) const uint hasScale = 0u;
 layout(constant_id = SPEC_ID_HAS_BIAS) const uint hasBias = 1u;
 
@@ -66,8 +66,8 @@ const uint outputTileElements = tile * tile;
 // Keep an FP32 scratch tile ahead of the FP16 accumulator store. This matches
 // the layout used by the established CM kernels and keeps NVIDIA's FP16
 // coopMatStore base correctly aligned.
-shared float Cs32[typeAcc == DTYPE_F16 ? subgroupCount * outputTileElements : outputTileElements];
-shared float16_t Cs16[typeAcc == DTYPE_F32 ? subgroupCount * outputTileElements : 1u];
+shared float Cs32[dtypeAcc == DTYPE_F16 ? subgroupCount * outputTileElements : outputTileElements];
+shared float16_t Cs16[dtypeAcc == DTYPE_F32 ? subgroupCount * outputTileElements : 1u];
 shared float16_t Bs[panelK * wgN];
 
 #define matA coopmat<float16_t, gl_ScopeSubgroup, tile, tile, gl_MatrixUseA>
@@ -79,15 +79,15 @@ shared float16_t Bs[panelK * wgN];
 uint imageInputBase = 0u;
 uint imageOutputBase = 0u;
 
-float readI(uint index) { index += imageInputBase; return typeI == DTYPE_F32 ? bI_f32[index] : float(bI_f16[index]); }
+float readI(uint index) { index += imageInputBase; return dtypeI == DTYPE_F32 ? bI_f32[index] : float(bI_f16[index]); }
 float readBias(uint c)
 {
     if (hasBias == 0u) return 0.0;
-    return typeP == DTYPE_F32 ? bBias_f32[c] : float(bBias_f16[c]);
+    return dtypeP == DTYPE_F32 ? bBias_f32[c] : float(bBias_f16[c]);
 }
-float readScale(uint c) { return typeP == DTYPE_F32 ? bScale_f32[c] : float(bScale_f16[c]); }
-float readResidual(uint index) { index += imageOutputBase; return typeI == DTYPE_F32 ? bRes_f32[index] : float(bRes_f16[index]); }
-void writeO(uint index, float value) { index += imageOutputBase; if (typeO == DTYPE_F32) bO_f32[index] = value; else bO_f16[index] = float16_t(value); }
+float readScale(uint c) { return dtypeP == DTYPE_F32 ? bScale_f32[c] : float(bScale_f16[c]); }
+float readResidual(uint index) { index += imageOutputBase; return dtypeI == DTYPE_F32 ? bRes_f32[index] : float(bRes_f16[index]); }
+void writeO(uint index, float value) { index += imageOutputBase; if (dtypeO == DTYPE_F32) bO_f32[index] = value; else bO_f16[index] = float16_t(value); }
 
 uint convKernel() { return KERNEL_SPEC != 0u ? KERNEL_SPEC : pc.kernel; }
 uint convStride() { return STRIDE_SPEC != 0u ? STRIDE_SPEC : pc.stride; }
@@ -155,7 +155,7 @@ void main()
     const uint n0 = gl_WorkGroupID.x * wgN + subgroupN * sgN;
     const uint mTile = m0 / 16u;
 
-    if (typeAcc == DTYPE_F32)
+    if (dtypeAcc == DTYPE_F32)
     {
         acc16 acc = acc16(float16_t(0.0));
         for (uint panelBase = 0u; panelBase < paddedK; panelBase += panelK)

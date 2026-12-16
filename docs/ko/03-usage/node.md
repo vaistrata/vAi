@@ -67,7 +67,7 @@ lmHead.slot("weight");   // Linear에 있는 슬롯
 lmHead.slot("scale");    // Linear에 없는 슬롯: 예외
 ```
 
-노드 설정에 따라 슬롯이 달라지기도 합니다. `CacheManager`의 `K_cache`, `V_cache`는 `kvCacheSize`가 0보다 클 때만 생깁니다. `Linear`의 `bias`와 `residual` 슬롯은 항상 있고, `bias`는 값이 있을 때, `residual`은 연결했을 때만 적용됩니다. Llama의 `lmHead`는 편향을 사용하지 않습니다.
+노드 설정에 따라 슬롯이 달라지기도 합니다. `CacheManager`의 `K_cache`, `V_cache`는 `kvCacheSize`가 0보다 클 때만 생깁니다. `Linear`의 `bias`, `scale`, `shift` 슬롯은 항상 있고, 각각 값이 있거나 연결했을 때만 적용됩니다. Llama의 `lmHead`는 편향을 사용하지 않습니다.
 
 기본 제공 노드의 슬롯 구성은 [제공 노드들](../06-nodes.md)의 슬롯 표에 있습니다.
 
@@ -119,7 +119,7 @@ input - norm1 - mhAttn - "in0"/add1;
 input                  - "in1"/add1;
 ```
 
-`Add`의 서로 다른 입력에 연결하므로 `in0`, `in1`을 구분합니다. Llama 구현은 별도 `Add` 대신 투영 노드의 `residual` 슬롯을 사용합니다.
+`Add`의 서로 다른 입력에 연결하므로 `in0`, `in1`을 구분합니다. Llama 구현은 별도 `Add` 대신 투영 노드의 `shift` 슬롯을 사용합니다.
 
 ### 2.3 Gate 경로 합류
 

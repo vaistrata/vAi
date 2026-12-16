@@ -18,10 +18,10 @@ layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
 layout(constant_id = 3) const bool shortcut = false;
 layout(constant_id = 4) const bool STORE_MODE = false;
 layout(constant_id = 5) const uint residualOrder = 0u;  // 0: after the activation, 1: before it
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0u;
-layout(constant_id = SPEC_ID_TYPE_P) const uint typeP = 0u;
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0u;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0u;
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0u;
+layout(constant_id = SPEC_ID_DTYPE_P) const uint dtypeP = 0u;
 layout(constant_id = SPEC_ID_HAS_SCALE) const uint hasScale = 0u;
 layout(constant_id = SPEC_ID_HAS_BIAS) const uint hasBias = 1u;
 
@@ -74,12 +74,12 @@ uint winogradTileCount()
 float readBias(uint c)
 {
     if (hasBias == 0u) return 0.0;
-    return typeP == DTYPE_F32 ? bBias_f32[c] : float(bBias_f16[c]);
+    return dtypeP == DTYPE_F32 ? bBias_f32[c] : float(bBias_f16[c]);
 }
-float readScale(uint c) { return typeP == DTYPE_F32 ? bScale_f32[c] : float(bScale_f16[c]); }
+float readScale(uint c) { return dtypeP == DTYPE_F32 ? bScale_f32[c] : float(bScale_f16[c]); }
 float readR(uint offset)
 {
-    return typeI == DTYPE_F32
+    return dtypeI == DTYPE_F32
         ? bRes_f32[offset]
         : float(bRes_f16[offset]);
 }
@@ -118,7 +118,7 @@ void writeO(
     if (shortcut && residualOrder == 0u)
         value += readR(offset);
 
-    if (typeO == DTYPE_F32)
+    if (dtypeO == DTYPE_F32)
         bO_f32[offset] = value;
     else
         bO_f16[offset] = float16_t(value);
@@ -159,7 +159,7 @@ void writeOutputRow(
     if (shortcut)
     {
         residual = STORE_MODE
-            ? (typeI == DTYPE_F16
+            ? (dtypeI == DTYPE_F16
                 ? vec4(bRes_4f16[base >> 2u])
                 : bRes_4f32[base >> 2u])
             : vec4(readR(base), readR(base + 1u), readR(base + 2u), readR(base + 3u));
@@ -173,14 +173,14 @@ void writeOutputRow(
     if (STORE_MODE)
     {
         uint base4 = base >> 2u;
-        if (typeO == DTYPE_F32)
+        if (dtypeO == DTYPE_F32)
             bO_4f32[base4] = value;
         else
             bO_4f16[base4] = f16vec4(value);
         return;
     }
 
-    if (typeO == DTYPE_F32)
+    if (dtypeO == DTYPE_F32)
     {
         bO_f32[base] = value.x;
         bO_f32[base + 1u] = value.y;
@@ -353,7 +353,7 @@ void main()
     float bias;
     readAffine(c, scale, bias);
 
-    if (typeW == DTYPE_F16)
+    if (dtypeW == DTYPE_F16)
     {
         f16vec4 t[6];
 

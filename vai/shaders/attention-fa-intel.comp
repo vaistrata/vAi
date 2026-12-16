@@ -4,8 +4,8 @@
 
      O[nq, h, dh] = sum_j softmax(Q[h, nq] · K(h/groupSize, j) * scale)[j] * V(h/groupSize, j, dh)
 
-     O is token-major [B, Tq, Hq, Dh]; O (typeO), Q (typeI) and K / V
-     (typeKV) are fp32 or fp16. The interface (bindings, push constants,
+     O is token-major [B, Tq, Hq, Dh]; O (dtypeO), Q (dtypeI) and K / V
+     (dtypeKV) are fp32 or fp16. The interface (bindings, push constants,
      Q / K / V layouts, key count, split-K partials, causal blocks, span,
      ring) is attention-fa.comp's.
 
@@ -54,10 +54,10 @@ layout(constant_id = 4) const uint qkAccF32   = 0;    // Q K^T: 0 = fp16 within 
 layout(constant_id = 10) const uint accF16    = 0;    // O accumulator: 0 = fp32, 1 = fp16
 layout(constant_id = 11) const uint kvHeadFirst = 1;  // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys    = 0;  // 1: position p at row p % kvRows
-layout(constant_id = 13) const uint typeI       = 0;  // Q dtype
-layout(constant_id = 14) const uint typeKV      = 0;  // K / V dtype
+layout(constant_id = 13) const uint dtypeI      = 0;  // Q dtype
+layout(constant_id = 14) const uint dtypeKV     = 0;  // K / V dtype
 layout(constant_id = 15) const uint hasKeyCount = 0;  // 1: the keys are the first keyCount rows
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
 
 // The S pass reads K in head-dim pairs, the PV pass reads V in vec4s.
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { vec4 bO_f32[]; };   // attention O [B, Tq, Hq, Dh]
@@ -122,8 +122,8 @@ shared float16_t sP[SG * PST];                            // [row][key]
 shared float     sMax[NSG * SG];                          // block maxima per key group, then the partial sums
 shared float     sAlpha[SG];                              // rescale factor of this block, then the row max
 
-vec4 readQ4(uint i) { return (typeI == DTYPE_F32) ? bQ_f32[i] : vec4(bQ_f16[i]); }
-void writeO4(uint i, vec4 v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = f16vec4(v); }
+vec4 readQ4(uint i) { return (dtypeI == DTYPE_F32) ? bQ_f32[i] : vec4(bQ_f16[i]); }
+void writeO4(uint i, vec4 v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = f16vec4(v); }
 
 // Per-invocation state the block passes share.
 uint kBase, vBase;  // this KV head's row 0: K in head-dim pairs, V in vec4s
@@ -141,10 +141,10 @@ f16vec4 acc16[(accF16 != 0u) ? TMP : 1u];
 uint keyRow(uint j) { return min(j, keys - 1u) - blockShift; }
 uint kPair(uint j, uint p) { return kBase + keyRow(j) * 2u * kvStep + p; }
 uint v4(uint j, uint d) { return vBase + keyRow(j) * kvStep + d; }
-f16vec2 kPairH(uint j, uint p) { return (typeKV == DTYPE_F32) ? f16vec2(bK2_f32[kPair(j, p)]) : bK2_f16[kPair(j, p)]; }
-vec2 kPairF(uint j, uint p) { return (typeKV == DTYPE_F32) ? bK2_f32[kPair(j, p)] : vec2(bK2_f16[kPair(j, p)]); }
-f16vec4 v4H(uint j, uint d) { return (typeKV == DTYPE_F32) ? f16vec4(bV_f32[v4(j, d)]) : bV_f16[v4(j, d)]; }
-vec4 v4F(uint j, uint d) { return (typeKV == DTYPE_F32) ? bV_f32[v4(j, d)] : vec4(bV_f16[v4(j, d)]); }
+f16vec2 kPairH(uint j, uint p) { return (dtypeKV == DTYPE_F32) ? f16vec2(bK2_f32[kPair(j, p)]) : bK2_f16[kPair(j, p)]; }
+vec2 kPairF(uint j, uint p) { return (dtypeKV == DTYPE_F32) ? bK2_f32[kPair(j, p)] : vec2(bK2_f16[kPair(j, p)]); }
+f16vec4 v4H(uint j, uint d) { return (dtypeKV == DTYPE_F32) ? f16vec4(bV_f32[v4(j, d)]) : bV_f16[v4(j, d)]; }
+vec4 v4F(uint j, uint d) { return (dtypeKV == DTYPE_F32) ? bV_f32[v4(j, d)] : vec4(bV_f16[v4(j, d)]); }
 
 // S = Q K^T for my row and my KG keys of the block at jBase.
 void scoreBlock(uint jBase)

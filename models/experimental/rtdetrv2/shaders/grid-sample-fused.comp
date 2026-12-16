@@ -12,7 +12,7 @@
 #include "common/spec_constants.h"
 
 layout(local_size_x = 64) in;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 1) readonly buffer V_BUF_F32 { float bV_f32[]; };
@@ -35,7 +35,7 @@ float sampleAt(int x, int y, uint height, uint width, uint base, uint channel)
 {
     if (x < 0 || y < 0 || x >= int(width) || y >= int(height)) return 0.0;
     uint address = (base + uint(y) * width + uint(x)) * (M * D) + channel;
-    return typeI == 0 ? bV_f32[address] : float(bV_f16[address]);
+    return dtypeI == 0 ? bV_f32[address] : float(bV_f16[address]);
 }
 
 void main()

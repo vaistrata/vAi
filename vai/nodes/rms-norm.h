@@ -10,12 +10,13 @@ namespace vai::node {
   RmsNorm - RMS normalization over the feature axis, single kernel
   Input : in0    activations [..., D]
   Output: out0   normalized  [..., D]
-  scale / shift   [D] (or [1, D] as an input), each applied when present: a
-                 parameter the loader filled, or an input wired from upstream
-                 (e.g. pi0.5's adaRMS)
-  residual       [..., D] as out0, added to the output when wired
+  scale           [D] (or [1, D] as an input)
+  shift           [D] (or [1, D] as an input), or out0's shape (e.g. the
+                 residual stream a post-norm adds back)
+                 Each applies when present: a parameter the loader filled, or an
+                 input wired from upstream (e.g. pi0.5's adaRMS), at its own dtype.
 
-  O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[j]) (+ residual[i, j])
+  O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[i, j])
 
   The row statistic is a 1-pass sum of squares accumulated in fp32 regardless
   of I/O dtypes. The workgroup size depends on D, so the pipeline is requested in
@@ -58,14 +59,13 @@ public:
     // The loader filled it, or the graph wires it.
     bool hasScale() const { return (*this)["scale"].validShape(); }
     bool hasShift() const { return (*this)["shift"].validShape(); }
-    // The graph wires it.
-    bool hasResidual() const { return (*this)["residual"].validShape(); }
 
 private:
     PipeParams pipeParams;
     uint32_t rows_ = 0;          // rows normalized
     uint32_t blockRows_ = 1;     // rows of an in0 block (N with rowCount, else 1)
-    uint32_t scaleStride_ = 0;   // scale / shift elements from one row normalized to the next (0: shared)
+    uint32_t scaleStride_ = 0;   // scale elements from one row normalized to the next (0: shared)
+    uint32_t modShift_ = 0;      // shift elements before it repeats (0: out0's shape)
 };
 
 
@@ -100,7 +100,6 @@ inline RmsNorm::RmsNorm(Config config)
     addSlot("in0", NodeSlot::Input);
     addSlot("scale", NodeSlot::PersistentOrInput);
     addSlot("shift", NodeSlot::PersistentOrInput);
-    addSlot("residual", NodeSlot::Input);
 }
 
 inline void RmsNorm::prepare()
@@ -126,29 +125,25 @@ inline void RmsNorm::prepare()
     // (65535 per axis) devices, so this is defense against a broken query.
     VAI_ASSERT(
         uint64_t(rows_) <= uint64_t(device().maxComputeWorkGroupCount()[0]) * device().maxComputeWorkGroupCount()[1]);
-    // scale / shift share typeW: the loader's dtype, or the producer's when wired.
-    // Neither present: None, typeW unread. With rowCount, one for each row or one for all.
-    const Dtype wDtype = scaleTen ? scaleTen->dtype() : shiftTen ? shiftTen->dtype() : Dtype::None;
-    for (const Tensor* t : {scaleTen, shiftTen})
-    {
-        if (!t) continue;
-        VAI_ASSERT(t->dtype() == wDtype);
-        VAI_ASSERT(
-            t->shape().back() == featSize &&
-            (t->numElements() == featSize || (count && t->numElements() == size_t(count) * featSize)));
-    }
-    const Tensor* coeffTen = scaleTen ? scaleTen : shiftTen;
-    scaleStride_ = coeffTen && coeffTen->numElements() > featSize ? featSize : 0u;
-    VAI_ASSERT(!scaleTen || !shiftTen || scaleTen->numElements() == shiftTen->numElements());
+    // With rowCount, scale and shift may be one for each row or one for all.
+    auto repeats = [&](const Tensor& t) {
+        const size_t elems = t.numElements();
+        return t.shape().back() == featSize && (elems == featSize || (count && elems == size_t(count) * featSize));
+    };
+    const Dtype wDtype = scaleTen ? scaleTen->dtype() : Dtype::None;
+    VAI_ASSERT(!scaleTen || repeats(*scaleTen));
+    scaleStride_ = scaleTen && scaleTen->numElements() > featSize ? featSize : 0u;
 
     const Dtype iDtype = inTen.dtype();
     if (config_.inPlace)   // in-place reads and writes the same buffer
         VAI_ASSERT(oDtype == iDtype);
-    if (hasResidual())
+
+    const Dtype shiftDtype = shiftTen ? shiftTen->dtype() : Dtype::None;
+    modShift_ = 0;
+    if (shiftTen)
     {
-        const Tensor& rTen = (*this)["residual"];
-        VAI_ASSERT(rTen.shape() == (config_.inPlace ? shape : outShape));
-        VAI_ASSERT(rTen.dtype() == iDtype);
+        VAI_ASSERT(repeats(*shiftTen) || shiftTen->shape() == (config_.inPlace ? shape : outShape));
+        modShift_ = repeats(*shiftTen) ? uint32_t(shiftTen->numElements()) : 0u;
     }
 
     const PipeParams p = rmsTuning(featSize, iDtype, wDtype, config_.inPlace ? iDtype : oDtype, device());
@@ -161,11 +156,11 @@ inline void RmsNorm::prepare()
             eva::constant_id<1>(p.sgReduce ? 1u : 0u),           // sgReduce
             eva::constant_id<2>(scaleTen ? 1u : 0u),             // hasScale
             eva::constant_id<3>(shiftTen ? 1u : 0u),             // hasShift
-            eva::constant_id<4>(hasResidual() ? 1u : 0u),        // hasResidual
+            eva::constant_id<4>(shiftDtype),                     // dtypeShift
             eva::constant_id<5>(config_.inPlace ? 1u : 0u),      // inPlace
-            eva::constant_id<SPEC_ID_TYPE_O>(config_.inPlace ? iDtype : oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),            // typeI
-            eva::constant_id<SPEC_ID_TYPE_W>(wDtype),            // typeW (scale & shift)
+            eva::constant_id<SPEC_ID_DTYPE_O>(config_.inPlace ? iDtype : oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),           // dtypeI
+            eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),           // dtypeW (scale)
             eva::constant_id<SPEC_ID_ALIGNED>(p.aligned ? 1u : 0u)  // aligned (vec4 loads)
         }, { .requiredSubgroupSize = p.sgSize });
         // clang-format on
@@ -182,9 +177,8 @@ inline void RmsNorm::run(eva::CommandBuffer cmdBuff)
     auto inBuf = config_.inPlace ? eva::Buffer() : (*this)["in0"].buffer();
     auto scaleBuf = hasScale() ? (*this)["scale"].buffer() : eva::Buffer();
     auto shiftBuf = hasShift() ? (*this)["shift"].buffer() : eva::Buffer();
-    auto resBuf = hasResidual() ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
 
-    descSet.write({ outBuf, inBuf, scaleBuf, shiftBuf, resBuf });
+    descSet.write({ outBuf, inBuf, scaleBuf, shiftBuf });
 
     const uint32_t featSize = (*this)["in0"].shape().back();
     const uint32_t count = config_.rowCount ? config_.rowCount : 1u;
@@ -199,8 +193,8 @@ inline void RmsNorm::run(eva::CommandBuffer cmdBuff)
     struct {
         uint32_t batchSize, featSize;
         float eps;
-        uint32_t gridX, blockRows, rowOffset, rowCount, scaleStride;
-    } constants = { rows_, featSize, config_.eps, gx, blockRows_, config_.rowOffset, count, scaleStride_ };
+        uint32_t gridX, blockRows, rowOffset, rowCount, scaleStride, modShift;
+    } constants = { rows_, featSize, config_.eps, gx, blockRows_, config_.rowOffset, count, scaleStride_, modShift_ };
 
     cmdBuff
         .bindPipeline(pipe)

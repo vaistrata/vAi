@@ -20,7 +20,7 @@ namespace vai::node {
   [T, D], or [C, 1, 1] over [C, H, W].
 
   An add is shift alone, a multiply scale alone, and a gated residual x + g * y
-  both, EleAffine(in0 = y, scale = g, shift = x) (e.g. pi0.5's adaRMS blocks).
+  both, EleAffine(in0 = y, scale = g, shift = x).
 =============================================================================*/
 class EleAffine : public vai::Node
 {
@@ -165,10 +165,10 @@ inline void EleAffine::prepare()
             eva::constant_id<3>(p.shift.count),                  // shiftCount
             eva::constant_id<4>(scaleTen ? 1u : 0u),             // hasScale
             eva::constant_id<5>(shiftTen ? 1u : 0u),             // hasShift
-            eva::constant_id<6>(p.scaleDtype),                   // typeScale
-            eva::constant_id<7>(p.shiftDtype),                   // typeShift
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),    // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype),          // typeI
+            eva::constant_id<6>(p.scaleDtype),                   // dtypeScale
+            eva::constant_id<7>(p.shiftDtype),                   // dtypeShift
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype),         // dtypeI
             eva::constant_id<SPEC_ID_ALIGNED>(p.aligned ? 1u : 0u)  // aligned (vec4)
         });
         // clang-format on

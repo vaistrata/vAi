@@ -267,7 +267,6 @@ struct DecodeNet : public vai::NeuralNet
           .hiddenDim = modelCfg.hiddenDim,
           .outDim = modelCfg.actionDim,
           .actType = vai::ActType::Relu,
-          .scalarScale = 1.0f / runtimeCfg.denoiseSteps,
       })
     {
         VAI_ASSERT(modelCfg.embodiment.actionWidth() <= modelCfg.actionDim);
@@ -300,7 +299,7 @@ struct DecodeNet : public vai::NeuralNet
         input("inStateFeatures") -                      "in0"/catStateActions;
         input("inActions") -            actionEncoder - "in1"/catStateActions;
         catStateActions - actionDiT -   actionDecoder - output("outActions");
-        input("inActions") - "residual"/actionDecoder;
+        input("inActions") -    "shift"/actionDecoder;
         // clang-format on
     }
 

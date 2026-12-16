@@ -32,7 +32,7 @@ layout(constant_id = 10) const bool clampN = false; // nvidia clamp N to avoid o
 layout(constant_id = 11) const uint panelK = 16u;
 layout(constant_id = 12) const uint sgN = 16u; // N tile dimension computed by each subgroup.
 layout(constant_id = 13) const bool inputReorder = false;
-layout(constant_id = SPEC_ID_TYPE_ACC) const uint typeAcc = 0u;
+layout(constant_id = SPEC_ID_DTYPE_ACC) const uint dtypeAcc = 0u;
 
 layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) restrict writeonly buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -81,7 +81,7 @@ shared float16_t SharedH[
     SPEC_MAX(INPUT_SHARED_ELEMS,
              SPEC_MAX(PARTIAL_STORE_SHARED_ELEMS,
                       FP16_STORE_SHARED_ELEMS))];
-shared float SharedF[typeAcc == DTYPE_F16 ? SHARED_ELEMS : 1u];
+shared float SharedF[dtypeAcc == DTYPE_F16 ? SHARED_ELEMS : 1u];
 
 
 #define matA   coopmat<float16_t, gl_ScopeSubgroup, tM, tK, gl_MatrixUseA>
@@ -272,7 +272,7 @@ void main()
     const uint A4Row0 = (batch * (M / tM) + (m0 / tM)) * kTiles;
     const bool guardTileN = n0 + wgN > N;
 
-    if (typeAcc == DTYPE_F16)
+    if (dtypeAcc == DTYPE_F16)
     {
         accMatF32 acc[accFrags];
         [[unroll]]

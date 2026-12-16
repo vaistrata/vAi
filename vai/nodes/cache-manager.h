@@ -212,8 +212,8 @@ inline void CacheManager::prepare()
         const uint32_t tileSize = config_.ropeCfg ? config_.ropeCfg->tileSize : 1u;
         // clang-format off
         pipe_ = pipelinePool().request("cache-manager", {
-            eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype),                                  // typeI (K / V)
-            eva::constant_id<SPEC_ID_TYPE_O>(caching ? config_.kvCacheDtype : p.iDtype), // typeO (outK / outV)
+            eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype),                                    // dtypeI (K / V)
+            eva::constant_id<SPEC_ID_DTYPE_O>(caching ? config_.kvCacheDtype : p.iDtype),   // dtypeO (outK / outV)
             eva::constant_id<SPEC_ID_ROPE_POS_TYPE>(posType),
             eva::constant_id<SPEC_ID_ROPE_SECTION_H>(section[1]),
             eva::constant_id<SPEC_ID_ROPE_SECTION_W>(section[2]),

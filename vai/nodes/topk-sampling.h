@@ -183,7 +183,7 @@ inline void TopKSampling::prepare()
             eva::constant_id<0>(p.wgSize),                      // wgSize (= local_size_x)
             eva::constant_id<1>(p.perThread),                   // perThread (register list)
             eva::constant_id<2>(p.sgReduce ? 1u : 0u),          // sgReduce
-            eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype)          // typeI (logits)
+            eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype)         // dtypeI (logits)
         }, { .requiredSubgroupSize = p.sgSize });   // 0 = not forced
         // clang-format on
         if (!descSet)

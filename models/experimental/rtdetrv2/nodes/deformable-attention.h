@@ -124,7 +124,7 @@ inline void DeformableAttention::prepare()
     samplePipe_ = pipelinePool().request(
         EXPERIMENTAL_RTDETRV2_SHADER_OUTPUT_DIR,
         "grid-sample-fused",
-        { eva::constant_id<SPEC_ID_TYPE_I>(values.dtype()) },
+        { eva::constant_id<SPEC_ID_DTYPE_I>(values.dtype()) },
         {});
     if (!sampleDs_)
         sampleDs_ = vai::gVaiDestSetPool(samplePipe_.descSetLayout(0));

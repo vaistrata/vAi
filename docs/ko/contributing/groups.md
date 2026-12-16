@@ -37,8 +37,8 @@
 ```cpp
 /////////////////////////////////////////////////////////////////////////////////////////
 // FeedForward - two-layer MLP, the activation fused into the first projection
-// Input: in0 [..., inDim], optional residual [..., outDim]
-// Output: out0 [..., outDim] = fc2(activation(fc1(in0)))
+// Input: in0 [..., inDim], optional shift [..., outDim], optional scale [outDim]
+// Output: out0 [..., outDim] = scale * fc2(activation(fc1(in0))) + shift
 //
 // ... 선택 설정과 계산 설명
 /////////////////////////////////////////////////////////////////////////////////////////

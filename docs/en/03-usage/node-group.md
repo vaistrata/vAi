@@ -12,7 +12,8 @@ Each Transformer block in Llama has a [GatedFeedForward](../../../vai/groups/gat
 |---|---|---|
 | `in0` | `gateValue.in0` | Value fed into the FFN |
 | `out0` | `out.out0` | Result of the FFN |
-| `residual` | `out.residual` | Value added to the result. Applied only when connected |
+| `shift` | `out.shift` | Value added to the result. Applied only when connected |
+| `scale` | `out.scale` | Value the result is multiplied by. Applied only when set or connected |
 
 A connection to `in0` of `ffn` from outside actually connects to `in0` of the `gateValue` node.
 
@@ -78,8 +79,8 @@ Even with nested groups, outer connection expressions use the exposed slots. The
 A Transformer block sends the same input to the main operation path and to the residual path. The following is an excerpt of the connections in [TransformerBlock](../../../vai/groups/transformer.h).
 
 ```cpp
-input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
-input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
+input - norm1 - mhAttn - lastRow - gate/"then" - norm2 - ffn;
+input - "shift"/mhAttn - lastRow - gate/"then" - "shift"/ffn;
 ```
 
 Here, `input` is an `Identity` node that passes its data through unchanged. The first line is the main path through normalization, attention, and the FFN, and the second line is the path to the residual inputs. Llama adds the residual in the last projection node of each group.

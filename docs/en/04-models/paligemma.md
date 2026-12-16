@@ -100,11 +100,11 @@ cropRows - cropCols - splitPatches - perPatches - mergePatches - project;
 #### TransformerBlock
 
 ```cpp
-input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
-input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
+input - norm1 - mhAttn - lastRow - gate/"then" - norm2 - ffn;
+input - "shift"/mhAttn - lastRow - gate/"then" - "shift"/ffn;
 ```
 
-Instead of a separate `Add`, the last projection of each sublayer takes the residual through its `residual` slot and adds it within the kernel.
+Instead of a separate `Add`, the last projection of each sublayer takes the residual through its `shift` slot and adds it within the kernel.
 `lastRow` and `gate` are `optional` members created by configuration; when absent, they drop out of the connection. PaliGemma places `lastRow` only in the last block of `decoder`, sending only the last row, which determines the next token, to the FFN. It does not use `gate`.
 
 #### MultiHeadAttention
@@ -118,7 +118,7 @@ input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - pro
 - **`encoder`**: Q, K and V all have 16 heads. It has neither RoPE nor a KV cache, so `cacheMgr` is not created.
 - **`decoder`**: with GQA, 8 query heads share 1 K/V head. RoPE (base 10,000) applies only to Q and K.
 
-Neither uses QK normalization, so `normQ` and `normK` are not created. `projOut` receives the block residual through `residual` and adds it to the projection result.
+Neither uses QK normalization, so `normQ` and `normK` are not created. `projOut` receives the block residual through `shift` and adds it to the projection result.
 
 `Rope` shares the KV cache token counter, so rotation uses the cumulative absolute position even during decode steps, rather than the offset within the current forward pass.
 
@@ -130,7 +130,7 @@ The FFN of `encoder`. It connects two `Linear` nodes, and GELU (tanh approximati
 fc1 - fc2;   // 1152 -> 4304 -> 1152
 ```
 
-`fc2` receives the block residual through `residual`.
+`fc2` receives the block residual through `shift`.
 
 #### GatedFeedForward
 
@@ -140,7 +140,7 @@ The FFN of `decoder`. Since `gate` and `value` read the same input and differ on
 gateValue - gatedMul - out;   // 2048 -> 32768 -> 16384 -> 2048
 ```
 
-`out` also receives the block residual through `residual`.
+`out` also receives the block residual through `shift`.
 
 ### Nodes used
 

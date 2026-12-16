@@ -241,8 +241,8 @@ In EVA, `eva::constant_id<ID>(value)` associates a value with an ID declared in 
 ```cpp
 pipe = pipelinePool().request("activation", {
     eva::constant_id<0>(config_.inPlace ? 1u : 0u),
-    eva::constant_id<SPEC_ID_TYPE_O>(oDtype),
-    eva::constant_id<SPEC_ID_TYPE_I>(iDtype),
+    eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),
+    eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),
     eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)
 });
 ```

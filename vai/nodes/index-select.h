@@ -99,8 +99,8 @@ inline void IndexSelect::prepare()
 
     // clang-format off
     pipe_ = pipelinePool().request("index-select", {
-        eva::constant_id<0>(vecElems_),                // vecElems
-        eva::constant_id<SPEC_ID_TYPE_I>(in.dtype())   // typeI (in0 and out0)
+        eva::constant_id<0>(vecElems_),                 // vecElems
+        eva::constant_id<SPEC_ID_DTYPE_I>(in.dtype())   // dtypeI (in0 and out0)
     });
     // clang-format on
     if (!descSet_)

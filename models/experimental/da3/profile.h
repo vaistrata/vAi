@@ -55,11 +55,9 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
         tag(b.mhAttn.attn,
             group::isGlobalBlock(modelCfg.anyViewStart, i) ? "Encoder.Attn.global" : "Encoder.Attn.local");
         tagLin("Encoder", b.mhAttn.projOut);
-        tag(b.ls1, "Encoder.EleAffine");
         tag(b.norm2, "Encoder.LayerNorm");
         tagLin("Encoder", b.ffn.fc1);
         tagLin("Encoder", b.ffn.fc2);
-        tag(b.ls2, "Encoder.EleAffine");
     }
     for (auto& norm : vision.outNorm)
         tag(norm, "Encoder.LayerNorm");

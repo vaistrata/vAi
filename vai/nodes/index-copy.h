@@ -104,10 +104,10 @@ inline void IndexCopy::prepare()
 
     // clang-format off
     pipe_ = pipelinePool().request("index-copy", {
-        eva::constant_id<0>(vecElems_),                 // vecElems
-        eva::constant_id<1>(config_.accumulate),        // accumulate
-        eva::constant_id<SPEC_ID_TYPE_O>(dst.dtype()),  // typeO
-        eva::constant_id<SPEC_ID_TYPE_I>(src.dtype())   // typeI
+        eva::constant_id<0>(vecElems_),                   // vecElems
+        eva::constant_id<1>(config_.accumulate),          // accumulate
+        eva::constant_id<SPEC_ID_DTYPE_O>(dst.dtype()),   // dtypeO
+        eva::constant_id<SPEC_ID_DTYPE_I>(src.dtype())    // dtypeI
     });
     // clang-format on
     if (!descSet_)

@@ -62,7 +62,7 @@ struct TransformerBlock;
 // out0 = ffn(norm2(h)) + h,  h = mhAttn(norm1(in0)) + in0
 //
 // Neither add is its own node: the branch's last projection takes the residual
-// on its "residual" (e.g. Llama3, PaliGemma's decoder).
+// on its "shift" (e.g. Llama3, PaliGemma's decoder).
 //
 // Classic is the same frame with the two choices that predate RMS norm and gated
 // MLPs: LayerNorm on each branch's input, and one hidden projection rather than
@@ -143,8 +143,8 @@ struct TransformerBlock : public vai::NodeGroup
             gate.emplace();
 
         // clang-format off
-        input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
-        input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
+        input - norm1 - mhAttn - lastRow - gate/"then" - norm2 - ffn;
+        input - "shift"/mhAttn - lastRow - gate/"then" - "shift"/ffn;
         // clang-format on
 
         defineSlot("in0", input.slot("in0"));

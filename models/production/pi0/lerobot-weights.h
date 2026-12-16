@@ -166,6 +166,10 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     loadLin(net.actionTimeOut, "action_time_mlp_out");
     loadLin(net.velocityHead, "action_out_proj");
 
+    const uint32_t A = net.modelCfg.actionDim;
+    net.velocityHead["scale"] =
+        vai::Tensor({ A }, vai::Dtype::Fp32).setFloats(std::vector<float>(A, -1.0f / net.runtimeCfg.denoiseSteps));
+
     // action_time_mlp_in [D, 2D] splits by its input: the action half stays a
     // projection, and the time half with the bias becomes one row per step,
     // W_t · emb(t_k) + b at t_k = 1 - k / denoiseSteps.

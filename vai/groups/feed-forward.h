@@ -8,14 +8,14 @@ namespace vai::group {
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // FeedForward - two-layer MLP, the activation fused into the first projection
-// Input: in0 [..., inDim], optional residual [..., outDim]
-// Output: out0 [..., outDim] = scalarScale * fc2(activation(fc1(in0))) + residual
+// Input: in0 [..., inDim], optional shift [..., outDim], optional scale [outDim]
+// Output: out0 [..., outDim] = scale * fc2(activation(fc1(in0))) + shift
 //
 // The activation rides fc1's activation, so the hidden tensor is written once.
 //
-// A wired "residual", the block's skip, folds its add into fc2. A block that
+// A wired "shift", the block's skip, folds its add into fc2. A block that
 // normalizes its branch output has to add outside instead, and leaves it unwired.
-// scalarScale scales fc2 ahead of the residual (e.g. dt of an Euler step x + dt * v).
+// "scale" is, e.g., the dt of an Euler step x + dt * v.
 /////////////////////////////////////////////////////////////////////////////////////////
 struct FeedForward : public vai::NodeGroup
 {
@@ -27,19 +27,19 @@ struct FeedForward : public vai::NodeGroup
         uint32_t hiddenDim;
         uint32_t outDim;
         vai::ActType actType = vai::ActType::None;
-        float scalarScale = 1.0f;   // fc2's scale, ahead of the residual
     };
 
     FeedForward(Config config)
     : fc1({ .inDim = config.inDim, .outDim = config.hiddenDim, .actType = config.actType })
-    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim, .scalarScale = config.scalarScale })
+    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim })
     {
         // clang-format off
         fc1 - fc2;
         // clang-format on
 
         defineSlot("in0", fc1.slot("in0"));
-        defineSlot("residual", fc2.slot("residual"));
+        defineSlot("shift", fc2.slot("shift"));
+        defineSlot("scale", fc2.slot("scale"));
         defineSlot("out0", fc2.slot("out0"));
     }
 };

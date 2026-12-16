@@ -8,7 +8,7 @@
 
      M = flattened batch, N = outDim, K = inDim
      I [M, ldkI] fp16, W [K, ldnW] fp16 (a row = one k, the N outputs
-     contiguous; packWeightXe3), O [M, N] typeO (or split-K partials
+     contiguous; packWeightXe3), O [M, N] dtypeO (or split-K partials
      P[z, M, N] on binding 0); fp32 accumulation.
 
  Needs the local Mesa fork (tests/linear-tune-intel-cm/4-xmx-coopmat-isa.md
@@ -108,7 +108,7 @@ layout(constant_id = 13) const uint oScale = 0;     // 1: O row m of product z i
 layout(constant_id = 14) const uint wNk    = 0;     // 1: W is [N, ldnW >= K] rows, loaded transposed (keys as they lie)
 layout(constant_id = 15) const uint glu    = 0;     // 1: O = activation(gate) * up, gate and up interleaved by 16 in W
 layout(constant_id = 16) const uint accF16 = 0;     // 1: accumulate in fp16 (Xe2 and later DPAS take an hf accumulator)
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
 layout(constant_id = SPEC_ID_QUANTIZE) const uint quantize = DTYPE_NONE;   // W's quantized dtype (DTYPE_NONE: float)
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { float bO_f32[]; };
@@ -137,11 +137,12 @@ layout(push_constant) uniform PushConstants {
     uint wBatch;
 };
 
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
-// The epilogue (bias / activation / scale / residual, the GLU) when K is not split.
+// The epilogue (bias / activation / scale / shift, the GLU) when K is not split.
 #define LINEAR_STORE_BIAS_BINDING 4
-#define LINEAR_STORE_RESIDUAL_BINDING 5
+#define LINEAR_STORE_SHIFT_BINDING 5
+#define LINEAR_STORE_SCALE_BINDING 6
 #include "common/linear-store.h"
 
 const uint TM = 8, TN = 16, TK = 16;
