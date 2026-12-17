@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <string>
 #include <type_traits>
@@ -127,8 +128,10 @@ inline constexpr double spreadLimit = 0.10;
 
 // Runs fn nWarm times untimed, then nReps times timed, into latencyMs (milliseconds per call).
 // fn returns void, or bool where false stops the measurement and makes this return false.
+// prepare, when given, runs before every call and is never timed.
 template <typename Fn>
-bool measureLatency(int nWarm, int nReps, Fn&& fn, std::vector<double>& latencyMs)
+bool measureLatency(
+    int nWarm, int nReps, Fn&& fn, std::vector<double>& latencyMs, const std::function<void()>& prepare = {})
 {
     auto call = [&] {
         if constexpr (std::is_void_v<std::invoke_result_t<Fn&>>)
@@ -141,13 +144,19 @@ bool measureLatency(int nWarm, int nReps, Fn&& fn, std::vector<double>& latencyM
     };
 
     for (int i = 0; i < nWarm; ++i)
+    {
+        if (prepare)
+            prepare();
         if (!call())
             return false;
+    }
 
     latencyMs.clear();
     latencyMs.reserve(nReps);
     for (int rep = 0; rep < nReps; ++rep)
     {
+        if (prepare)
+            prepare();
         const double t0 = nowSec();
         if (!call())
             return false;
@@ -350,6 +359,8 @@ struct VLABenchOptions
     bool showActions = false;
     std::string referencePath;   // checked when the file is there; the bench runs unverified without it
     unsigned denoiseSteps = 0;   // the workload's, shown in the table header
+    bool inferenceOnly = false;  // time the prediction alone: inputs and actions stay on the device
+    std::function<void()> prepare;   // untimed, before every prediction (inferenceOnly)
     unsigned checkedDims = 0;    // leading action dims compared with the reference (0: all)
 };
 
@@ -378,7 +389,7 @@ bool checkVLAReference(
         printf("compared: the first %u of %u action dims\n", options.checkedDims, dim);
 
     std::vector<double> once;
-    if (!measureLatency(0, 1, predict, once))
+    if (!measureLatency(0, 1, predict, once, options.prepare))
         return false;
 
     check = checkReference(actions(), reference, options.atol, options.rtol, dim, options.checkedDims);
@@ -393,7 +404,7 @@ bool runVLARow(
     Predict&& predict, Actions&& actions, const ReferenceCheck& check)
 {
     std::vector<double> latencyMs;
-    if (!measureLatency(options.nWarm, options.nReps, predict, latencyMs))
+    if (!measureLatency(options.nWarm, options.nReps, predict, latencyMs, options.prepare))
         return false;
     if (!allFinite(actions(), size_t(horizon) * dim))
     {
@@ -416,6 +427,8 @@ int runVLABench(
     if (!checkVLAReference(options, horizon, dim, predict, actions, check))
         return 1;
 
+    if (options.inferenceOnly)
+        printf("timed: inference only, inputs uploaded before and actions read back after\n");
     printVLAHeader(options.nWarm, options.nReps, options.denoiseSteps, horizon);
 
     if (!runVLARow(framework, nImage, nText, options, horizon, dim, predict, actions, check))

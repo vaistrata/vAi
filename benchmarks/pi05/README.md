@@ -2,7 +2,7 @@
 
 ## Summary
 
-Runs pi0.5 under vAi and a comparison framework on the same GPU and compares the latency of one action prediction: vla.cpp and TensorRT Edge-LLM on NVIDIA, MIGraphX on AMD.
+Runs pi0.5 under vAi and a comparison framework on the same GPU and compares the latency of one action prediction: vla.cpp and TensorRT Edge-LLM on NVIDIA, MIGraphX on AMD, OpenVINO on Intel.
 
 - Checkpoint: the same for all, the LIBERO fine-tune of pi0.5 3B
 - Workload: two camera images, a prompt, and an action chunk in 10 denoise steps, as the [configuration](#building-and-running) each comparison runs names it.
@@ -29,12 +29,13 @@ The comparison benches read files converted from the checkpoint, in `data/benchm
 | vla.cpp           | `model.gguf`, downloaded: vla.cpp's [vrfai/pi05-libero-gguf](https://huggingface.co/vrfai/pi05-libero-gguf) |
 | TensorRT Edge-LLM | `engines/`, from [NVIDIA TensorRT Edge-LLM pi0.5](https://github.com/NVIDIA/TensorRT-Edge-LLM/blob/main/docs/source/user_guide/examples/vla/pi05.md) |
 | MIGraphX          | `prefill.fp16.onnx`, `step.fp16.onnx`, their `.weights.bin`, `metadata.json`, `config.txt`, from [`scripts/export-migraphx.sh`](scripts/export-migraphx.sh) |
+| OpenVINO          | `openvino/`: `vision.xml`, `prefix.xml`, `step.xml`, their `.bin`, `metadata.json`, `config.txt`, from [`scripts/export-openvino.sh`](scripts/export-openvino.sh) |
 
 Every bench checks its prediction against the actions [reference.py](scripts/reference.py) writes there, with the noise they start from and the images the model saw. It runs in any Python environment with LeRobot (measured with lerobot 0.6.0, transformers 5.5.4, torch 2.8.0), from the repository root:
 
 ```bash
 pip install lerobot==0.6.0 transformers==5.5.4 torch==2.8.0 torchvision==0.23.0 numpy pillow
-python benchmarks/pi05/scripts/reference.py --cameras 2 --chunk 50 --steps 10   # vlacpp, trt, migraphx
+python benchmarks/pi05/scripts/reference.py --cameras 2 --chunk 50 --steps 10   # vlacpp, trt, migraphx, openvino
 ```
 
 ## Building and running
@@ -56,6 +57,15 @@ build/bin/bench-pi05-vai --comparison migraphx
 build/bin/bench-pi05-migraphx
 ```
 
+and on Intel:
+
+```bash
+build/bin/bench-pi05-vai --comparison openvino
+LD_LIBRARY_PATH=<the folder CMake prints> build/bin/bench-pi05-openvino
+```
+
+OpenVINO's `GPU` device is the first Intel GPU (`GPU.0`); vAi asks which GPU to run on when there is more than one: pick the same Intel GPU there.
+
 Each comparison runs one `VlaConfig` from [`common/vla-config.h`](common/vla-config.h), the same on both sides. A comparison bench runs its own; the vAi bench takes it from `--comparison`:
 
 | Comparison | Framework | `VlaConfig` | Policy | Cameras | Action chunk | Denoise steps |
@@ -63,15 +73,18 @@ Each comparison runs one `VlaConfig` from [`common/vla-config.h`](common/vla-con
 | `vlacpp` | vla.cpp | `lerobotLibero` | LeRobot | 2 | 50 | 10 |
 | `trt` | TensorRT Edge-LLM | `lerobotLibero` | LeRobot | 2 | 50 | 10 |
 | `migraphx` | MIGraphX | `lerobotLibero` | LeRobot | 2 | 50 | 10 |
+| `openvino` | OpenVINO | `lerobotLibero` | LeRobot | 2 | 50 | 10 |
 
 Options:
 
-- `--comparison <name>` (vAi bench): the framework compared with, and so the configuration: `migraphx` (default), `vlacpp` or `trt`.
+- `--comparison <name>` (vAi bench): the framework compared with, and so the configuration: `migraphx` (default), `vlacpp`, `trt` or `openvino`.
 - `--showActions`: print the first five actions after the table.
 - `--atol N`, `--rtol N`: the accuracy tolerances (defaults `0.002` and `0.001`).
 - `--model <path>`, `--config <path>` (vla.cpp bench): another GGUF and runtime configuration.
 - `--engineDir <path>` (TensorRT Edge-LLM bench): another engine folder.
 - `[bundle-dir]` (MIGraphX bench): another ONNX bundle.
+- `--inferenceOnly` (vAi and OpenVINO benches): time the prediction alone. The inputs are uploaded before it and the actions read back after it, both untimed.
+- `--bundle <dir>`, `--device <name>` (OpenVINO bench): another IR bundle, another OpenVINO device such as `GPU.1` or `CPU` (default `GPU`).
 
 *vla.cpp returns its actions un-normalized with the GGUF's LIBERO statistics; its bench normalizes them again outside the timed prediction, to compare with the reference.*
 

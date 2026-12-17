@@ -125,6 +125,8 @@ Precision is configured in three areas:
 | Per-node output and accumulation | Node dtype knobs `oDtype()`, `accDtype()` (set in the network's `tuneDtypes<Name>()`) | Output: network default. Linear accumulation: FP16 |
 | K/V cache | `RuntimeConfig::kvCacheDtype` | FP16 |
 
+With `--comparison openvino` the vAi bench writes node outputs in FP16 as well, as OpenVINO does, except the Q, K and V of the language model's first block, which stay FP32 (`tuneDtypes<"fp16">()` in [dtypes.h](../../models/experimental/pi05/dtypes.h)). The other comparisons keep FP32 outputs.
+
 A node dtype knob is a `DtypeKnob`. Anyone can read it, but only a `DtypeTuner` can set it.
 
 Only `NeuralNet` creates a `DtypeTuner`, and it passes the tuner only to the network's `tuneDtypes<Name>()`, which restricts precision configuration to that function.

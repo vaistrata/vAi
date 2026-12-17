@@ -83,6 +83,10 @@ struct PrefillNet : public vai::NeuralNet
         (*this)({ { "inImages", images }, { "inPromptTokenIds", promptTokenIds } }, {}, false);
     }
 
+    // One specialization per dtype name, in dtypes.h; selectDtypes<Name>() picks it.
+    template <vai::FixedString Name>
+    void tuneDtypes(vai::DtypeTuner& tune) = delete;
+
     // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
     template <vai::FixedString Name>
     void defineProfileTags(vai::ProfileTagger& tag) = delete;
@@ -147,6 +151,10 @@ struct DecodeNet : public vai::NeuralNet
         for (uint32_t step = 0; step < denoiseSteps; ++step)
             (*this)({ { "inActions", *action } }, { { "outActions", action } }, false);
     }
+
+    // One specialization per dtype name, in dtypes.h; selectDtypes<Name>() picks it.
+    template <vai::FixedString Name>
+    void tuneDtypes(vai::DtypeTuner& tune) = delete;
 
     // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
     template <vai::FixedString Name>

@@ -8,6 +8,7 @@ What the benches compare, and how, is in [README.md](README.md). The vAi benches
 | [VLA](#vla-benchmarks) | [vla.cpp](#vlacpp) | [setup-vlacpp.sh](#installation-1) | [GGUF](#model-download) |
 | [VLA](#vla-benchmarks) | [TensorRT Edge-LLM](#tensorrt-edge-llm) | [setup-trt-edge-llm.sh](#installation-2) | [TensorRT engines](#model-conversion-1) |
 | [VLA](#vla-benchmarks) | [MIGraphX](#migraphx) | [setup-migraphx.sh](#installation-3) | [FP16 ONNX bundle](#model-conversion-2) |
+| [VLA](#vla-benchmarks) | [OpenVINO](#openvino) | [export-openvino.sh](#installation-4) | [FP16 IR bundle](#model-conversion-3) |
 
 Each framework's setup script installs a pinned release into a user cache outside the repo (`~/.cache/vai/`), where CMake finds it with no extra flags. It installs nothing system-wide: install the **Prerequisites** in the framework's section first. `--uninstall` removes what it installed, and `--help` lists its paths and options. To use your own build of the pinned release instead, point the variable in the `Found by (CMake)` column of the README's Requirements at it.
 
@@ -271,4 +272,33 @@ Each checkpoint is exported to an FP16 ONNX bundle in `data/benchmarks/pi05/<siz
 ```bash
 ./benchmarks/pi05/scripts/export-migraphx.sh                            # constants folded, for the default MLIR GEMM path
 ./benchmarks/pi05/scripts/export-migraphx.sh -- --no-constant-folding   # for the hipBLASLt GEMM path
+```
+
+### OpenVINO
+
+#### Installation
+
+**Prerequisites**
+
+- Linux x86_64 with an Intel GPU and its OpenCL compute runtime (`intel-opencl-icd`), which OpenVINO's GPU plugin runs on
+- Python 3.12 (or `uv`) and a C++23 compiler, as for [the MIGraphX export](#model-conversion-2)
+
+OpenVINO needs no setup script of its own: the `openvino` pip package ships the C++ runtime and the CMake package the bench builds against. [pi05/scripts/export-openvino.sh](pi05/scripts/export-openvino.sh) installs `openvino==2026.5.1` into the export's Python environment, `~/.cache/vai/venv-pi05-export`, where CMake finds it with no flags; `-DOpenVINO_DIR=<site-packages>/openvino/cmake` names another OpenVINO 2026.5. Configure again after the export has installed it.
+
+OpenVINO loads its device plugins from its own library folder: run the bench with that folder, the one CMake prints, on `LD_LIBRARY_PATH`.
+
+#### Model conversion
+
+The checkpoint is exported to an FP16 IR bundle in `data/benchmarks/pi05/<size>/openvino/`: the vision tower, the prefix and one denoise step as three models with dynamic input shapes (cameras, prompt length, action chunk), which the bench compiles for its device when it starts and caches in the bundle's `cache/` folder.
+
+> [!NOTE]
+> Neither OpenVINO nor LeRobot provides a pi0.5 export for OpenVINO. The export and the prefill-then-steps loop the bench runs are this repo's own: [pi05/openvino/export-openvino.py](pi05/openvino/export-openvino.py) and [pi05/openvino/bench.cpp](pi05/openvino/bench.cpp). The OpenVINO results measure that implementation, not an official one.
+
+`export-openvino.py` takes LeRobot's pi0.5 model, split as the MIGraphX export splits it, and converts it with `openvino.convert_model`. No attention is masked, since every camera and prompt token is real, and the positions follow from the inputs' shapes. The rotary tables of every position and the AdaRMS condition of each denoise step are constants, computed in FP32 at export. Before anything is written it checks, in FP32, the split against LeRobot's own `sample_actions`, then the converted models on OpenVINO's CPU device, at the bench's shapes and at others; `metadata.json` records the errors. The IR is saved with FP16 weights.
+
+The script never overwrites a bundle: remove its files to export again.
+
+```bash
+./benchmarks/pi05/scripts/export-openvino.sh                                # environment + export + checks
+./benchmarks/pi05/scripts/export-openvino.sh -- --skip-openvino-check      # without the CPU check, which compiles the models a second time
 ```

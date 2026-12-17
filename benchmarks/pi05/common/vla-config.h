@@ -91,6 +91,7 @@ inline constexpr Comparison comparisons[] = {
     { "migraphx", &vlaConfigs::lerobotLibero },
     { "trt", &vlaConfigs::lerobotLibero },
     { "vlacpp", &vlaConfigs::lerobotLibero },
+    { "openvino", &vlaConfigs::lerobotLibero },
 };
 
 
@@ -112,7 +113,7 @@ struct ImageFormat
     float min, max;   // the range pixels are normalized to
 };
 
-inline constexpr ImageFormat signedCHW{ ImageLayout::CHW, -1.0f, 1.0f };   // SigLIP's input: vAi, MIGraphX, Edge-LLM
+inline constexpr ImageFormat signedCHW{ ImageLayout::CHW, -1.0f, 1.0f };   // SigLIP's input: vAi, MIGraphX, Edge-LLM, OpenVINO
 inline constexpr ImageFormat unitHWC{ ImageLayout::HWC, 0.0f, 1.0f };      // raw RGB, which vla.cpp normalizes itself
 
 

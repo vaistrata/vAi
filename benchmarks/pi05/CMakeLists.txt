@@ -340,4 +340,54 @@ else()
                    "For it run benchmarks/scripts/setup-trt-edge-llm.sh, or point TensorRTEdgeLLM_ROOT at the install it makes.")
 endif()
 unset(_edgellmVersion)
+
+################################################################################
+# OpenVINO
+################################################################################
+# Optional. Found by OpenVINO_DIR: the cmake/ folder of an OpenVINO install, or of the
+# openvino pip package (<site-packages>/openvino/cmake), which ships the C++ runtime too;
+# scripts/export-openvino.sh installs one in its environment, used unless OpenVINO_DIR names
+# another. The bench runs the bundle openvino/export-openvino.py writes; see benchmarks/SETUP.md.
+if(NOT DEFINED OpenVINO_DIR AND NOT DEFINED ENV{OpenVINO_DIR})
+    file(GLOB _openvinoPip "${_benchCache}/venv-pi05-export/lib/python3*/site-packages/openvino/cmake")
+    if(_openvinoPip)
+        list(GET _openvinoPip 0 OpenVINO_DIR)
+    endif()
+    unset(_openvinoPip)
+endif()
+find_package(OpenVINO QUIET COMPONENTS Runtime)
+
+if(OpenVINO_FOUND AND (OpenVINO_VERSION VERSION_LESS 2026.5 OR OpenVINO_VERSION VERSION_GREATER_EQUAL 2026.6))
+    # The bench's numbers are recorded against this release, and the export checks it too.
+    message(WARNING "[vAi-bench] OpenVINO ${OpenVINO_VERSION} at ${OpenVINO_DIR} != pinned 2026.5: "
+                    "skipping bench-pi05-openvino. Point OpenVINO_DIR at a 2026.5 install.")
+elseif(OpenVINO_FOUND)
+    message(STATUS "[vAi-bench] OpenVINO found: ${OpenVINO_DIR} (${OpenVINO_VERSION})")
+
+    add_executable(bench-pi05-openvino
+        openvino/bench.cpp
+    )
+    bench_pi05_configure_target(bench-pi05-openvino)
+    target_link_libraries(bench-pi05-openvino PRIVATE
+        openvino::runtime
+    )
+
+    # OpenVINO loads its device plugins from the folder of its own library, so the bench
+    # runs with that folder on the library path rather than with copies next to it.
+    get_target_property(_openvinoLibrary openvino::runtime IMPORTED_LOCATION_RELEASE)
+    if(_openvinoLibrary)
+        get_filename_component(_openvinoLibDir "${_openvinoLibrary}" DIRECTORY)
+        if(WIN32)   # an imported DLL's location is the DLL, not its import library
+            message(STATUS "[vAi-bench] bench-pi05-openvino runs with ${_openvinoLibDir} on PATH")
+        else()
+            message(STATUS "[vAi-bench] bench-pi05-openvino runs with ${_openvinoLibDir} on LD_LIBRARY_PATH")
+        endif()
+    endif()
+    unset(_openvinoLibrary)
+    unset(_openvinoLibDir)
+else()
+    message(STATUS "[vAi-bench] OpenVINO not found, skipping bench-pi05-openvino. "
+                   "Run benchmarks/pi05/scripts/export-openvino.sh, or point OpenVINO_DIR at an "
+                   "OpenVINO 2026.5 install's cmake/ folder (see benchmarks/SETUP.md).")
+endif()
 unset(_benchCache)
