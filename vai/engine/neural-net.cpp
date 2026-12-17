@@ -479,10 +479,14 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
                     auto dstIt = destinations.find(&slot);
                     Tensor* dst = (dstIt == destinations.end()) ? nullptr : dstIt->second;
 
-                    if (dst && dst->gpuBufferBound() && dst->baseOffset() == 0 &&
-                        dst->dtype() == tensor.dtype() &&
-                        dst->buffer().buffer.size() >= byteSize)
+                    if (dst && dst->gpuBufferBound() && dst->dtype() == tensor.dtype() &&
+                        (dst->baseOffset() == 0 || !isQuantized(dst->dtype())) &&
+                        dst->byteOffset() % device_.minStorageBufferOffsetAlignment() == 0 &&
+                        dst->byteOffset() + byteSize <= dst->buffer().buffer.size())
+                    {
                         tensor.data_ = dst->data_;
+                        tensor.baseOffset_ = dst->baseOffset_;
+                    }
                     else
                         tensor.bindBuffer(bufferPool_->requestBuffer(
                             eva::BUFFER_USAGE::STORAGE_BUFFER
