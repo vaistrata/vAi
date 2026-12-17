@@ -2877,7 +2877,8 @@ inline Xe3Pick xe3LinearPick(uint32_t M, uint32_t K, uint32_t N, bool padOk, boo
     constexpr double halfGrid = 0.95;    // score factor per axis with 2 subgroups instead of 4
     constexpr double tileMinK = 16.0;    // a tile needs uM * uN <= K / 16
     constexpr uint32_t longK = 8192;     // from here on I and W no longer fit the caches
-    constexpr double long54Gain = 1.2;   // 5 x 4 in 8 x 4 subgroups when K >= longK and no split is needed
+    constexpr double longGain = 1.2;     // the long-K tile in 8 x 4 subgroups when K >= longK and no split is needed
+    constexpr uint32_t long34MinM = 448; // the long-K tile is 3 x 4 from this M on, 5 x 4 below
 
     auto ceilPow2 = [](uint32_t x) {
         uint32_t p = 1;
@@ -2898,13 +2899,13 @@ inline Xe3Pick xe3LinearPick(uint32_t M, uint32_t K, uint32_t N, bool padOk, boo
     {
         if (!t.searched || double(t.uM * t.uN) > std::max(1.0, K / tileMinK))
             continue;
-        const bool long54 = t.uM == 5u && t.uN == 4u && K >= longK;
+        const bool longTile = t.uM == (M >= long34MinM ? 3u : 5u) && t.uN == 4u && K >= longK;
         const Grid grids[] = {
-            { 8, 4, long54Gain }, { 4, 4, 1.0 }, { 4, 2, halfGrid }, { 2, 4, halfGrid }, { 2, 2, halfGrid * halfGrid }
+            { 8, 4, longGain }, { 4, 4, 1.0 }, { 4, 2, halfGrid }, { 2, 4, halfGrid }, { 2, 2, halfGrid * halfGrid }
         };
         uint32_t seen[5][2];
         uint32_t seenCount = 0;
-        for (uint32_t g = long54 ? 0u : 1u; g < 5u; ++g)
+        for (uint32_t g = longTile ? 0u : 1u; g < 5u; ++g)
         {
             // No more subgroups than the problem has tiles.
             const uint32_t sm = std::min(grids[g].sgM, ceilPow2(CEIL_DIV(M, 8u * t.uM)));
@@ -2968,12 +2969,19 @@ inline Xe3Pick xe3LinearPick(uint32_t M, uint32_t K, uint32_t N, bool padOk, boo
             if (bSm == 8u)
                 p.kUnroll = 1;   // the long-K choice runs best with kUnroll 1
         }
-        else if (K >= 16384u && bSm >= 2u && bSplit == 1u)
+        else if (K >= 16384u && bSm == 4u && bSplit == 1u)
         {
             p.kUnroll = 1;
-            p.skew = (bSm >= 4u) ? 2u : 1u;
-            p.smod = (bSm >= 4u) ? 4u : 0u;
+            p.skew = 2;
+            p.smod = 4;
         }
+    }
+    // 8 rows of subgroups collide at any long K.
+    if (bSm == 8u && p.padI == 0u)
+    {
+        p.kUnroll = 1;
+        p.skew = 2;
+        p.smod = 4;
     }
     return p;
 }
