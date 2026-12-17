@@ -59,15 +59,18 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     };
     // Gemma stores the RMS scale centered on zero. The kernel scales by scale as
     // it is, so the +1 is folded in here — once, at load.
-    auto loadRMSNorm = [&](auto& rn, const std::string& wKey) {
+    auto rmsScale = [&](const std::string& wKey) {
         vai::Tensor centered(ckpt[wKey], vai::Dtype::Fp32);
         const float* src = static_cast<const float*>(centered.hostData());
 
         std::vector<float> scale(src, src + centered.numElements());
         for (float& value : scale)
             value += 1.0f;
-
-        rn["scale"] = vai::Tensor(centered.shape(), normDt).setFloats(std::move(scale));
+        return scale;
+    };
+    auto loadRMSNorm = [&](auto& rn, const std::string& wKey) {
+        std::vector<float> scale = rmsScale(wKey);
+        rn["scale"] = vai::Tensor({ uint32_t(scale.size()) }, normDt).setFloats(std::move(scale));
     };
 
     // Vision encoder and multimodal projector, only in the VLM checkpoints
@@ -101,9 +104,12 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
             loadLayerNorm(block.norm1, prefix + "layer_norm1");
             loadLayerNorm(block.norm2, prefix + "layer_norm2");
-            loadLin(block.mhAttn.projQ, prefix + "self_attn.q_proj");
-            loadLin(block.mhAttn.projK, prefix + "self_attn.k_proj");
-            loadLin(block.mhAttn.projV, prefix + "self_attn.v_proj");
+            for (const char* param : { "weight", "bias" })
+                block.mhAttn.projQKV[param] = vai::concat(
+                    { ckpt[prefix + "self_attn.q_proj." + param],
+                      ckpt[prefix + "self_attn.k_proj." + param],
+                      ckpt[prefix + "self_attn.v_proj." + param] },
+                    wDt);
             loadLin(block.mhAttn.projOut, prefix + "self_attn.out_proj");
             loadLin(block.ffn.fc1, prefix + "mlp.fc1");
             loadLin(block.ffn.fc2, prefix + "mlp.fc2");
@@ -139,15 +145,29 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         loadRMSNorm(block.norm3, prefix + "pre_feedforward_layernorm.weight");
         loadRMSNorm(block.norm4, prefix + "post_feedforward_layernorm.weight");
 
-        // Self attention projections
-        loadLinNoBias(block.mhAttn.projQ, prefix + "self_attn.q_proj");
-        loadLinNoBias(block.mhAttn.projK, prefix + "self_attn.k_proj");
-        loadLinNoBias(block.mhAttn.projV, prefix + "self_attn.v_proj");
+        // Self attention projections. Q, K and V are one projection here, their
+        // rows stacked in that order.
+        block.mhAttn.projQKV["weight"] = vai::concat(
+            { ckpt[prefix + "self_attn.q_proj.weight"],
+              ckpt[prefix + "self_attn.k_proj.weight"],
+              ckpt[prefix + "self_attn.v_proj.weight"] },
+            wDt);
         loadLinNoBias(block.mhAttn.projOut, prefix + "self_attn.o_proj");
 
-        // Per-head Q/K norms
-        loadRMSNorm(*block.mhAttn.normQ, prefix + "self_attn.q_norm.weight");
-        loadRMSNorm(*block.mhAttn.normK, prefix + "self_attn.k_norm.weight");
+        // One QK norm over Q's heads then K's, a scale row for each head: q_norm's
+        // Hq times, then k_norm's Hkv times.
+        {
+            auto& attn = block.mhAttn;
+            const std::vector<float> q = rmsScale(prefix + "self_attn.q_norm.weight");
+            const std::vector<float> k = rmsScale(prefix + "self_attn.k_norm.weight");
+            std::vector<float> scale;
+            for (uint32_t h = 0; h < attn.Hq + attn.Hkv; ++h)
+            {
+                const std::vector<float>& row = h < attn.Hq ? q : k;
+                scale.insert(scale.end(), row.begin(), row.end());
+            }
+            (*attn.normQK)["scale"] = vai::Tensor({ attn.Hq + attn.Hkv, attn.Dh }, normDt).setFloats(std::move(scale));
+        }
 
         // FFN projections (GeGLU).
         //

@@ -46,7 +46,7 @@ cmake --build build --target demo-whisper --config Release
 
 `whisper::Net`은 `group::Encoder`와 `group::Decoder` 두 그룹으로 만든 `NeuralNet` 하나입니다. 인코더는 30초 구간마다 한 번, 디코더는 토큰마다 한 번 실행됩니다. 호출마다 한쪽의 입력만 넣으므로 그쪽만 실행됩니다. 인코더의 cross K / V는 출력으로 나온 뒤 디코더의 입력으로 다시 들어가므로 GPU에 그대로 남습니다.
 
-- **인코더**: `Conv1d(k=3, pad=1)`는 `[numMels, 1, 3000]` 이미지에 대한 2D `Convolution`으로 실행합니다. 로더는 각 1D 가중치를 3x3 가중치의 가운데 행에 놓고 나머지 행은 0으로 채웁니다. 블록은 `vai::group::Transformer<Classic, Separate>`이고, 값이 모두 0인 causal 마스크를 써서 양방향으로 동작합니다. 각 디코더 레이어의 cross K / V 프로젝션은 인코더 출력으로 계산합니다.
+- **인코더**: `Conv1d(k=3, pad=1)`는 `[numMels, 1, 3000]` 이미지에 대한 2D `Convolution`으로 실행합니다. 로더는 각 1D 가중치를 3x3 가중치의 가운데 행에 놓고 나머지 행은 0으로 채웁니다. 블록은 `vai::group::Transformer<Classic, Fused>`이고, 값이 모두 0인 causal 마스크를 써서 양방향으로 동작합니다. 각 디코더 레이어의 cross K / V 프로젝션은 인코더 출력으로 계산합니다.
 - **디코더**: 각 레이어는 KV 캐시를 쓰는 causal self-attention, 인코더의 K / V에 대한 cross-attention, MLP 순으로 이어집니다. cross-attention은 KV 캐시와 causal 마스크가 없는 `vai::node::Attention`입니다. K / V의 길이는 인코더 길이(1500)이고 모든 query가 그 전체를 참조합니다.
 - **누적**: `Linear`는 기본적으로 FP32로 누적합니다. Whisper는 활성값의 이상치 때문에 FP16으로 합산하면 정확도가 떨어지지만, 기본값이 FP32이므로 따로 설정하지 않아도 됩니다.
 

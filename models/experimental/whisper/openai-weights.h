@@ -17,6 +17,7 @@
 
 #include "net.h"
 #include "vai/engine/weights.h"
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,20 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         lin["weight"] = vai::Tensor(ckpt[key + ".weight"], wDt);
         if (ckpt.contains(key + ".bias"))
             lin["bias"] = vai::Tensor(ckpt[key + ".bias"], wDt);
+    };
+
+    // q_proj, k_proj and v_proj as one projection, their rows stacked in that order.
+    // k_proj ships no bias, so K's third of the bias is zero.
+    auto loadQkv = [&](vai::node::Linear& lin, const std::string& key) {
+        lin["weight"] = vai::concat(
+            { ckpt[key + ".q_proj.weight"], ckpt[key + ".k_proj.weight"], ckpt[key + ".v_proj.weight"] }, wDt);
+        vai::Tensor q(ckpt[key + ".q_proj.bias"], vai::Dtype::Fp32);
+        vai::Tensor v(ckpt[key + ".v_proj.bias"], vai::Dtype::Fp32);
+        const uint32_t D = q.numElements();
+        std::vector<float> bias(3 * size_t(D), 0.0f);
+        std::copy_n(static_cast<const float*>(q.hostData()), D, bias.begin());
+        std::copy_n(static_cast<const float*>(v.hostData()), D, bias.begin() + 2 * D);
+        lin["bias"] = vai::Tensor({ 3 * D }, wDt).setFloats(std::move(bias));
     };
 
     auto loadLN = [&](auto& ln, const std::string& key) {
@@ -72,9 +87,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         auto& block = enc.transformer.blocks[i];
 
         loadLN(block.norm1, prefix + "self_attn_layer_norm");
-        loadLin(block.mhAttn.projQ, prefix + "self_attn.q_proj");
-        loadLin(block.mhAttn.projK, prefix + "self_attn.k_proj");
-        loadLin(block.mhAttn.projV, prefix + "self_attn.v_proj");
+        loadQkv(block.mhAttn.projQKV, prefix + "self_attn");
         loadLin(block.mhAttn.projOut, prefix + "self_attn.out_proj");
 
         loadLN(block.norm2, prefix + "final_layer_norm");
@@ -95,9 +108,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         auto& layer = dec.layers[i];
 
         loadLN(layer.selfNorm, prefix + "self_attn_layer_norm");
-        loadLin(layer.selfAttn.projQ, prefix + "self_attn.q_proj");
-        loadLin(layer.selfAttn.projK, prefix + "self_attn.k_proj");
-        loadLin(layer.selfAttn.projV, prefix + "self_attn.v_proj");
+        loadQkv(layer.selfAttn.projQKV, prefix + "self_attn");
         loadLin(layer.selfAttn.projOut, prefix + "self_attn.out_proj");
 
         loadLN(layer.crossNorm, prefix + "encoder_attn_layer_norm");

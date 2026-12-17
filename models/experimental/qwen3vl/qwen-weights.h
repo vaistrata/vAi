@@ -122,15 +122,23 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         loadRMSNorm(block.norm1, prefix + "input_layernorm.weight");
         loadRMSNorm(block.norm2, prefix + "post_attention_layernorm.weight");
 
-        // Self attention projections
-        loadLinNoBias(block.mhAttn.projQ, prefix + "self_attn.q_proj");
-        loadLinNoBias(block.mhAttn.projK, prefix + "self_attn.k_proj");
-        loadLinNoBias(block.mhAttn.projV, prefix + "self_attn.v_proj");
+        // Self attention projections. Q, K and V are one projection here, their
+        // rows stacked in that order.
+        block.mhAttn.projQKV["weight"] = vai::concat(
+            { ckpt[prefix + "self_attn.q_proj.weight"],
+              ckpt[prefix + "self_attn.k_proj.weight"],
+              ckpt[prefix + "self_attn.v_proj.weight"] },
+            wDt);
         loadLinNoBias(block.mhAttn.projOut, prefix + "self_attn.o_proj");
 
-        // Per-head Q/K norms
-        loadRMSNorm(*block.mhAttn.normQ, prefix + "self_attn.q_norm.weight");
-        loadRMSNorm(*block.mhAttn.normK, prefix + "self_attn.k_norm.weight");
+        // One QK norm over Q's heads then K's, a scale row for each head: q_norm's
+        // Hq times, then k_norm's Hkv times.
+        {
+            auto& attn = block.mhAttn;
+            std::vector<vai::SafetensorRef> scales(attn.Hq, ckpt[prefix + "self_attn.q_norm.weight"]);
+            scales.insert(scales.end(), attn.Hkv, ckpt[prefix + "self_attn.k_norm.weight"]);
+            (*attn.normQK)["scale"] = vai::concat(scales, normDt).reshape({ attn.Hq + attn.Hkv, attn.Dh });
+        }
 
         // FFN projections (SwiGLU). gate and value are one projection here, so
         // their rows are stacked — gate first, the half GatedMul activates.

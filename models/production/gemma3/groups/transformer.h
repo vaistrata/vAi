@@ -38,7 +38,7 @@ struct TransformerBlock : public vai::NodeGroup
 {
     vai::node::Identity input;
     vai::node::RmsNorm norm1;
-    vai::group::MultiHeadAttention<> mhAttn;
+    vai::group::MultiHeadAttention<vai::QkvLayout::Fused> mhAttn;
     vai::node::RmsNorm norm2;
     std::optional<vai::node::Slice> lastRow;
     std::optional<vai::node::Gate> gate;

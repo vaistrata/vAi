@@ -109,16 +109,20 @@ Instead of a separate `Add`, the last projection of each sublayer takes the resi
 
 #### MultiHeadAttention
 
+Q, K, and V are computed with a single projection, `projQKV`. `attn` reads Q, and `cacheMgr` K and V, where each sits in the projection's token rows.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 - **`encoder`**: Q, K and V all have 16 heads. It has neither RoPE nor a KV cache, so `cacheMgr` is not created.
 - **`decoder`**: with GQA, 8 query heads share 1 K/V head. RoPE (base 10,000) applies only to Q and K.
 
-Neither uses QK normalization, so `normQ` and `normK` are not created. `projOut` receives the block residual through `shift` and adds it to the projection result.
+Neither uses QK normalization, so `normQK` is not created and `qkv` is `splitHeads`. `projOut` receives the block residual through `shift` and adds it to the projection result.
 
 `Rope` shares the KV cache token counter, so rotation uses the cumulative absolute position even during decode steps, rather than the offset within the current forward pass.
 

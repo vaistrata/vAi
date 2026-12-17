@@ -9,7 +9,7 @@
 
 namespace model::experimental::qwen3vl::group {
 
-using TransformerBlock = vai::group::TransformerBlock<vai::TransformerType::Default, vai::QkvLayout::Separate>;
+using TransformerBlock = vai::group::TransformerBlock<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 
 
 /////////////////////////////////////////////////////////////////////////////////////////

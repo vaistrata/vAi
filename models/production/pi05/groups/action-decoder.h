@@ -36,7 +36,7 @@ struct ActionTransformerBlock : public vai::NodeGroup
     vai::node::Identity cond;
     std::array<vai::node::Slice, 6> condRows;   // [scale1], [shift1], [g1], [scale2], [shift2], [g2]
     vai::node::RmsNorm norm1;
-    vai::group::MultiHeadAttention<> mhAttn;
+    vai::group::MultiHeadAttention<vai::QkvLayout::Fused> mhAttn;
     vai::node::RmsNorm norm2;
     vai::group::GatedFeedForward ffn;
 

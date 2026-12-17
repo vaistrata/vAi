@@ -242,9 +242,7 @@ inline void Net::tuneDtypes<"base">(vai::DtypeTuner& tune)
 
     for (auto& b : encoder.transformer.blocks)
     {
-        fp32(b.mhAttn.projQ);
-        fp32(b.mhAttn.projK);
-        fp32(b.mhAttn.projV);
+        fp32(b.mhAttn.projQKV);
         fp32(b.mhAttn.projOut);
         fp32(b.ffn.fc1);
         fp32(b.ffn.fc2);
@@ -256,9 +254,7 @@ inline void Net::tuneDtypes<"base">(vai::DtypeTuner& tune)
     }
     for (auto& b : decoder.layers)
     {
-        fp32(b.selfAttn.projQ);
-        fp32(b.selfAttn.projK);
-        fp32(b.selfAttn.projV);
+        fp32(b.selfAttn.projQKV);
         fp32(b.selfAttn.projOut);
         fp32(b.crossQ);
         fp32(b.crossOut);

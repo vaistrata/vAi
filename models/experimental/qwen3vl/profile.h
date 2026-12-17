@@ -58,14 +58,9 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     for (auto& b : decoder.blocks)
     {
         tag(b.norm1, "Text.RmsNorm");
-        tag(b.mhAttn.projQ, lin("Text", D, Dq));
-        tag(b.mhAttn.projK, lin("Text", D, Dkv));
-        tag(b.mhAttn.projV, lin("Text", D, Dkv));
-        if (b.mhAttn.normQ && b.mhAttn.normK)
-        {
-            tag(*b.mhAttn.normQ, "Text.RmsNorm.QK");
-            tag(*b.mhAttn.normK, "Text.RmsNorm.QK");
-        }
+        tag(b.mhAttn.projQKV, lin("Text", D, Dq + 2 * Dkv));
+        if (b.mhAttn.normQK)
+            tag(*b.mhAttn.normQK, "Text.RmsNorm.QK");
         if (b.mhAttn.cacheMgr)
             tag(*b.mhAttn.cacheMgr, "Text.CacheManager");
         tag(b.mhAttn.attn, "Text.Attn");

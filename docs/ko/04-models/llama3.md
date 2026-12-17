@@ -89,13 +89,17 @@ input - "shift"/mhAttn - lastRow - gate/"then" - "shift"/ffn;
 
 GQA를 쓰기 때문에 K와 V는 쿼리보다 적은 수의 헤드로 투영됩니다(`H == 32`, `Hkv == 8`). RoPE는 Q와 K에만 적용되고 V는 그대로 통과합니다.
 
+Q, K, V를 `{D, (H + 2·Hkv)·Dh}` 투영 하나로 계산합니다. `attn`은 Q를, `cacheMgr`는 K와 V를 투영 결과의 토큰 행에서 각자 놓인 자리 그대로 읽습니다.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-`normQ`와 `normK`는 QK 정규화를 쓰는 모델에서만 생기는 `optional` 멤버이고, Llama 3에서는 생기지 않습니다.
+`normQK`는 Q와 K의 헤드를 제자리에서 RMS 정규화하는 `optional` 멤버입니다. Llama 3는 QK 정규화를 쓰지 않으므로 생기지 않고, `qkv`는 `splitHeads`입니다.
 
 `projOut`이 블록의 잔차를 `shift`로 받아 투영 결과에 더합니다.
 

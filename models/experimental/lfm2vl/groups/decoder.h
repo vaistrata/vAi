@@ -27,7 +27,7 @@ constexpr bool isGlobalBlock(uint64_t attentionBlocks, uint32_t block)
 
 // The decoder's attention blocks are a plain RMSNorm / SwiGLU block with per-head
 // Q / K norm and RoPE.
-using AttentionBlock = vai::group::TransformerBlock<vai::TransformerType::Default>;
+using AttentionBlock = vai::group::TransformerBlock<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
