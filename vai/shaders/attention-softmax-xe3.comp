@@ -4,7 +4,7 @@
 
      S [M, ld] fp32: Q K^T against every key row, products of productRows
                      rows; row m of a product holds token t0 + m / perToken
-     P [M, ld] fp16: exp(scale * (S - row max)) over the keys the query may
+     P [M, ld] fp16: P_SCALE * exp(scale * (S - row max)) over the keys the query may
                      read, [keyStart, keyEnd), 0 elsewhere
      L [M] fp32:     1 / the row's sum of P as stored, which the P V product
                      applies to its output row (linear-cm-xe3's oScale)
@@ -46,6 +46,10 @@ layout(push_constant) uniform PushConstants {
     uint perToken;      // a product's rows of one token
     uint t0;            // the chunk's first token
 };
+
+// P runs from 0 to P_SCALE, not to 1: the small weights of a peaked row stay normal fp16 numbers. L, the
+// sum of P as stored, takes the factor out again.
+const float P_SCALE = 16384.0;
 
 #define CAUSAL_MASK_BINDING 3
 #include "common/causal_mask.h"
@@ -93,7 +97,7 @@ void main()
             const uint q = lane + i * 16u;
             if (q >= quads) continue;
             // A quad out of the range holds -3e38 against a finite maximum: exp gives 0.
-            const f16vec4 e = f16vec4(exp((sv[i] - mxh) * scale));
+            const f16vec4 e = f16vec4(exp((sv[i] - mxh) * scale) * P_SCALE);
             const vec4 ef = vec4(e);
             sumh += (ef.x + ef.y) + (ef.z + ef.w);
             bP[q0 + q] = e;
@@ -123,7 +127,7 @@ void main()
         if (c.w >= first && c.x < last)
         {
             const bvec4 in4 = inRange(c, first, last);
-            e = f16vec4(mix(vec4(0.0), exp((bS[q0 + q] - mx) * scale), in4));
+            e = f16vec4(mix(vec4(0.0), exp((bS[q0 + q] - mx) * scale) * P_SCALE, in4));
             const vec4 ef = vec4(e);
             sum += (ef.x + ef.y) + (ef.z + ef.w);
         }
