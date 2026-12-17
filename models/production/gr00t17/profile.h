@@ -4,6 +4,7 @@
 #include "net.h"
 #include <cstdint>
 #include <string>
+#include <variant>
 
 namespace model::production::gr00t17 {
 
@@ -105,20 +106,19 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     for (auto& b : actionDiT.blocks)
     {
         tag(b.norm1, "Action.LayerNorm");
-        if (b.selfAttn)
+        if (auto* self = std::get_if<group::ActionDiTBlock::SelfAttention>(&b.attn))
         {
-            tag(b.selfAttn->projQKV, lin("Action", Da, 3 * Da));
-            if (b.selfAttn->cacheMgr)
-                tag(*b.selfAttn->cacheMgr, "Action.CacheManager");
-            tag(b.selfAttn->attn, "Action.Attn");
-            tag(b.selfAttn->projOut, lin("Action", Da, Da));
+            tag(self->projQKV, lin("Action", Da, 3 * Da));
+            if (self->cacheMgr)
+                tag(*self->cacheMgr, "Action.CacheManager");
+            tag(self->attn, "Action.Attn");
+            tag(self->projOut, lin("Action", Da, Da));
         }
-        else if (b.crossAttn)
+        else if (auto* cross = std::get_if<group::CrossAttention>(&b.attn))
         {
-            auto& cross = *b.crossAttn;
-            tag(cross.projQ, lin("Action", Da, Da));
-            tag(cross.attn, "Action.CrossAttn");
-            tag(cross.projOut, lin("Action", Da, Da));
+            tag(cross->projQ, lin("Action", Da, Da));
+            tag(cross->attn, "Action.CrossAttn");
+            tag(cross->projOut, lin("Action", Da, Da));
         }
         tag(b.norm3, "Action.LayerNorm");
         tag(b.ffn.fc1, lin("Action", Da, Daff));
