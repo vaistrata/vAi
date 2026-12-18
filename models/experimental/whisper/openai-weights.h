@@ -49,7 +49,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         const uint32_t D = q.numElements();
         std::vector<float> bias(3 * size_t(D), 0.0f);
         std::copy_n(static_cast<const float*>(q.hostData()), D, bias.begin());
-        std::copy_n(static_cast<const float*>(v.hostData()), D, bias.begin() + 2 * D);
+        std::copy_n(static_cast<const float*>(v.hostData()), D, bias.begin() + 2 * size_t(D));
         lin["bias"] = vai::Tensor({ 3 * D }, wDt).setFloats(std::move(bias));
     };
 
