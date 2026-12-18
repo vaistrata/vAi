@@ -156,8 +156,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
         // One QK norm over Q's heads then K's, a scale row for each head: q_norm's
         // Hq times, then k_norm's Hkv times.
+        if (auto& attn = block.mhAttn; attn.normQK)
         {
-            auto& attn = block.mhAttn;
             const std::vector<float> q = rmsScale(prefix + "self_attn.q_norm.weight");
             const std::vector<float> k = rmsScale(prefix + "self_attn.k_norm.weight");
             std::vector<float> scale;
