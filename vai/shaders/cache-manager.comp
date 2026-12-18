@@ -10,6 +10,9 @@
    [B, rows, heads, Dh]: the attention's layout. rows are the cache's, or Tkv
    with noCache; B is 1 with a cache. All are fp32 or fp16 through
    same-binding aliases; the rotation is fp32.
+ - A cache's dtypeO may be quantized (int8 quants, quantize_io.h): a workgroup
+   gathers its dims of K and V in shared memory, where each scale's lie whole, and
+   each thread quantizes a word of them (writeQuants).
  - startPos is the uint where this forward writes, read at dispatch time.
    endPos is the uint the attention reads; it may be startPos itself, and then
    the write is the advance.
@@ -28,6 +31,7 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_16bit_storage : require
 #include "common/spec_constants.h"
+#include "common/quantize_io.h"
 
 layout(local_size_x = 64) in;
 
@@ -46,6 +50,8 @@ layout(set = 0, binding = 2) buffer KC_BUF_F32 { float bKc_f32[]; };   // Kc, th
 layout(set = 0, binding = 2) buffer KC_BUF_F16 { float16_t bKc_f16[]; };
 layout(set = 0, binding = 3) buffer VC_BUF_F32 { float bVc_f32[]; };   // Vc, likewise
 layout(set = 0, binding = 3) buffer VC_BUF_F16 { float16_t bVc_f16[]; };
+layout(set = 0, binding = 2) buffer KC_BUF_I32 { int bKc_i32[]; };     // a quantized cache's quants; its scales through *_BUF_F16
+layout(set = 0, binding = 3) buffer VC_BUF_I32 { int bVc_i32[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 4) uniform START_POS { uint startPos; };
 layout(set = 0, binding = 5) buffer END_POS { uint endPos; };
@@ -74,6 +80,54 @@ int ropeStartPos() { return int(startPos); }
 #define ROPE_BINDING_START 7
 #include "common/rope_mixin.h"
 
+// A quantized cache: the workgroup's dims of K, then of V, 128 each at most. Its pairs' low
+// elements lead, the high ones follow.
+shared float sDims[IS_QUANTIZED(dtypeO) ? 256u : 1u];
+
+// This thread's word, four dims of K or of V, into the row at element `dst`. The dims its scale
+// covers are all in sDims (the host checks), as far from their first as in the row.
+void writeQuants(uint dst, uint halfDh)
+{
+    const uint tid = gl_LocalInvocationIndex, first = gl_WorkGroupID.x * 64u, run = min(halfDh, 64u);
+    const bool isV = tid >= 32u;
+    const uint u = 4u * (tid & 31u), dims = isV ? 128u : 0u;
+    const bool high = u >= run;
+    const uint pair = first + (high ? u - run : u);
+    if (u >= 2u * run || pair >= halfDh)
+        return;
+    const uint e = dst + (high ? pair + halfDh : pair);
+
+    const uint base = dims + u / PER_SCALE(dtypeO) * PER_SCALE(dtypeO);   // the first dim of this word's scale
+    float lo = 0.0, hi = 0.0;
+    for (uint i = 0u; i < PER_SCALE(dtypeO); ++i)
+    {
+        lo = min(lo, sDims[base + i]);
+        hi = max(hi, sDims[base + i]);
+    }
+
+    // As vai/engine/quantize.cpp; precise as in quantize.comp.
+    precise float s  = HAS_OFFSET(dtypeO) ? (hi - lo) / 255.0 : max(-lo, hi) / 127.0;
+    precise float is = (s != 0.0) ? 1.0 / s : 0.0;
+    const vec4 x = vec4(sDims[dims + u], sDims[dims + u + 1u], sDims[dims + u + 2u], sDims[dims + u + 3u]);
+    const ivec4 q = HAS_OFFSET(dtypeO) ? min(ivec4((x - lo) * is + 0.5), 255) - 128 : ivec4(roundEven(x * is));
+
+    const bool first4 = u % PER_SCALE(dtypeO) == 0u;   // the first word under a scale brings it
+    if (isV)
+    {
+        const uint at = SCALE_INDEX(dtypeO, bVc_f16, rows * heads, Dh, e);
+        bVc_i32[e >> 2] = PACK_4I8(q);
+        if (first4)                       bVc_f16[at] = float16_t(s);
+        if (first4 && HAS_OFFSET(dtypeO)) bVc_f16[at + 1u] = float16_t(lo + 128.0 * s);
+    }
+    else
+    {
+        const uint at = SCALE_INDEX(dtypeO, bKc_f16, rows * heads, Dh, e);
+        bKc_i32[e >> 2] = PACK_4I8(q);
+        if (first4)                       bKc_f16[at] = float16_t(s);
+        if (first4 && HAS_OFFSET(dtypeO)) bKc_f16[at + 1u] = float16_t(lo + 128.0 * s);
+    }
+}
+
 void main()
 {
     uint d = gl_GlobalInvocationID.x;   // pair index
@@ -91,10 +145,21 @@ void main()
         uint dst = (headFirst != 0u) ? (z * rows + row) * Dh : ((b * rows + row) * heads + h) * Dh;
 
         vec2 x = ropeTurn(vec2(readK(kSrc + d), readK(kSrc + d + halfDh)), r, d, halfDh, gridW);
-        writeKc(dst + d, x.x);
-        writeKc(dst + d + halfDh, x.y);
-        writeVc(dst + d, readV(vSrc + d));
-        writeVc(dst + d + halfDh, readV(vSrc + d + halfDh));
+        if (IS_QUANTIZED(dtypeO))
+        {
+            const uint low = gl_LocalInvocationIndex, high = low + min(halfDh, 64u);
+            sDims[low] = x.x;
+            sDims[high] = x.y;
+            sDims[128u + low] = readV(vSrc + d);
+            sDims[128u + high] = readV(vSrc + d + halfDh);
+        }
+        else
+        {
+            writeKc(dst + d, x.x);
+            writeKc(dst + d + halfDh, x.y);
+            writeVc(dst + d, readV(vSrc + d));
+            writeVc(dst + d + halfDh, readV(vSrc + d + halfDh));
+        }
     }
     else if (noCache == 0u && d < halfDh && r < Tkv + zeroRows)
     {
@@ -105,6 +170,13 @@ void main()
             writeVc(dst + d, 0.0);
             writeVc(dst + d + halfDh, 0.0);
         }
+    }
+
+    if (IS_QUANTIZED(dtypeO))
+    {
+        barrier();
+        const uint row = (ring != 0u) ? (c + r) % rows : c + r;   // every row is one of K / V here: no zeroed tail
+        writeQuants((headFirst != 0u) ? (h * rows + row) * Dh : (row * heads + h) * Dh, halfDh);
     }
 
     if (noCache != 0u)

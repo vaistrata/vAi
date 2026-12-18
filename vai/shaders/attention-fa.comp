@@ -5,7 +5,8 @@
      O[nq, h, dh] = sum_j softmax(Q[h, nq] · K(h/groupSize, j) * scale)[j] * V(h/groupSize, j, dh)
 
      O is token-major [B, Tq, Hq, Dh]; O (dtypeO), Q (dtypeI) and K / V (dtypeKV)
-     are fp32 or fp16 through same-binding vec4 aliases. Softmax state is fp32;
+     are fp32 or fp16 through same-binding vec4 aliases, K / V also quantized
+     (common/quantize_io.h), dequantized as read. Softmax state is fp32;
      the O accumulator follows accF16.
 
  Q is token-major, its token rows qStride apart (Hq * Dh, or more when Q sits
@@ -64,6 +65,7 @@
 // packed halves — a f16 group op would demand shaderSubgroupExtendedTypes
 // (eva doesn't enable it) even as a spec-folded dead branch.
 #include "common/spec_constants.h"
+#include "common/quantize_io.h"
 
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;   // = wgSize (same SpecId)
 
@@ -99,6 +101,10 @@ layout(set = 0, binding = 2) readonly buffer K_BUF_F32 { vec4 bK_f32[]; };   // 
 layout(set = 0, binding = 2) readonly buffer K_BUF_F16 { f16vec4 bK_f16[]; };
 layout(set = 0, binding = 3) readonly buffer V_BUF_F32 { vec4 bV_f32[]; };   // value V [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 3) readonly buffer V_BUF_F16 { f16vec4 bV_f16[]; };
+layout(set = 0, binding = 2) readonly buffer K_BUF_I32   { int bK_i32[]; };         // a quantized K / V (quantize_io.h): its quants,
+layout(set = 0, binding = 2) readonly buffer K_BUF_SCALE { float16_t bKScale[]; };   // ... and its scales
+layout(set = 0, binding = 3) readonly buffer V_BUF_I32   { int bV_i32[]; };
+layout(set = 0, binding = 3) readonly buffer V_BUF_SCALE { float16_t bVScale[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 4) uniform UB { uint keyCountValue; };   // hasKeyCount only
 //////////////////////////////////////////////////////////////////////////////
@@ -124,6 +130,10 @@ layout(push_constant) uniform PushConstants {
 #define CAUSAL_MASK_BINDING 7
 #include "common/causal_mask.h"
 
+// A quantized K / V of one sequence (host): elements 4 i .. 4 i + 3 as their values.
+vec4 dequantK4(uint i) { return DEQUANTIZE_4I8(dtypeKV, bK_i32, bKScale, kvRows, kvStride, i); }
+vec4 dequantV4(uint i) { return DEQUANTIZE_4I8(dtypeKV, bV_i32, bVScale, kvRows, kvStride, i); }
+
 uint keyCount() { return (hasKeyCount != 0u) ? keyCountValue : kvRows; }
 
 // Queries and keys align at their ends: query t sits at key keyCount - Tq + t
@@ -148,10 +158,10 @@ uint spanOrigin(uint t)
 vec4 readQ4(uint i) { return (dtypeI == DTYPE_F32) ? bQ_f32[i] : vec4(bQ_f16[i]); }
 // Direct-to-f16 staging readers: f16 sources copy without a f32 roundtrip.
 f16vec4 readQ4h(uint i) { return (dtypeI == DTYPE_F32) ? f16vec4(bQ_f32[i]) : bQ_f16[i]; }
-f16vec4 readK4h(uint i) { return (dtypeKV == DTYPE_F32) ? f16vec4(bK_f32[i]) : bK_f16[i]; }
-f16vec4 readV4h(uint i) { return (dtypeKV == DTYPE_F32) ? f16vec4(bV_f32[i]) : bV_f16[i]; }
-vec4 readK4(uint i) { return (dtypeKV == DTYPE_F32) ? bK_f32[i] : vec4(bK_f16[i]); }
-vec4 readV4(uint i) { return (dtypeKV == DTYPE_F32) ? bV_f32[i] : vec4(bV_f16[i]); }
+f16vec4 readK4h(uint i) { return IS_QUANTIZED(dtypeKV) ? f16vec4(dequantK4(i)) : (dtypeKV == DTYPE_F32) ? f16vec4(bK_f32[i]) : bK_f16[i]; }
+f16vec4 readV4h(uint i) { return IS_QUANTIZED(dtypeKV) ? f16vec4(dequantV4(i)) : (dtypeKV == DTYPE_F32) ? f16vec4(bV_f32[i]) : bV_f16[i]; }
+vec4 readK4(uint i) { return IS_QUANTIZED(dtypeKV) ? dequantK4(i) : (dtypeKV == DTYPE_F32) ? bK_f32[i] : vec4(bK_f16[i]); }
+vec4 readV4(uint i) { return IS_QUANTIZED(dtypeKV) ? dequantV4(i) : (dtypeKV == DTYPE_F32) ? bV_f32[i] : vec4(bV_f16[i]); }
 void writeO4(uint i, vec4 v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = f16vec4(v); }
 
 // Derived decomposition constants

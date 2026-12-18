@@ -7,7 +7,7 @@
  also matches the llama.cpp flash-attention store layout the FA path ports.
 
  - O (dtypeO), Q (dtypeI) and K / V (dtypeKV) are fp32 or fp16, accessed through
-   same-binding buffer aliases.
+   same-binding buffer aliases; K / V may also be quantized (common/quantize_io.h).
  - one thread per output head-dim element; dispatch (Dh, Tq, B*Hq).
    x, y and z are all taken, so the sequence folds into z with the head.
 
@@ -28,6 +28,7 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_scalar_block_layout : require
 #include "common/spec_constants.h"
+#include "common/quantize_io.h"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -47,6 +48,10 @@ layout(set = 0, binding = 2) buffer K_BUF_F32 { float bK_f32[]; };   // key   K 
 layout(set = 0, binding = 2) buffer K_BUF_F16 { float16_t bK_f16[]; };
 layout(set = 0, binding = 3) buffer V_BUF_F32 { float bV_f32[]; };   // value V [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 3) buffer V_BUF_F16 { float16_t bV_f16[]; };
+layout(set = 0, binding = 2) readonly buffer K_BUF_I32   { int bK_i32[]; };         // a quantized K / V (quantize_io.h): its quants,
+layout(set = 0, binding = 2) readonly buffer K_BUF_SCALE { float16_t bKScale[]; };   // ... and its scales
+layout(set = 0, binding = 3) readonly buffer V_BUF_I32   { int bV_i32[]; };
+layout(set = 0, binding = 3) readonly buffer V_BUF_SCALE { float16_t bVScale[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 4) uniform UB { uint keyCountValue; };     // hasKeyCount only
 
@@ -66,6 +71,10 @@ layout(push_constant) uniform PushConstants {
 #define CAUSAL_MASK_BINDING 5
 #include "common/causal_mask.h"
 
+// A quantized K / V of one sequence (host): elements 4 i .. 4 i + 3 as their values.
+vec4 dequantK4(uint i) { return DEQUANTIZE_4I8(dtypeKV, bK_i32, bKScale, kvRows, kvStride, i); }
+vec4 dequantV4(uint i) { return DEQUANTIZE_4I8(dtypeKV, bV_i32, bVScale, kvRows, kvStride, i); }
+
 uint keyCount() { return (hasKeyCount != 0u) ? keyCountValue : kvRows; }
 
 // Query t's key end (exclusive) and own key position, queries and keys aligned at their ends.
@@ -76,8 +85,8 @@ uint keyPos(uint t) { return uint(max(int(keyCount()) - int(Tq) + int(t), 0)); }
 uint rowOf(uint p) { return (ringKeys != 0u) ? p % kvRows : p; }
 
 float readQ(uint i)      { return (dtypeI == DTYPE_F32) ? bQ_f32[i] : float(bQ_f16[i]); }
-float readK(uint i)      { return (dtypeKV == DTYPE_F32) ? bK_f32[i] : float(bK_f16[i]); }
-float readV(uint i)      { return (dtypeKV == DTYPE_F32) ? bV_f32[i] : float(bV_f16[i]); }
+float readK(uint i)      { return IS_QUANTIZED(dtypeKV) ? dequantK4(i >> 2)[i & 3u] : (dtypeKV == DTYPE_F32) ? bK_f32[i] : float(bK_f16[i]); }
+float readV(uint i)      { return IS_QUANTIZED(dtypeKV) ? dequantV4(i >> 2)[i & 3u] : (dtypeKV == DTYPE_F32) ? bV_f32[i] : float(bV_f16[i]); }
 void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 

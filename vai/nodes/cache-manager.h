@@ -14,7 +14,8 @@ namespace vai::node {
   Input:  K / V [..., Tkv, H, Dh]   this forward's keys and values, K unrotated;
           H is Hkv, or more when one sits in a fused projection's rows
           (kHeadOffset / vHeadOffset place them); K's and V's may differ
-  Params: K_cache / V_cache at Config::kvCacheDtype (a cache only)
+  Params: K_cache / V_cache at Config::kvCacheDtype (a cache only): a float dtype, or a Qint8
+          one the kernel quantizes to as it writes a row
   Output: outK / outV, for Attention's K / V: K_cache / V_cache with a cache,
           else K turned and V; [Hkv, rows, Dh] each (headFirst), else
           [rows, Hkv, Dh], rows the cache's or Tkv
@@ -128,6 +129,13 @@ inline CacheManager::CacheManager(Config config)
             config_.headFirst
                 ? std::vector<uint32_t>{ Hkv, rows, config_.headDim }
                 : std::vector<uint32_t>{ rows, Hkv, config_.headDim };
+        const Dtype dtype = config_.kvCacheDtype;
+        const int per = perScale(dtype), half = int(config_.headDim / 2);
+        VAI_ASSERT(quantizable(dtype, shape));
+        VAI_ASSERT(
+            !isQuantized(dtype) ||
+            (quantBits(dtype) == 8 && !hasOneScale(dtype) && config_.headDim % quantizeBlock == 0u &&
+             per <= int(config_.headDim) && (half <= 64 || (per <= 64 && half % per == 0))));
         addSlot("K_cache", NodeSlot::Persistent);
         addSlot("V_cache", NodeSlot::Persistent);
         (*this)["K_cache"] = Tensor(shape, config_.kvCacheDtype);
@@ -238,8 +246,9 @@ inline void CacheManager::run(eva::CommandBuffer cmdBuff)
     auto freqs = config_.ropeCfg ? (*this)["freqs"].buffer() : eva::Buffer();
     const bool mrope = config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE;
 
-    // Rows past the K / V ones zero V (a cache, no ring).
-    const uint32_t zeroRows = caching && !config_.kvCacheRing ? Attention::kvZeroTail : 0u;
+    // Rows past the K / V ones zero V (a cache, no ring), for a kernel that reads fp16 K / V only.
+    const bool zeroTail = caching && !config_.kvCacheRing && !isQuantized(config_.kvCacheDtype);
+    const uint32_t zeroRows = zeroTail ? Attention::kvZeroTail : 0u;
     const uint32_t Dh = config_.headDim;
     struct
     {

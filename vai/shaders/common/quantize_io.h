@@ -1,6 +1,6 @@
 // =============================================================================
-// quantize_io.h - read a quantized [R, K]: a weight, or the activation
-// quantize.comp makes for the integer kernels.
+// quantize_io.h - read a quantized [R, K]: a weight, the activation
+// quantize.comp makes for the integer kernels, or a K / V cache.
 //
 // One buffer holds every element's quant, row-major, then the fp16 scales, one
 // per PER_SCALE elements along a row (vai/engine/quantize.h). A kernel reads it
@@ -77,5 +77,12 @@
 
 // Quants `q` (a float or a matrix) under one scale as their values, `s` that scale's READ_SCALE.
 #define DEQUANTIZE(Q, q, s) (HAS_OFFSET(Q) ? (q) * (s).x + (s).y : (q) * (s).x)
+
+// Elements 4 i .. 4 i + 3 of a quantized [R, K] of int8 quants as their values: one word, under one scale.
+#define DEQUANTIZE_4I8(Q, words, scales, R, K, i) \
+    DEQUANTIZE(Q, READ_4I8((words)[i]), READ_SCALE(Q, words, scales, R, K, 4u * (i)))
+
+// Four int8 quants (ivec4) as one word, the lowest first: what READ_4I8 reads.
+#define PACK_4I8(q) (((q).x & 0xFF) | (((q).y & 0xFF) << 8) | (((q).z & 0xFF) << 16) | ((q).w << 24))
 
 #endif // VAI_COMMON_QUANTIZE_IO_H

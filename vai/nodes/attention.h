@@ -74,7 +74,8 @@ namespace vai::node {
 
   Q, K, V arrive as three separate buffers (so callers can transform K but
   not V in between, e.g. CacheManager's RoPE). Supports GQA (numKVHeads <
-  numQHeads). Q and K / V may differ in dtype (dtypeI / dtypeKV).
+  numQHeads). Q and K / V may differ in dtype (dtypeI / dtypeKV). K / V of one sequence
+  may be Qint8: the kernels dequantize them as they read them, and compute as ever.
 
   Q is token-major, the projection's own layout. Its heads lead each token
   row, which may run on (a fused projection's K / V after them). K / V come
@@ -1042,6 +1043,7 @@ inline void Attention::prepare()
     VAI_ASSERT(outerSize(kvShape, 3) == B);
     // One count per dispatch: counted sequences cannot sit at different positions.
     VAI_ASSERT(B == 1 || !keyCount_);
+    VAI_ASSERT(!isQuantized(kvDtype) || (B == 1 && quantBits(kvDtype) == 8));   // one sequence of int8 quants
 
     const uint32_t Tq = qShape[qShape.size() - 3];
     Tq_ = Tq;
