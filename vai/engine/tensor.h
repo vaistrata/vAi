@@ -22,34 +22,36 @@ enum class Dtype { Fp32, Fp16, None, Qint8, Qint4 };
 
 constexpr bool isQuantized(Dtype dt) noexcept
 {
-    return dt == Dtype::Qint8 || dt == Dtype::Qint4;
+    const Dtype name = quantName(dt);
+    return name == Dtype::Qint8 || name == Dtype::Qint4;
 }
 
 constexpr size_t bytesPerElement(Dtype dt) noexcept
 {
+    if (isQuantized(dt))   // the quantized dtypes have no element size: use tensorBytes()
+        return 0;
+
     switch (dt)
     {
     case Dtype::Fp16:
         return 2;
     case Dtype::Fp32:
         return 4;
-    case Dtype::None:
-    case Dtype::Qint8:   // the quantized dtypes have no element size: use tensorBytes()
-    case Dtype::Qint4:   // the quantized dtypes have no element size: use tensorBytes()
+    default:   // None
         return 0;
     }
-    return 4;
 }
 
 // The bits a quant of dtype `dt` takes: 0 for a float dtype.
 constexpr uint32_t quantBits(Dtype dt) noexcept
 {
-    return dt == Dtype::Qint8 ? 8 : dt == Dtype::Qint4 ? 4 : 0;
+    const Dtype name = quantName(dt);
+    return name == Dtype::Qint8 ? 8 : name == Dtype::Qint4 ? 4 : 0;
 }
 
 inline size_t tensorBytes(Dtype dt, size_t count) noexcept
 {
-    return isQuantized(dt) ? quantizedBytes(quantBits(dt), count) : count * bytesPerElement(dt);
+    return isQuantized(dt) ? quantizedTensorBytes(dt, count) : count * bytesPerElement(dt);
 }
 
 // Tensor dtype a safetensors dtype string loads as. BF16 is a file format
@@ -62,6 +64,15 @@ inline Dtype dtypeFromString(const std::string& s)
     if (s == "BF16") return Dtype::Fp32;
     VAI_ASSERT(false && "Unsupported dtype string");
     return Dtype::Fp32;
+}
+
+// Whether `shape` can be quantized as `dt`. True for a float dtype. The kernels read a row's quants
+// eight at a time under one scale, so K and perScale are whole 8s.
+inline bool quantizable(Dtype dt, const std::vector<uint32_t>& shape) noexcept
+{
+    return !isQuantized(dt) ||
+           (shape.size() >= 2 && shape.back() % 8 == 0 && (hasOneScale(dt) || perScale(dt) % 8 == 0) &&
+            startsScale(dt, shape.back()));
 }
 
 
@@ -183,7 +194,7 @@ public:
     void bindBuffer(vai::PooledBuffer buf, uint32_t baseOffset = 0)
     {
         VAI_ASSERT(data_ && baseOffset_ == 0 && scaleOffset_ == 0);
-        VAI_ASSERT(!isQuantized(dtype()) || baseOffset % quantizeBlock == 0);
+        VAI_ASSERT(!isQuantized(dtype()) || startsScale(dtype(), baseOffset));
         data_->buffer_.release();
         data_->buffer_ = std::move(buf);
         baseOffset_ = baseOffset;
@@ -224,7 +235,7 @@ public:
         size_t total = 1;
         for (auto d : dims) total *= d;
         VAI_ASSERT(numElements() == total);
-        VAI_ASSERT(!isQuantized(dtype()) || (dims.size() == 2 && dims[1] % quantizeBlock == 0));
+        VAI_ASSERT(quantizable(dtype(), dims));
         Tensor out = *this;
         out.shape_ = dims;
         return out;
@@ -250,8 +261,8 @@ public:
 
     /**
      * Concatenate along the leading axis, the inverse of split(). Every tensor
-     * must match this one's dtype and trailing dimensions; the result owns its
-     * bytes.
+     * must match this one's dtype and trailing dimensions, and its scale where
+     * the dtype has one for the whole tensor; the result owns its bytes.
      *
      *   Tensor gu = gate.concat(up);   // two [H, K] -> one [2H, K]
      */
@@ -274,11 +285,12 @@ public:
         out.baseOffset_ = baseOffset;
         if (isQuantized(dtype()))
         {
-            VAI_ASSERT(dims.size() == 2 && dims[1] % quantizeBlock == 0 && baseOffset >= baseOffset_);
+            VAI_ASSERT(quantizable(dtype(), dims) && baseOffset >= baseOffset_);
             const size_t first = baseOffset - baseOffset_, count = out.numElements(), bits = quantBits(dtype());
-            VAI_ASSERT(first % (2 * quantizeBlock) == 0 && first + count <= numElements());   // an even block
             const size_t quantsBehind = (numElements() - first - count) * bits / 8;
-            const size_t scalesAhead = first / quantizeBlock * 2;
+            const size_t scalesAhead = scaleIndex(dtype(), first) * scaleBytes(dtype());
+            VAI_ASSERT(startsScale(dtype(), first) && first + count <= numElements());
+            VAI_ASSERT(scalesAhead % 4 == 0);   // the range is bound in 4-byte words
             VAI_ASSERT(scaleOffset_ + quantsBehind + scalesAhead <= UINT32_MAX);
             out.scaleOffset_ = uint32_t(scaleOffset_ + quantsBehind + scalesAhead);
         }
@@ -494,9 +506,10 @@ inline auto Tensor::split(Ts... offsets) const
             const size_t n = parts[i].numElements(), first = begin * (numElements() / shape_[0]);
             const uint32_t bits = quantBits(dtype());
             const char* quants = data_->hostData_.data() + byteOffset() + first * bits / 8;
-            const char* scales = data_->hostData_.data() + scaleByteOffset() + first / quantizeBlock * 2;
+            const char* scales =
+                data_->hostData_.data() + scaleByteOffset() + scaleIndex(dtype(), first) * scaleBytes(dtype());
             piece.resize(parts[i].numBytes());
-            copyQuantized(bits, quants, scales, piece.data(), piece.data() + parts[i].scaleByteOffset(), n);
+            copyQuantized(dtype(), quants, scales, piece.data(), piece.data() + parts[i].scaleByteOffset(), n);
         }
         else
             parts[i].data_->hostData_.assign(
@@ -536,6 +549,7 @@ inline Tensor Tensor::concat(const Ts&... others) const
     if (isQuantized(dtype()))
     {
         const uint32_t bits = quantBits(dtype());
+        const char* scale0 = data_->hostData_.data() + scaleByteOffset();
         dstData.resize(out.numBytes());
         char* quants = dstData.data();
         char* scales = dstData.data() + out.scaleByteOffset();
@@ -543,9 +557,10 @@ inline Tensor Tensor::concat(const Ts&... others) const
         {
             const size_t n = p->numElements();
             const char* host = p->data_->hostData_.data();
-            copyQuantized(bits, host + p->byteOffset(), host + p->scaleByteOffset(), quants, scales, n);
+            VAI_ASSERT(!hasOneScale(dtype()) || !std::memcmp(host + p->scaleByteOffset(), scale0, scaleBytes(dtype())));
+            copyQuantized(dtype(), host + p->byteOffset(), host + p->scaleByteOffset(), quants, scales, n);
             quants += n * bits / 8;
-            scales += n / quantizeBlock * 2;
+            scales += scaleIndex(dtype(), n) * scaleBytes(dtype());
         }
     }
     else
