@@ -9,7 +9,7 @@
  comes from quantize.comp). A thread's chunk is K_PER_ITER = 8 quants, two
  dotPacked4x8EXT products in int32, then scaled by the chunk's two fp16 scales
  dW and dX, which W's and inQuant's buffers end with
- (quantize_io.h). A workgroup owns wgN N positions and its threads split K; the
+ (quantize_io.h). A W with offsets adds oW[n, b] * dX[j, b] * sum_{k in b} X[j, k]. A workgroup owns wgN N positions and its threads split K; the
  partials reduce as in linear-slab, and thread 0 stores with the bias, the
  activation, the scale and the shift, read as there (bias dtypeBias, scale dtypeScale,
  shift dtypeO, each [M, N] or rows that repeat over M).
@@ -82,7 +82,7 @@ void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f
 // A Qint4 chunk is one word, the 8 taken off its quants as it is read.
 int dotChunk(uint e, int x0, int x1)
 {
-    if (quantize == DTYPE_Q4)
+    if (QUANT_NAME(quantize) == DTYPE_Q4)
     {
         const int w = bW[e >> 3];
         return dotPacked4x8EXT(I4_LO_BYTES(w), x0) + dotPacked4x8EXT(I4_HI_BYTES(w), x1);
@@ -101,7 +101,8 @@ uint rowOf(uint i)
 }
 
 // One iteration: this thread's chunk at k0, dotted for every
-// (batch entry, N position) pair and scaled by both block scales.
+// (batch entry, N position) pair and scaled by both block scales. An offset
+// of W multiplies the chunk's sum of X.
 void dotKChunk(inout float sums[M][wgN], uint n0, uint nCount, uint tid, uint it)
 {
     const uint k0 = K_PER_ITER * (it * wgSize + tid);
@@ -110,7 +111,10 @@ void dotKChunk(inout float sums[M][wgN], uint n0, uint nCount, uint tid, uint it
     {
         const uint  xw = (j * K + k0) >> 2;
         const int   x0 = bInQuant[xw], x1 = bInQuant[xw + 1];
-        const float dx = float(bInScale[SCALE_INDEX(bInScale, M, K, j * K + k0)]);
+        const float dx = float(bInScale[SCALE_INDEX(DTYPE_Q8, bInScale, M, K, j * K + k0)]);
+
+        const float xSum = HAS_OFFSET(quantize)
+            ? float(dotPacked4x8EXT(x0, 0x01010101) + dotPacked4x8EXT(x1, 0x01010101)) * dx : 0.0;
 
         uint wRow = n0 * K;
         [[unroll]] for (uint n = 0; n < nCount; n++)
@@ -118,8 +122,10 @@ void dotKChunk(inout float sums[M][wgN], uint n0, uint nCount, uint tid, uint it
             if (glu > 1u)   // a gate and its up are a block apart
                 wRow = rowOf(n0 + n) * K;
             const int   q  = dotChunk(wRow + k0, x0, x1);
-            const float dw = float(bWScale[SCALE_INDEX(bWScale, N, K, wRow + k0)]);
-            sums[j][n] += float(q) * dw * dx;
+            const vec2  dw = READ_SCALE(quantize, bW, bWScale, N, K, wRow + k0);
+            sums[j][n] += float(q) * dw.x * dx;
+            if (HAS_OFFSET(quantize))
+                sums[j][n] += xSum * dw.y;
             wRow += K;
         }
     }

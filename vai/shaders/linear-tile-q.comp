@@ -12,7 +12,8 @@
      (wgK == 32): a workgroup stages the block's W rows and inQuant rows as
      words and each row's scale, and every thread accumulates a tM x tN
      register tile per piece as eight dotPacked4x8EXT products per (m, n)
-     pair, scaled by both rows' scales, in fp32. The tile hierarchy, the
+     pair, scaled by both rows' scales, in fp32. A W with offsets adds
+     oW[n, b] * dX[m, b] * sum_{k in b} X[m, k]. The tile hierarchy, the
      loaders' thread mapping, split-K and the store are linear-tile's.
 
  Requirements: K and splitSize % 32 == 0 (host). M / N tail rows are
@@ -66,18 +67,19 @@ layout(push_constant) uniform PushConstants {
 void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 // One k-block of W rows (tileA) and inQuant rows (tileB) as words, and each
-// row's scale.
+// row's scale (and W's offset: one slot without any).
 shared int   tileA[wgN * SHMEM_STRIDE];
 shared int   tileB[wgM * SHMEM_STRIDE];
 shared float tileAs[wgN];
 shared float tileBs[wgM];
+shared float tileAo[HAS_OFFSET(quantize) ? wgN : 1u];
 
 // A row's first thread also stages its scale. pos is a cursor in 8-quant units.
 void W_to_tileA(const uint pos_a, const uint row, const uint col, const uint idx_n, const uint block)
 {
     const bool live = robustBufferAccess != 0 || idx_n < N;
     const uint idx  = pos_a + col * (K / 8) + row;
-    if (quantize == DTYPE_Q4)
+    if (QUANT_NAME(quantize) == DTYPE_Q4)
     {
         const int w = live ? bW[idx] : 0;
         tileA[col * SHMEM_STRIDE + row * 2    ] = live ? I4_LO_BYTES(w) : 0;
@@ -89,7 +91,11 @@ void W_to_tileA(const uint pos_a, const uint row, const uint col, const uint idx
         tileA[col * SHMEM_STRIDE + row * 2 + 1] = live ? bW[2 * idx + 1] : 0;
     }
     if (row == 0)
-        tileAs[col] = live ? float(bWScale[SCALE_INDEX(bWScale, N, K, idx_n * K + block)]) : 0.0;
+    {
+        tileAs[col] = live ? READ_SCALE(quantize, bW, bWScale, N, K, idx_n * K + block).x : 0.0;
+        if (HAS_OFFSET(quantize))
+            tileAo[col] = live ? READ_SCALE(quantize, bW, bWScale, N, K, idx_n * K + block).y : 0.0;
+    }
 }
 
 void inQuant_to_tileB(const uint pos_b, const uint row, const uint col, const uint idx_m, const uint block)
@@ -99,7 +105,7 @@ void inQuant_to_tileB(const uint pos_b, const uint row, const uint col, const ui
     tileB[col * SHMEM_STRIDE + row * 2    ] = live ? bInQuant[2 * idx    ] : 0;
     tileB[col * SHMEM_STRIDE + row * 2 + 1] = live ? bInQuant[2 * idx + 1] : 0;
     if (row == 0)
-        tileBs[col] = live ? float(bInScale[SCALE_INDEX(bInScale, M, K, idx_m * K + block)]) : 0.0;
+        tileBs[col] = live ? float(bInScale[SCALE_INDEX(DTYPE_Q8, bInScale, M, K, idx_m * K + block)]) : 0.0;
 }
 
 void main()
@@ -139,6 +145,7 @@ void main()
     float sums[sgpMIter * tM * sgpNIter * tN];      // [sgpMIter][tM][sgpNIter][tN], fp32
     int   cache_a[sgpNIter * tN * WORDS];           // this thread's W rows for one k-block
     float cache_as[sgpNIter * tN];                  // ... and their scales
+    float cache_ao[sgpNIter * tN];                  // ... and their offsets
     int   cache_b[WORDS];                           // one inQuant row for one k-block
 
     [[unroll]] for (uint i = 0; i < sgpMIter * tM * sgpNIter * tN; i++)
@@ -167,6 +174,8 @@ void main()
                 [[unroll]] for (uint w = 0; w < WORDS; w++)
                     cache_a[(pn * tN + j) * WORDS + w] = tileA[row * SHMEM_STRIDE + w];
                 cache_as[pn * tN + j] = tileAs[row];
+                if (HAS_OFFSET(quantize))
+                    cache_ao[pn * tN + j] = tileAo[row];
             }
         }
 
@@ -180,6 +189,10 @@ void main()
                 [[unroll]] for (uint w = 0; w < WORDS; w++)
                     cache_b[w] = tileB[row * SHMEM_STRIDE + w];
                 const float bs = tileBs[row];
+                int xSum = 0;   // what an offset multiplies
+                if (HAS_OFFSET(quantize))
+                    [[unroll]] for (uint w = 0; w < WORDS; w++)
+                        xSum += dotPacked4x8EXT(cache_b[w], 0x01010101);
 
                 [[unroll]] for (uint pn = 0; pn < sgpNIter; pn++)
                 {
@@ -190,6 +203,8 @@ void main()
                         [[unroll]] for (uint w = 0; w < WORDS; w++)
                             q += dotPacked4x8EXT(cache_a[ca * WORDS + w], cache_b[w]);
                         sums[(pm * tM + cm) * sgpNIter * tN + ca] += float(q) * (cache_as[ca] * bs);
+                        if (HAS_OFFSET(quantize))
+                            sums[(pm * tM + cm) * sgpNIter * tN + ca] += float(xSum) * (cache_ao[ca] * bs);
                     }
                 }
             }

@@ -13,7 +13,8 @@
  fp32 or fp16 (copied as it is).
 
  A quantized W (quantize_io.h) moves a row's quants and its scales alike: one
- invocation per word of quants, then one per scale.
+ invocation per word of quants, then one per scale. One scale for all of W
+ (ONE_SCALE) is copied past the rows.
 
  Dispatch (host): ceil(N * K / 256) workgroups, folded into (x, y) past the
  x limit: index = (y * numX + x) * 256 + local. For a quantized W the count
@@ -49,9 +50,16 @@ void main()
 
     // What a row holds, one invocation each: K elements, or a quantized W's words of
     // quants and then its scales.
-    const uint rowWords = K / (dtypeW == DTYPE_Q4 ? 8u : 4u), rowScales = K / QUANTIZE_BLOCK;
+    const uint rowWords = K / (QUANT_NAME(dtypeW) == DTYPE_Q4 ? 8u : 4u);
+    const uint rowScales = K / PER_SCALE(dtypeW) * SCALE_FP16S(dtypeW);
     const uint rowLen = IS_QUANTIZED(dtypeW) ? rowWords + rowScales : K;
-    if (e >= N * rowLen) return;
+    if (e >= N * rowLen)
+    {
+        const uint i = e - N * rowLen;   // of the one scale's fp16s
+        if (IS_QUANTIZED(dtypeW) && ONE_SCALE(dtypeW) && i < SCALE_FP16S(dtypeW))
+            bD_f16[SCALE_INDEX(dtypeW, bD_f16, N, K, 0u) + i] = bW_f16[SCALE_INDEX(dtypeW, bW_f16, N, K, 0u) + i];
+        return;
+    }
 
     const uint n = e / rowLen, k = e % rowLen, H = N / 2u, G = gluBlock;
     const uint b = n / (2u * G), w = n % (2u * G);
@@ -63,6 +71,6 @@ void main()
     else   // a scale: each buffer ends with its own
     {
         const uint block = k - rowWords;
-        bD_f16[SCALE_INDEX(bD_f16, N, K, n * K) + block] = bW_f16[SCALE_INDEX(bW_f16, N, K, src * K) + block];
+        bD_f16[SCALE_INDEX(dtypeW, bD_f16, N, K, n * K) + block] = bW_f16[SCALE_INDEX(dtypeW, bW_f16, N, K, src * K) + block];
     }
 }
