@@ -32,9 +32,7 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
         for (auto& b : vision.encoder.blocks)
         {
             tag(b.norm1, "Vision.LayerNorm");
-            tag(b.mhAttn.projQ, towerLin("Vision", v.embedDim, v.embedDim));
-            tag(b.mhAttn.projK, towerLin("Vision", v.embedDim, v.embedDim));
-            tag(b.mhAttn.projV, towerLin("Vision", v.embedDim, v.embedDim));
+            tag(b.mhAttn.projQKV, towerLin("Vision", v.embedDim, 3 * v.embedDim));
             tag(b.mhAttn.attn, "Vision.Attn");
             tag(b.mhAttn.projOut, towerLin("Vision", v.embedDim, v.embedDim));
             tag(b.norm2, "Vision.LayerNorm");
@@ -66,14 +64,9 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     {
         auto& b = decoder.blocks[i];
         tag(b.norm1, textTag("RmsNorm"));
-        tag(b.mhAttn.projQ, textLin(D, Dq));
-        tag(b.mhAttn.projK, textLin(D, Dkv));
-        tag(b.mhAttn.projV, textLin(D, Dkv));
-        if (b.mhAttn.normQ && b.mhAttn.normK)
-        {
-            tag(*b.mhAttn.normQ, textTag("RmsNorm.QK"));
-            tag(*b.mhAttn.normK, textTag("RmsNorm.QK"));
-        }
+        tag(b.mhAttn.projQKV, textLin(D, Dq + 2 * Dkv));
+        if (b.mhAttn.normQK)
+            tag(*b.mhAttn.normQK, textTag("RmsNorm.QK"));
         if (b.mhAttn.cacheMgr)
             tag(*b.mhAttn.cacheMgr, textTag("CacheManager"));
 

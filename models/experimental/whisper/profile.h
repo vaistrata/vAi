@@ -24,9 +24,7 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     for (auto& b : enc.transformer.blocks)
     {
         tag(b.norm1, "LayerNorm");
-        tag(b.mhAttn.projQ, lin(D, D));
-        tag(b.mhAttn.projK, lin(D, D));
-        tag(b.mhAttn.projV, lin(D, D));
+        tag(b.mhAttn.projQKV, lin(D, 3 * D));
         tag(b.mhAttn.attn, "Attn");
         tag(b.mhAttn.projOut, lin(D, D));
         tag(b.norm2, "LayerNorm");
@@ -45,9 +43,7 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     for (auto& b : dec.layers)
     {
         tag(b.selfNorm, "LayerNorm");
-        tag(b.selfAttn.projQ, lin(D, D));
-        tag(b.selfAttn.projK, lin(D, D));
-        tag(b.selfAttn.projV, lin(D, D));
+        tag(b.selfAttn.projQKV, lin(D, 3 * D));
         tag(b.selfAttn.attn, "SelfAttn");
         tag(b.selfAttn.projOut, lin(D, D));
         tag(b.crossNorm, "LayerNorm");

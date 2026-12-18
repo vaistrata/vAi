@@ -23,8 +23,8 @@
 namespace model::production::pi05 {
 
 
-using VisionEncoder = vai::group::Transformer<vai::TransformerType::Classic>;
-using LanguageEncoder = vai::group::Transformer<vai::TransformerType::Default>;
+using VisionEncoder = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
+using LanguageEncoder = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 
 
 struct ModelConfig

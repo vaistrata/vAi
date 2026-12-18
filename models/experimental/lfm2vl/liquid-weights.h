@@ -77,9 +77,12 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadLayerNorm(block.norm1, prefix + "layer_norm1");
             loadLayerNorm(block.norm2, prefix + "layer_norm2");
 
-            loadBiasedLin(block.mhAttn.projQ, prefix + "self_attn.q_proj");
-            loadBiasedLin(block.mhAttn.projK, prefix + "self_attn.k_proj");
-            loadBiasedLin(block.mhAttn.projV, prefix + "self_attn.v_proj");
+            for (const char* param : { "weight", "bias" })
+                block.mhAttn.projQKV[param] = vai::concat(
+                    { ckpt[prefix + "self_attn.q_proj." + param],
+                      ckpt[prefix + "self_attn.k_proj." + param],
+                      ckpt[prefix + "self_attn.v_proj." + param] },
+                    wDt);
             loadBiasedLin(block.mhAttn.projOut, prefix + "self_attn.out_proj");
 
             loadBiasedLin(block.ffn.fc1, prefix + "mlp.fc1");
@@ -110,14 +113,19 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             group::AttentionBlock& block = net.decoder.attnBlocks[ai++];
             loadRmsNorm(block.norm1, prefix + "operator_norm.weight");
             loadRmsNorm(block.norm2, prefix + "ffn_norm.weight");
-            loadLin(block.mhAttn.projQ, prefix + "self_attn.q_proj");
-            loadLin(block.mhAttn.projK, prefix + "self_attn.k_proj");
-            loadLin(block.mhAttn.projV, prefix + "self_attn.v_proj");
+            block.mhAttn.projQKV["weight"] = vai::concat(
+                { ckpt[prefix + "self_attn.q_proj.weight"],
+                  ckpt[prefix + "self_attn.k_proj.weight"],
+                  ckpt[prefix + "self_attn.v_proj.weight"] },
+                wDt);
             loadLin(block.mhAttn.projOut, prefix + "self_attn.out_proj");
-            if (!block.mhAttn.normQ || !block.mhAttn.normK)
+            if (!block.mhAttn.normQK)
                 throw std::runtime_error("LFM2 attention block " + std::to_string(i) + " has no Q / K norm");
-            loadRmsNorm(*block.mhAttn.normQ, prefix + "self_attn.q_layernorm.weight");
-            loadRmsNorm(*block.mhAttn.normK, prefix + "self_attn.k_layernorm.weight");
+            // One QK norm over Q's heads then K's, a scale row for each head.
+            std::vector<vai::SafetensorRef> scales(block.mhAttn.Hq, ckpt[prefix + "self_attn.q_layernorm.weight"]);
+            scales.insert(scales.end(), block.mhAttn.Hkv, ckpt[prefix + "self_attn.k_layernorm.weight"]);
+            (*block.mhAttn.normQK)["scale"] =
+                vai::concat(scales, normDt).reshape({ block.mhAttn.Hq + block.mhAttn.Hkv, block.mhAttn.Dh });
             loadFfn(block.ffn, prefix);
         }
         else

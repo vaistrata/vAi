@@ -16,9 +16,7 @@ inline void quantizeLanguage(Net& net, vai::Dtype weightDtype)
 
     for (auto& block : net.decoder.blocks)
     {
-        quantize(block.mhAttn.projQ);
-        quantize(block.mhAttn.projK);
-        quantize(block.mhAttn.projV);
+        quantize(block.mhAttn.projQKV);
         quantize(block.mhAttn.projOut);
         quantize(block.ffn.gateValue);
         quantize(block.ffn.out);

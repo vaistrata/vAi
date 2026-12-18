@@ -102,13 +102,17 @@ input -          "shift"/norm2 - lastRow - gate/"then" -       "shift"/norm4;
 
 GQA를 쓰기 때문에 K와 V는 쿼리보다 적은 수의 헤드로 투영됩니다(4B는 `H == 8`, `Hkv == 4`). RoPE는 Q와 K에만 적용되고 V는 그대로 통과합니다.
 
+Q, K, V를 `{D, (H + 2·Hkv)·Dh}` 투영 하나로 계산합니다. `attn`은 Q를, `cacheMgr`는 K와 V를 투영 결과의 토큰 행에서 각자 놓인 자리 그대로 읽습니다.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-Gemma 3에서는 `normQ`와 `normK`가 생겨 RoPE 전에 Q와 K를 헤드별로 RMS 정규화합니다. `projOut`은 잔차를 받지 않고, `norm2`가 더합니다.
+Gemma 3에서는 `normQK`가 생겨 RoPE 전에 Q와 K의 헤드를 제자리에서 RMS 정규화합니다. `projOut`은 잔차를 받지 않고, `norm2`가 더합니다.
 
 모델은 이번 입력의 첫 토큰 위치를 `Rope::setStartPos()`로 연결합니다. RoPE는 이 시작 위치에 입력 안의 토큰 인덱스를 더해 회전 위치를 구합니다.
 

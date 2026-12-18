@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <string>
 #include <utility>
+#include <variant>
 
 namespace vai {
 
@@ -141,7 +142,7 @@ inline NodeFlow&& operator-(GroupFlow&& inflow, NodeFlow&& outflow)
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
-// Optional links - a stop that configuration may have left out
+// Optional and variant links - a stop that configuration may leave out or pick
 //
 // A std::optional<Node> or std::optional<NodeGroup> wires like the thing it
 // holds. An empty one is not an error: the flow passes through it, so one chain
@@ -150,8 +151,12 @@ inline NodeFlow&& operator-(GroupFlow&& inflow, NodeFlow&& outflow)
 //
 //     input - projK - splitK - normK - perK - "K"/cacheMgr/"outK" - "K"/attn;
 //
-// Slot naming works the same ("in1"/stop, stop/"then", "K"/stop/"outK"), and an optional may sit
-// anywhere: first, last, or beside another optional.
+// A std::variant of nodes and groups wires like the alternative it holds, so a
+// stop whose kind configuration picks (self- or cross-attention) is still one
+// stop in the chain.
+//
+// Slot naming works the same ("in1"/stop, stop/"then", "K"/stop/"outK"), and either may sit
+// anywhere: first, last, or beside another.
 //
 // Nodes and groups reach the same representation here, a pair of slots, so the
 // two kinds compose without one operator per pairing. These return by value: an
@@ -170,6 +175,15 @@ struct OptionalFlow
 {
     std::string inSlotName;
     std::optional<T>& stop;
+    std::string outSlotName;
+};
+
+// A variant stop with its slot names, resolved against the alternative it holds.
+template <typename... Ts>
+struct VariantFlow
+{
+    std::string inSlotName;
+    std::variant<Ts...>& stop;
     std::string outSlotName;
 };
 
@@ -213,24 +227,42 @@ inline std::optional<FlowLink> linkOf(OptionalFlow<T>&& f)
         return linkOf(NodeFlow{ f.inSlotName, *f.stop, f.outSlotName });
 }
 
-template<typename T> inline constexpr bool isOptional = false;
-template<typename T> inline constexpr bool isOptional<std::optional<T>> = true;
+template <typename... Ts>
+inline std::optional<FlowLink> linkOf(VariantFlow<Ts...>&& f)
+{
+    return std::visit(
+        [&](auto& stop) { return FlowLink{ &stop.slot(f.inSlotName), &stop.slot(f.outSlotName) }; }, f.stop);
+}
+
+template <typename... Ts>
+inline std::optional<FlowLink> linkOf(std::variant<Ts...>& stop)
+{
+    return linkOf(VariantFlow<Ts...>{ "in0", stop, "out0" });
+}
+
 template <typename T>
-inline constexpr bool isOptional<OptionalFlow<T>> = true;
+inline constexpr bool isGeneralFlow = false;
+template <typename T>
+inline constexpr bool isGeneralFlow<std::optional<T>> = true;
+template <typename T>
+inline constexpr bool isGeneralFlow<OptionalFlow<T>> = true;
+template <typename... Ts>
+inline constexpr bool isGeneralFlow<std::variant<Ts...>> = true;
+template <typename... Ts>
+inline constexpr bool isGeneralFlow<VariantFlow<Ts...>> = true;
 
 template<typename T>
 concept Linkable = requires(T&& t) { linkOf(std::forward<T>(t)); };
 
-template<typename T>
-concept MaybeEmpty = isOptional<std::remove_cvref_t<T>>;
+template <typename T>
+concept GeneralFlow = isGeneralFlow<std::remove_cvref_t<T>>;
 
 }   // namespace detail
 
 
 // Wires the two links when both are there; otherwise passes on the one that is.
-template<typename L, typename R>
-    requires detail::Linkable<L> && detail::Linkable<R>
-          && (detail::MaybeEmpty<L> || detail::MaybeEmpty<R>)
+template <typename L, typename R>
+    requires detail::Linkable<L> && detail::Linkable<R> && (detail::GeneralFlow<L> || detail::GeneralFlow<R>)
 inline std::optional<FlowLink> operator-(L&& inflow, R&& outflow)
 {
     std::optional<FlowLink> in  = detail::linkOf(std::forward<L>(inflow));
@@ -256,6 +288,25 @@ inline OptionalFlow<T> operator/(std::optional<T>& stop, std::string name)
 
 template <typename T>
 inline OptionalFlow<T>&& operator/(OptionalFlow<T>&& other, std::string name)
+{
+    other.outSlotName = std::move(name);
+    return std::move(other);
+}
+
+template <typename... Ts>
+inline VariantFlow<Ts...> operator/(std::string name, std::variant<Ts...>& stop)
+{
+    return { std::move(name), stop, "out0" };
+}
+
+template <typename... Ts>
+inline VariantFlow<Ts...> operator/(std::variant<Ts...>& stop, std::string name)
+{
+    return { "in0", stop, std::move(name) };
+}
+
+template <typename... Ts>
+inline VariantFlow<Ts...>&& operator/(VariantFlow<Ts...>&& other, std::string name)
 {
     other.outSlotName = std::move(name);
     return std::move(other);

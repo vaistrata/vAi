@@ -25,9 +25,7 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     {
         auto& b = decoder.blocks[i];
         tag(b.norm1, "RmsNorm");
-        tag(b.mhAttn.projQ, lin(D, D));
-        tag(b.mhAttn.projK, lin(D, Dkv));
-        tag(b.mhAttn.projV, lin(D, Dkv));
+        tag(b.mhAttn.projQKV, lin(D, D + 2 * Dkv));
         if (b.mhAttn.cacheMgr)
             tag(*b.mhAttn.cacheMgr, "CacheManager");
         tag(b.mhAttn.attn, "Attn");

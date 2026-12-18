@@ -102,13 +102,17 @@ Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output 
 
 With GQA, K and V are projected into fewer heads than the queries (`H == 8`, `Hkv == 4` in 4B). RoPE applies only to Q and K; V passes through unchanged.
 
+Q, K, and V are computed with a single `{D, (H + 2·Hkv)·Dh}` projection. `attn` reads Q, and `cacheMgr` K and V, where each sits in the projection's token rows.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-Gemma 3 creates `normQ` and `normK`, which RMS-normalize Q and K per head before RoPE. `projOut` does not take the residual; `norm2` adds it.
+Gemma 3 creates `normQK`, which RMS-normalizes Q's and K's heads in place before RoPE. `projOut` does not take the residual; `norm2` adds it.
 
 The model supplies the position of the first input token through `Rope::setStartPos()`. RoPE adds the index of each token within the input to that starting position.
 

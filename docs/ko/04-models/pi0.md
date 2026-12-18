@@ -155,16 +155,20 @@ input - "shift"/mhAttn - lastRow - gate/"then" - "shift"/ffn;
 
 #### MultiHeadAttention
 
+Q, K, V를 투영 하나(`projQKV`)로 계산합니다. `attn`은 Q를, `cacheMgr`는 K와 V를 투영 결과의 토큰 행에서 각자 놓인 자리 그대로 읽습니다.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 - **`visionEncoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE도 KV 캐시도 없어 `cacheMgr`가 생기지 않습니다.
-- **`languageEncoder`, `actionDecoder`**: GQA로 쿼리 8개 헤드가 K/V 1개 헤드를 공유하고, RoPE는 Q와 K에만 적용됩니다. `actionDecoder`는 입력 폭이 1024라 `projQ`가 1024 → 2048, `projK`와 `projV`가 1024 → 256으로 투영하고, `projOut`이 2048 → 1024로 되돌립니다.
+- **`languageEncoder`, `actionDecoder`**: GQA로 쿼리 8개 헤드가 K/V 1개 헤드를 공유하고, RoPE는 Q와 K에만 적용됩니다. `actionDecoder`는 입력 폭이 1024라 `projQKV`가 1024 → 2560(Q 2048, K·V 각 256)으로 투영하고, `projOut`이 2048 → 1024로 되돌립니다.
 
-세 스택 모두 QK 정규화를 쓰지 않으므로 `normQ`, `normK`는 생기지 않습니다. `projOut`이 블록의 잔차를 `shift`로 받아 투영 결과에 더합니다.
+세 스택 모두 QK 정규화를 쓰지 않으므로 `normQK`는 생기지 않고, `qkv`는 `splitHeads`입니다. `projOut`이 블록의 잔차를 `shift`로 받아 투영 결과에 더합니다.
 
 `Rope`는 KV 캐시 토큰 카운터를 읽으므로, decode의 상태 토큰과 행동 토큰은 프리픽스 뒤의 절대 위치로 회전합니다.
 

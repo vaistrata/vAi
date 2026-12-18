@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <variant>
 #include <vector>
 
 
@@ -387,7 +388,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             const std::string prefix = root + std::to_string(i) + ".";
             auto& block = net.actionDiT.blocks[i];
 
-            if (block.crossAttn)
+            if (auto* cross = std::get_if<group::CrossAttention>(&block.attn))
             {
                 KvRefs& refs = i % 4 == 2 ? images : text;   // DiT block 4k reads the text, 4k + 2 the images
                 for (const char* proj : { "attn1.to_k", "attn1.to_v" })
@@ -395,14 +396,13 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                     refs.weight.push_back(ckpt[prefix + proj + ".weight"]);
                     refs.bias.push_back(ckpt[prefix + proj + ".bias"]);
                 }
-                loadLin(block.crossAttn->projQ, prefix + "attn1.to_q");
-                loadLin(block.crossAttn->projOut, prefix + "attn1.to_out.0");
+                loadLin(cross->projQ, prefix + "attn1.to_q");
+                loadLin(cross->projOut, prefix + "attn1.to_out.0");
             }
-            else if (block.selfAttn)
+            else if (auto* self = std::get_if<group::ActionDiTBlock::SelfAttention>(&block.attn))
             {
-                auto& self = *block.selfAttn;
-                loadQkv(self.projQKV, prefix + "attn1.");
-                loadLin(self.projOut, prefix + "attn1.to_out.0");
+                loadQkv(self->projQKV, prefix + "attn1.");
+                loadLin(self->projOut, prefix + "attn1.to_out.0");
             }
 
             block.norm3["scale"] = vai::Tensor({ D }, normDt).setFloats(std::vector<float>(D, 1.0f));

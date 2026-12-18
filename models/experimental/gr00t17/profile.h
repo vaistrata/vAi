@@ -3,6 +3,7 @@
 
 #include "net.h"
 #include <string>
+#include <variant>
 
 namespace model::experimental::gr00t17 {
 
@@ -101,20 +102,19 @@ inline void DecodeNet::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     for (auto& b : actionDiT.blocks)
     {
         tag(b.norm1, "Action.LayerNorm");
-        if (b.selfAttn)
+        if (auto* self = std::get_if<group::ActionDiTBlock::SelfAttention>(&b.attn))
         {
-            tagLinear(tag, "Action", b.selfAttn->projQKV);
-            if (b.selfAttn->cacheMgr)
-                tag(*b.selfAttn->cacheMgr, "Action.CacheManager");
-            tag(b.selfAttn->attn, "Action.Attn");
-            tagLinear(tag, "Action", b.selfAttn->projOut);
+            tagLinear(tag, "Action", self->projQKV);
+            if (self->cacheMgr)
+                tag(*self->cacheMgr, "Action.CacheManager");
+            tag(self->attn, "Action.Attn");
+            tagLinear(tag, "Action", self->projOut);
         }
-        else if (b.crossAttn)
+        else if (auto* cross = std::get_if<group::CrossAttention>(&b.attn))
         {
-            auto& cross = *b.crossAttn;
-            tagLinear(tag, "Action", cross.projQ);
-            tag(cross.attn, "Action.CrossAttn");
-            tagLinear(tag, "Action", cross.projOut);
+            tagLinear(tag, "Action", cross->projQ);
+            tag(cross->attn, "Action.CrossAttn");
+            tagLinear(tag, "Action", cross->projOut);
         }
         tag(b.norm3, "Action.LayerNorm");
         tagLinear(tag, "Action", b.ffn.fc1);

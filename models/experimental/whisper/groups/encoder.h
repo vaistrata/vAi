@@ -19,7 +19,7 @@
 namespace model::experimental::whisper::group {
 
 
-using EncoderTransformer = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Separate>;
+using EncoderTransformer = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
 
 
 /////////////////////////////////////////////////////////////////////////////////////////

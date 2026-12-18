@@ -7,7 +7,7 @@
 
 namespace model::experimental::lfm2vl::group {
 
-using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic>;
+using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
 
 
 /////////////////////////////////////////////////////////////////////////////////////////

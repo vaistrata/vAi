@@ -89,13 +89,17 @@ The final projection in each sublayer takes the residual through its `shift` slo
 
 With GQA, K and V are projected into fewer heads than the queries (`H == 32`, `Hkv == 8`). RoPE applies only to Q and K; V passes through unchanged.
 
+Q, K, and V are computed with a single `{D, (H + 2·Hkv)·Dh}` projection. `attn` reads Q, and `cacheMgr` K and V, where each sits in the projection's token rows.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-`normQ` and `normK` are `optional` members created only for models with QK normalization, so Llama 3 does not create them.
+`normQK` is an `optional` member that RMS-normalizes Q's and K's heads in place. Llama 3 uses no QK normalization, so it is not created and `qkv` is `splitHeads`.
 
 `projOut` receives the block's residual through `shift` and adds it to the projection result.
 

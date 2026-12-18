@@ -155,16 +155,20 @@ Instead of a separate `Add`, the last projection of each sublayer takes the resi
 
 #### MultiHeadAttention
 
+Q, K, and V are computed with a single projection, `projQKV`. `attn` reads Q, and `cacheMgr` K and V, where each sits in the projection's token rows.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 - **`visionEncoder`**: Q, K and V all have 16 heads. It has neither RoPE nor a KV cache, so `cacheMgr` is not created.
-- **`languageEncoder`, `actionDecoder`**: with GQA, 8 query heads share 1 K/V head, and RoPE applies only to Q and K. With an input width of 1024, `actionDecoder`'s `projQ` maps 1024 -> 2048, `projK` and `projV` map 1024 -> 256, and `projOut` maps 2048 back to 1024.
+- **`languageEncoder`, `actionDecoder`**: with GQA, 8 query heads share 1 K/V head, and RoPE applies only to Q and K. With an input width of 1024, `actionDecoder`'s `projQKV` maps 1024 -> 2560 (Q 2048, K and V 256 each), and `projOut` maps 2048 back to 1024.
 
-None of the three uses QK normalization, so `normQ` and `normK` are not created. `projOut` receives the block residual through `shift` and adds it to the projection result.
+None of the three uses QK normalization, so `normQK` is not created and `qkv` is `splitHeads`. `projOut` receives the block residual through `shift` and adds it to the projection result.
 
 `Rope` reads the KV cache token counter, so in a decode the state and action tokens rotate by their absolute positions after the prefix.
 

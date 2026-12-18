@@ -490,7 +490,8 @@ public:
         for (auto& [name, dst] : outputs)
         {
             VAI_ASSERT(dst);
-            if (dst->data_ != outputs_.at(name).cachedOutput_.data_)
+            const Tensor& cached = outputs_.at(name).cachedOutput_;
+            if (dst->data_ != cached.data_ || dst->baseOffset() != cached.baseOffset())
                 needToRerecordCommands_ = true;
         }
 
