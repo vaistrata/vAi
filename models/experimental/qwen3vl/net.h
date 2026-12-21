@@ -137,7 +137,7 @@ struct Net : public vai::NeuralNet
 
     eva::Buffer causalMask;
     vai::Tensor imageIndex;       // the image tokens' rows in this forward, fed as inImageIndex
-    eva::Buffer tokenPositions;   // [T, 3], each token's MRoPE (t, h, w)
+    vai::Tensor tokenPositions;   // [T, 3], each token's MRoPE (t, h, w), fed as inPositions
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
     : NeuralNet(netCfg)
@@ -171,6 +171,7 @@ struct Net : public vai::NeuralNet
         input("inImages") - visionEncoder - "src"/imageCopy;
         input("inImageIndex") -             "index"/imageCopy;
         imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
+        input("inPositions") - "positions"/decoder;
 
         for (size_t j = 0; j < modelCfg.deepstack.size(); ++j)
         {
@@ -182,9 +183,6 @@ struct Net : public vai::NeuralNet
 
         causalMask = vai::createCausalMask(device(), 1);
         decoder.setCausalMask(causalMask);
-
-        tokenPositions = hostBuffer(maxRuntimeContext * 3);
-        decoder.setPositions(tokenPositions);
 
         visionEncoder.setGridWidth(visionEncoder.patchesPerSide);
     }
@@ -212,13 +210,11 @@ struct Net : public vai::NeuralNet
             VAI_ASSERT(shape[2] == runtimeCfg.imageSize && shape[3] == runtimeCfg.imageSize);
         }
 
-        sync();   // The GPU may still be reading the positions.
-
         // A text token takes the next position on all three axes. An image's tokens
         // share t, spread over h and w by their row and column of its th x tw token
         // grid, and move the text after them on by the longer side.
         const uint32_t* ids = static_cast<const uint32_t*>(promptTokenIds.hostData());
-        uint32_t* pos = (uint32_t*)tokenPositions.map();
+        std::vector<uint32_t> pos(total * 3);
         uint32_t p = nextPosition_;
         uint32_t image = 0;
         const uint32_t pixelsPerToken = modelCfg.patchSize * modelCfg.mergeSize;
@@ -259,6 +255,9 @@ struct Net : public vai::NeuralNet
 
         if (image != imageCount)
             throw std::runtime_error("Qwen3-VL image placeholders do not match the image batch");
+        if (!tokenPositions.isShapeOf(total, 3))
+            tokenPositions = vai::Tensor({ total, 3 });
+        tokenPositions.setData(pos.data());
         if (imageCount > 0)
         {
             if (!imageIndex.isShapeOf(rows.size()))
@@ -275,9 +274,11 @@ struct Net : public vai::NeuralNet
     {
         VAI_ASSERT(inoutTokenId);
 
-        sync();   // The GPU may still be reading the positions.
-        uint32_t* pos = (uint32_t*)tokenPositions.map();
-        pos[0] = pos[1] = pos[2] = nextPosition_++;
+        const uint32_t p = nextPosition_++;
+        const uint32_t pos[3] = { p, p, p };
+        if (!tokenPositions.isShapeOf(1, 3))
+            tokenPositions = vai::Tensor({ 1, 3 });
+        tokenPositions.setData(pos);
 
         step({}, *inoutTokenId, inoutTokenId);
     }
@@ -295,17 +296,6 @@ struct Net : public vai::NeuralNet
     void defineProfileTags(vai::ProfileTagger& tag) = delete;
 
 private:
-    eva::Buffer hostBuffer(uint32_t words)
-    {
-        return device().createBuffer({
-            .size = words * sizeof(uint32_t),
-            .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-            .reqMemProps =
-                eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
-                eva::MEMORY_PROPERTY::HOST_COHERENT,
-        });
-    }
-
     // Each call continues after the cached tokens: the caches advance their counts on the GPU.
     void step(const vai::Tensor& inImages, const vai::Tensor& inTokenIds, vai::Tensor* nextTokenId)
     {
@@ -313,7 +303,7 @@ private:
 
         vai::TensorRefDict outputs = { { "nextTokenId", nextTokenId } };
 
-        vai::TensorDict inputs = { { "inTokenIds", inTokenIds } };
+        vai::TensorDict inputs = { { "inTokenIds", inTokenIds }, { "inPositions", tokenPositions } };
         if (inImages.validShape())
         {
             inputs.emplace("inImages", inImages);

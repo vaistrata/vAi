@@ -142,7 +142,7 @@ causal attention (GQA) over K / V rows, split between five paths
 
 **시그니처**
 
-- 입력: Q [..., Tq, H, headDim], H = Hq or more; K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim]
+- 입력: Q [..., Tq, H, headDim], H = Hq or more; K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim]; positions [Tq, 3] with MRoPE, uint32 in 4-byte slots
 - 출력: out0 attention [..., Tq, Hq, headDim]
 
 **슬롯**
@@ -163,6 +163,7 @@ causal attention (GQA) over K / V rows, split between five paths
 | `xe3L` |  |
 | `freqs` |  |
 | `turnedQ` |  |
+| `positions` |  |
 
 **Config**
 
@@ -194,7 +195,7 @@ kHeadOffset / vHeadOffset placing K's and V's.
 
 Config::ropeCfg turns Q by RoPE here, at the positions its keys sit at: query
 t at keys - Tq + t (Sequential), its grid row and column (Grid2D,
-setGridWidth()), or the rows setPositions() binds (MRoPE). The FA kernels
+setGridWidth()), or its (t, h, w) row of positions (MRoPE). The FA kernels
 turn Q as they stage it; the naive and Xe3 paths, which read Q again per
 key, turn it first in a pass of its own (rope, into turnedQ).
 
@@ -276,7 +277,7 @@ K turned by RoPE and K / V written into a KV cache from the start position to th
 
 **시그니처**
 
-- 입력: K / V [..., Tkv, H, Dh] this forward's keys and values, K unrotated; H is Hkv, or more when one sits in a fused projection's rows (kHeadOffset / vHeadOffset place them); K's and V's may differ
+- 입력: K / V [..., Tkv, H, Dh] this forward's keys and values, K unrotated; H is Hkv, or more when one sits in a fused projection's rows (kHeadOffset / vHeadOffset place them); K's and V's may differ; positions [Tkv, 3] with MRoPE, uint32 in 4-byte slots
 - 파라미터: K_cache / V_cache at Config::kvCacheDtype (a cache only)
 - 출력: outK / outV, for Attention's K / V: K_cache / V_cache with a cache, else K turned and V; [Hkv, rows, Dh] each (headFirst), else [rows, Hkv, Dh], rows the cache's or Tkv
 
@@ -291,6 +292,7 @@ K turned by RoPE and K / V written into a KV cache from the start position to th
 | `K_cache` |  |
 | `V_cache` |  |
 | `freqs` |  |
+| `positions` |  |
 
 **Config**
 
@@ -309,8 +311,8 @@ K turned by RoPE and K / V written into a KV cache from the start position to th
 **동작 및 제약**
 
 Row t of K turns by RoPE at startPos + t (Sequential), by its grid row and
-column (Grid2D, setGridWidth()), by the positions setPositions() binds
-(MRoPE), or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
+column (Grid2D, setGridWidth()), by its (t, h, w) row of positions (MRoPE),
+or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
 with row t of V at cache row startPos + t (ringed: % rows). startPos is the
 uint setStartPos() binds, read at dispatch time; by default the node's own
 endPos, where the last forward ended. The workgroup that finishes last writes
@@ -1172,7 +1174,7 @@ rotary position embedding (half-split rotation)
 
 **시그니처**
 
-- 입력: in0 [..., H, Tq, Dh] (Q or K, Dh even)
+- 입력: in0 [..., H, Tq, Dh] (Q or K, Dh even); positions [Tq, 3] with MRoPE, uint32 in 4-byte slots
 - 파라미터: freqs [Dh/2] per-pair angular frequency, built by the constructor
 - 출력: out0 [..., H, Tq, Dh]
 
@@ -1183,6 +1185,7 @@ rotary position embedding (half-split rotation)
 | `out0` |  |
 | `in0` |  |
 | `freqs` |  |
+| `positions` |  |
 
 **Config**
 
@@ -1207,7 +1210,7 @@ uint setStartPos() binds, read at dispatch time
 Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
 a push constant, so a new width re-records, as a new image size
 does anyway
-MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
+MRoPE       each token's (t, h, w) from its row of positions;
 rope.comp picks the pair's axis from the sections
 
 **커널**

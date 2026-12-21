@@ -166,11 +166,11 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
     }
 
     // RoPE by the model's per-token positions rather than by the counter (MRoPE).
-    void setPositions(eva::Buffer buffer)
+    void setPositions(const vai::Tensor& positions)
     {
-        attn.setPositions(buffer);
+        attn.setPositions(positions);
         if (cacheMgr)
-            cacheMgr->setPositions(buffer);
+            cacheMgr->setPositions(positions);
     }
 
     // RoPE over a grid this many tokens wide (Grid2D).
@@ -286,11 +286,11 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
     }
 
     // See MultiHeadAttention<Separate>::setPositions.
-    void setPositions(eva::Buffer buffer)
+    void setPositions(const vai::Tensor& positions)
     {
-        attn.setPositions(buffer);
+        attn.setPositions(positions);
         if (cacheMgr)
-            cacheMgr->setPositions(buffer);
+            cacheMgr->setPositions(positions);
     }
 
     // See MultiHeadAttention<Separate>::setGridWidth.

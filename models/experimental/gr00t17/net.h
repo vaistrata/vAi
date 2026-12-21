@@ -44,7 +44,7 @@ struct PrefillNet : public vai::NeuralNet
     eva::Buffer causalMask;
     vai::Tensor imageIndex;       // every image token's row
     vai::Tensor textIndex;        // every text token's row; a prefill reads as many as its prompt has
-    eva::Buffer tokenPositions;   // [maxTokens, 3], each token's MRoPE (t, h, w)
+    vai::Tensor tokenPositions;   // [maxTokens, 3]: every token's (t, h, w); a prefill reads as many as its prompt has
 
     // What the prefill leaves for the denoise steps.
     vai::Tensor stateFeatures;   // [1, action.embedDim]
@@ -106,11 +106,9 @@ struct PrefillNet : public vai::NeuralNet
         // clang-format on
 
         causalMask = vai::createCausalMask(device(), 1);
-        tokenPositions = hostBuffer(runtimeCfg.maxTokens * 3);
 
         visionEncoder.setGridWidth(emb.visionInputSize().width / modelCfg.patchSize);
         languageEncoder.setCausalMask(causalMask);
-        languageEncoder.setPositions(tokenPositions);
 
         writeConstantBuffer(modelCfg, runtimeCfg);
     }
@@ -130,7 +128,7 @@ struct PrefillNet : public vai::NeuralNet
         // A text token takes the next position on all three axes. An image's tokens
         // share t, spread over h and w by their row and column of its th x tw token
         // grid, and move the text after them on by the longer side.
-        auto* pos = (std::array<uint32_t, 3>*)tokenPositions.map();
+        std::vector<std::array<uint32_t, 3>> pos(runtimeCfg.maxTokens);
         std::vector<uint32_t> imageRows(frames * th * tw);
         std::vector<uint32_t> textRows(runtimeCfg.maxTokens - imageRows.size());
         uint32_t* imageRow = imageRows.data();
@@ -162,6 +160,7 @@ struct PrefillNet : public vai::NeuralNet
 
         imageIndex = vai::Tensor({ uint32_t(imageRows.size()) }).setData(imageRows.data());
         textIndex = vai::Tensor({ uint32_t(textRows.size()) }).setData(textRows.data());
+        tokenPositions = vai::Tensor({ runtimeCfg.maxTokens, 3 }).setData((const uint32_t*)pos.data());
         imageCopy.setIndex(imageIndex);
         languageEncoder.setImageIndex(imageIndex);
         imageTokens.setIndex(imageIndex);
@@ -189,6 +188,7 @@ struct PrefillNet : public vai::NeuralNet
         if (!promptTokenIds.hostUploaded())
             checkPrompt(static_cast<const uint32_t*>(promptTokenIds.hostData()), total, modelCfg);
         textTokens.setIndex(textIndex.view({ total - imageTokenCount }, 0));
+        languageEncoder.setPositions(tokenPositions.view({ total, 3 }, 0));
 
         // clang-format off
         (*this)({
@@ -221,17 +221,6 @@ private:
             if ((ids[n] == ModelConfig::imageTokenId) != image)
                 throw std::runtime_error("GR00T N1.7 image placeholders do not sit where the chat template puts them");
         }
-    }
-
-    eva::Buffer hostBuffer(uint32_t words)
-    {
-        return device().createBuffer({
-            .size = words * sizeof(uint32_t),
-            .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-            .reqMemProps =
-                eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
-                eva::MEMORY_PROPERTY::HOST_COHERENT,
-        });
     }
 };
 

@@ -13,15 +13,16 @@ namespace vai::node {
   dispatch; without a cache, K turned and K / V laid out for the attention
   Input:  K / V [..., Tkv, H, Dh]   this forward's keys and values, K unrotated;
           H is Hkv, or more when one sits in a fused projection's rows
-          (kHeadOffset / vHeadOffset place them); K's and V's may differ
+          (kHeadOffset / vHeadOffset place them); K's and V's may differ;
+          positions [Tkv, 3] with MRoPE, uint32 in 4-byte slots
   Params: K_cache / V_cache at Config::kvCacheDtype (a cache only)
   Output: outK / outV, for Attention's K / V: K_cache / V_cache with a cache,
           else K turned and V; [Hkv, rows, Dh] each (headFirst), else
           [rows, Hkv, Dh], rows the cache's or Tkv
 
   Row t of K turns by RoPE at startPos + t (Sequential), by its grid row and
-  column (Grid2D, setGridWidth()), by the positions setPositions() binds
-  (MRoPE), or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
+  column (Grid2D, setGridWidth()), by its (t, h, w) row of positions (MRoPE),
+  or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
   with row t of V at cache row startPos + t (ringed: % rows). startPos is the
   uint setStartPos() binds, read at dispatch time; by default the node's own
   endPos, where the last forward ended. The workgroup that finishes last writes
@@ -42,7 +43,6 @@ class CacheManager : public vai::Node
     eva::Buffer endPos_;       // keys the cache holds after this node, the attention's
     eva::Buffer startPos_;     // where this forward writes; endPos_ unless setStartPos()
     eva::Buffer done_;         // workgroups finished, reset by the last one
-    eva::Buffer positions_;    // MRoPE (t, h, w) per K row
     uint32_t gridWidth_ = 0;   // Grid2D tokens per row
     bool borrowedStart_ = false;
     uint32_t Tkv_ = 0;
@@ -80,7 +80,7 @@ public:
         startPos_ = buffer;
         borrowedStart_ = true;
     }
-    void setPositions(eva::Buffer buffer) { positions_ = buffer; }
+    void setPositions(Tensor positions);
     // A push constant, as Rope's: a new width re-records, as the new image size behind it does anyway.
     void setGridWidth(uint32_t width);
     eva::Buffer endPos() const { return endPos_; }
@@ -136,6 +136,8 @@ inline CacheManager::CacheManager(Config config)
     if (config_.ropeCfg)
     {
         addSlot("freqs");
+        if (config_.ropeCfg->posType == RopePosType::MRoPE)
+            addSlot("positions");
         (*this)["freqs"] =
             Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
     }
@@ -143,6 +145,18 @@ inline CacheManager::CacheManager(Config config)
     endPos_ = createCounter(device());
     startPos_ = endPos_;
     done_ = createCounter(device());
+}
+
+// The recording binds the positions' buffer and checks them against Tkv, so a change to either re-records.
+// One without a buffer is set before the first forward, which records anyway.
+inline void CacheManager::setPositions(Tensor positions)
+{
+    Tensor& current = (*this)["positions"];
+    if (current.gpuBufferBound() && positions.gpuBufferBound() &&
+        (current.buffer().buffer != positions.buffer().buffer || current.baseOffset() != positions.baseOffset() ||
+         current.shape() != positions.shape()))
+        ownedNet_->invalidateCommandBuffer();
+    current = std::move(positions);
 }
 
 inline void CacheManager::setGridWidth(uint32_t width)
@@ -174,7 +188,7 @@ inline void CacheManager::prepare()
     vStride_ = vHeads * Dh;
 
     if (config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE)
-        VAI_ASSERT(positions_ && positions_.size() >= uint64_t(Tkv_) * 3 * sizeof(uint32_t));
+        VAI_ASSERT((*this)["positions"].isShapeOf(Tkv_, 3) && (*this)["positions"].dtype() == Dtype::Fp32);
     if (config_.ropeCfg && config_.ropeCfg->posType == RopePosType::Grid2D)
     {
         VAI_ASSERT(gridWidth_ > 0 && "CacheManager: setGridWidth() was never called");
@@ -237,6 +251,7 @@ inline void CacheManager::run(eva::CommandBuffer cmdBuff)
     auto Vc = (*this)["outV"].buffer();
     auto freqs = config_.ropeCfg ? (*this)["freqs"].buffer() : eva::Buffer();
     const bool mrope = config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE;
+    auto positions = mrope ? (*this)["positions"].buffer() : eva::Buffer();
 
     // Rows past the K / V ones zero V (a cache, no ring).
     const uint32_t zeroRows = caching && !config_.kvCacheRing ? Attention::kvZeroTail : 0u;
@@ -257,7 +272,7 @@ inline void CacheManager::run(eva::CommandBuffer cmdBuff)
         config_.vHeadOffset * Dh
     };
 
-    descSet_.write({ K, V, Kc, Vc, startPos_, endPos_, done_, freqs, mrope ? positions_ : eva::Buffer() });
+    descSet_.write({ K, V, Kc, Vc, startPos_, endPos_, done_, freqs, positions });
     cmdBuff.bindPipeline(pipe_)
         .bindDescSets({ descSet_ })
         .setPushConstants(0, sizeof(constants), &constants)

@@ -66,7 +66,8 @@ namespace vai::node {
 /*=============================================================================
   Attention - causal attention (GQA) over K / V rows, split between five paths
   Input : Q [..., Tq, H, headDim], H = Hq or more;
-          K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim]
+          K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim];
+          positions [Tq, 3] with MRoPE, uint32 in 4-byte slots
   Output: out0 attention [..., Tq, Hq, headDim]
 
   Leading axes are more sequences swept in one dispatch; they ride the grid,
@@ -84,7 +85,7 @@ namespace vai::node {
 
   Config::ropeCfg turns Q by RoPE here, at the positions its keys sit at: query
   t at keys - Tq + t (Sequential), its grid row and column (Grid2D,
-  setGridWidth()), or the rows setPositions() binds (MRoPE). The FA kernels
+  setGridWidth()), or its (t, h, w) row of positions (MRoPE). The FA kernels
   turn Q as they stage it; the naive and Xe3 paths, which read Q again per
   key, turn it first in a pass of its own (rope, into turnedQ).
 
@@ -158,7 +159,6 @@ class Attention : public vai::Node
 
     uint32_t kvRows_ = 0;   // K / V rows: every one a key, or with a key count the first keyCount
 
-    eva::Buffer positions_;            // Q's RoPE, MRoPE: (t, h, w) per query
     uint32_t gridWidth_ = 0;           // Q's RoPE, Grid2D: tokens per grid row
     eva::ComputePipeline pipeRopeQ_;   // the naive and Xe3 paths' Q rotation (rope)
     eva::DescriptorSet descSetRopeQ_;
@@ -252,7 +252,7 @@ public:
     // The keys are K / V's first keyCount rows, a uint read at dispatch time. Unset, every row is a key.
     void setKeyCount(eva::Buffer buffer) { keyCount_ = buffer; }
 
-    void setPositions(eva::Buffer buffer) { positions_ = buffer; }
+    void setPositions(Tensor positions);
     // A push constant, as Rope's: a new width re-records, as the new image size behind it does anyway.
     void setGridWidth(uint32_t width);
 
@@ -984,6 +984,8 @@ inline Attention::Attention(Config config)
     {
         addSlot("freqs");
         addSlot("turnedQ");   // the naive and Xe3 paths: Q turned by rope
+        if (config_.ropeCfg->posType == RopePosType::MRoPE)
+            addSlot("positions");
         (*this)["freqs"] =
             Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
     }
@@ -991,6 +993,18 @@ inline Attention::Attention(Config config)
     Hkv = config_.numKVHeads;
     VAI_ASSERT(config_.numQHeads % Hkv == 0);
     groupSize_ = config_.numQHeads / Hkv;   // a leading batch axis scales both sides alike
+}
+
+// The recording binds the positions' buffer and checks them against Tq, so a change to either re-records.
+// One without a buffer is set before the first forward, which records anyway.
+inline void Attention::setPositions(Tensor positions)
+{
+    Tensor& current = (*this)["positions"];
+    if (current.gpuBufferBound() && positions.gpuBufferBound() &&
+        (current.buffer().buffer != positions.buffer().buffer || current.baseOffset() != positions.baseOffset() ||
+         current.shape() != positions.shape()))
+        ownedNet_->invalidateCommandBuffer();
+    current = std::move(positions);
 }
 
 inline void Attention::setGridWidth(uint32_t width)
@@ -1055,7 +1069,7 @@ inline void Attention::prepare()
     const auto ropeSection = rope ? rope->mropeSection : std::array<uint32_t, 3>{};
     const uint32_t ropeTileSize = rope ? rope->tileSize : 1u;
     if (rope && rope->posType == RopePosType::MRoPE)
-        VAI_ASSERT(positions_ && positions_.size() >= uint64_t(Tq) * 3 * sizeof(uint32_t));
+        VAI_ASSERT((*this)["positions"].isShapeOf(Tq, 3) && (*this)["positions"].dtype() == Dtype::Fp32);
     if (rope && rope->posType == RopePosType::Grid2D)
     {
         VAI_ASSERT(gridWidth_ > 0 && "Attention: setGridWidth() was never called");
@@ -1423,7 +1437,7 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
     auto V = (*this)["V"].buffer();
     const bool mrope = config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE;
     auto freqs = config_.ropeCfg ? (*this)["freqs"].buffer() : eva::Buffer();
-    auto positions = mrope ? positions_ : eva::Buffer();
+    auto positions = mrope ? (*this)["positions"].buffer() : eva::Buffer();
     // Q's token rows apart (turnedQ packs its heads), and the token-major K / V's first heads.
     uint32_t qStride = qStride_;
     const uint32_t kOffset = config_.kHeadOffset * config_.headDim, vOffset = config_.vHeadOffset * config_.headDim;
