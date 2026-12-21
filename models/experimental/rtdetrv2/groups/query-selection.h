@@ -83,16 +83,13 @@ struct QuerySelection : public vai::NodeGroup
     vai::node::IndexSelect querySelect, anchorSelect;
 
     QuerySelection(QuerySelectionConfig config)
-    : mask({ .constantIn1 = true })
-    , proj({ .inDim = config.embedDim, .outDim = config.embedDim })
+    : proj({ .inDim = config.embedDim, .outDim = config.embedDim })
     , classHead({ .inDim = config.embedDim, .outDim = config.numClasses })
     , norm({ .eps = config.normEps, .inPlace = true })
     , bbox0({ .inDim = config.embedDim, .outDim = config.embedDim, .actType = vai::ActType::Relu })
     , bbox1({ .inDim = config.embedDim, .outDim = config.embedDim, .actType = vai::ActType::Relu })
     , bbox2({ .inDim = config.embedDim, .outDim = 4 })
     , topk({ .k = config.numQueries })
-    , querySelect({ .indexSlot = true })
-    , anchorSelect({ .constantInput = true, .indexSlot = true })
     {
         auto [anchors, validMask] = generateAnchors(config.featureShapes, proj.oDefaultDtype());
         mask["in1"] = validMask;

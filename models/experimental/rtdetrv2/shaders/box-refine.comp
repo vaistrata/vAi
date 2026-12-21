@@ -1,7 +1,8 @@
 /*=============================================================================
  box-refine.comp:
  Refine normalized boxes: sigmoid(delta + inverse_sigmoid(boxes)).
- Inputs/output: FP32 [Q, 4]. N is the total element count. Dispatch: dispatch2(N).
+ Inputs/output: FP32 [Q, 4]. N is the total element count. Dispatch: one thread per
+ element, workgroups past the x limit folded into y.
 =============================================================================*/
 #version 450
 
@@ -15,7 +16,7 @@ layout(push_constant) uniform PushConstants { uint N; };
 
 void main()
 {
-    uint i = gl_GlobalInvocationID.x;
+    uint i = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     if (i >= N) return;
 
     float box = clamp(boxes[i], 0.0, 1.0);

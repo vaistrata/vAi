@@ -8,7 +8,8 @@
  - rank is a specialization constant, so the axis loop unrolls at pipeline build
    and each rank gets its own straight-line index chain.
  - O (dtypeO) and I (dtypeI) are fp32 or fp16, accessed through same-binding
-   buffer aliases. Dispatch (host): dispatch2(total).
+   buffer aliases. Dispatch (host): one thread per element, workgroups past the
+   x limit folded into y.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -57,7 +58,7 @@ uint inputFlat(uint k)
 
 void main()
 {
-    uint k = gl_GlobalInvocationID.x;      // one thread per output element
+    uint k = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     if (k >= total) return;
 
     writeO(k, readI(inputFlat(k)));

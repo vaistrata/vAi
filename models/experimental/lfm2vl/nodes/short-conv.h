@@ -64,10 +64,10 @@ private:
 inline ShortConv::ShortConv(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("weight", vai::NodeSlot::Persistent);
-    addSlot("convState", vai::NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("weight");
+    addSlot("convState");
 
     VAI_ASSERT(config_.convLen >= 2 && config_.convLen <= maxConvLen);
 

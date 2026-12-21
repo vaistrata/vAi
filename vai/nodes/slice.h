@@ -56,8 +56,8 @@ inline Slice::Slice(Config config)
 : config_(config)
 {
     VAI_ASSERT(config_.count >= 1);
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 
 inline void Slice::prepare()
@@ -151,12 +151,18 @@ inline void Slice::run(eva::CommandBuffer cmdBuff)
             inner, config_.count, axisSize, startIdx, outer * config_.count * inner,
         };
 
+        // One thread per element; workgroups past the x limit fold into y (slice.comp re-linearizes).
+        constexpr uint32_t wgSize = 64;   // = local_size_x of slice
+        const uint32_t groups = CEIL_DIV(constants.total, wgSize);
+        const uint32_t limX = device().maxComputeWorkGroupCount()[0];
+        const uint32_t gy = std::max(1u, CEIL_DIV(groups, limX));
+        const uint32_t gx = CEIL_DIV(groups, gy);
+
         descSet.write({ outBuf, inBuf });
-        cmdBuff
-            .bindPipeline(pipe)
-            .bindDescSets({descSet})
+        cmdBuff.bindPipeline(pipe)
+            .bindDescSets({ descSet })
             .setPushConstants(0, sizeof(constants), &constants)
-            .dispatch2(constants.total)
+            .dispatch(gx, gy)
             .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
         return;
     }

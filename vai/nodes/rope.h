@@ -54,7 +54,8 @@ namespace vai::node {
 
 /*=============================================================================
   Rope - rotary position embedding (half-split rotation)
-  Input:  in0 [..., H, Tq, Dh]   (Q or K, Dh even)
+  Input:  in0 [..., H, Tq, Dh]   (Q or K, Dh even);
+          positions [Tq, 3]      with MRoPE, uint32 in 4-byte slots
   Params: freqs [Dh/2]   per-pair angular frequency, built by the constructor
   Output: out0 [..., H, Tq, Dh]
 
@@ -72,7 +73,7 @@ namespace vai::node {
     Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
                 a push constant, so a new width re-records, as a new image size
                 does anyway
-    MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
+    MRoPE       each token's (t, h, w) from its row of positions;
                 rope.comp picks the pair's axis from the sections
 =============================================================================*/
 class Rope : public vai::Node
@@ -81,7 +82,6 @@ class Rope : public vai::Node
     eva::DescriptorSet descSet;
 
     eva::Buffer startPos_;
-    eva::Buffer positions;
     uint32_t gridWidth_ = 0;
 
 public:
@@ -101,7 +101,7 @@ public:
     void run(eva::CommandBuffer cmdBuff) override;
 
     void setStartPos(eva::Buffer buffer) { startPos_ = buffer; }
-    void setPositions(eva::Buffer buffer) { positions = buffer; }
+    void setPositions(Tensor positions);
     void setGridWidth(uint32_t width);
 
 private:
@@ -112,12 +112,26 @@ private:
 inline Rope::Rope(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("freqs", NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("freqs");
+    if (config_.cfg.posType == RopePosType::MRoPE)
+        addSlot("positions");
 
     (*this)["freqs"] =
         Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(config_.cfg, config_.headDim));
+}
+
+// The recording binds the positions' buffer and checks them against Tq, so a change to either re-records.
+// One without a buffer is set before the first forward, which records anyway.
+inline void Rope::setPositions(Tensor positions)
+{
+    Tensor& current = (*this)["positions"];
+    if (current.gpuBufferBound() && positions.gpuBufferBound() &&
+        (current.buffer().buffer != positions.buffer().buffer || current.baseOffset() != positions.baseOffset() ||
+         current.shape() != positions.shape()))
+        ownedNet_->invalidateCommandBuffer();
+    current = std::move(positions);
 }
 
 inline void Rope::setGridWidth(uint32_t width)
@@ -159,7 +173,7 @@ inline void Rope::prepare()
 
     const uint32_t Tq = inTen.shape()[inTen.shape().size() - 2];
     if (config_.cfg.posType == RopePosType::MRoPE)
-        VAI_ASSERT(positions && positions.size() >= uint64_t(Tq) * 3 * sizeof(uint32_t));
+        VAI_ASSERT((*this)["positions"].isShapeOf(Tq, 3) && (*this)["positions"].dtype() == Dtype::Fp32);
     if (config_.cfg.posType == RopePosType::Grid2D)
     {
         const uint32_t T = config_.cfg.tileSize;
@@ -179,12 +193,13 @@ inline void Rope::run(eva::CommandBuffer cmdBuff)
     // Single set: 0 = O(out), 1 = I(in), 2 = startPos (uniform), 3 = freqs, 4 = positions.
     // What the position type does not read stays null.
     const RopePosType posType = config_.cfg.posType;
+    auto positions = posType == RopePosType::MRoPE ? (*this)["positions"].buffer() : eva::Buffer();
     descSet.write({
         outBuf,
         inBuf,
         posType == RopePosType::Sequential ? startPos_ : eva::Buffer(),
         freqsBuf,
-        posType == RopePosType::MRoPE ? positions : eva::Buffer(),
+        positions,
     });
 
     const auto& shape = (*this)["in0"].shape();

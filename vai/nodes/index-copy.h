@@ -9,13 +9,10 @@ namespace vai::node {
   IndexCopy - write source slices where an index says, as torch.index_copy
   Input:  in0   [d0, .., d(r-1)]
           src   in0's shape with d(axis) replaced by N
-          index [N] with indexSlot: uint32 in 4-byte slots, as token ids ride
+          index [N]   uint32 in 4-byte slots, as token ids ride
   Output: out0  in0 with out0[.., index[n], ..] = src[.., n, ..] along axis
 
-  The index is N uint32: by default in a host-visible buffer the model owns and
-  hands over with setIndex, or with indexSlot the input "index" (e.g. one the GPU
-  computes). It is read at dispatch time, so rewriting the buffer after sync()
-  needs no re-recording. An entry past d(axis) leaves its slice unwritten.
+  An entry past d(axis) leaves its slice unwritten.
 
   out0 aliases in0 and only the N slices are written (= index_copy_), so no
   other node may read in0 after this one. src may be left out of a recording,
@@ -28,7 +25,6 @@ class IndexCopy : public Node
 {
     eva::ComputePipeline pipe_;
     eva::DescriptorSet descSet_;
-    eva::Buffer index_;
     uint32_t vecElems_ = 0;   // elements one thread moves: 4, 2 or 1
     uint32_t rowUnits_ = 0;   // a slice row (the axes behind axis) in vecElems_ units
     uint32_t count_ = 0;      // N
@@ -40,12 +36,11 @@ public:
     struct Config {
         uint32_t axis = 0;
         bool accumulate = false;   // out0[.., index[n], ..] += src[.., n, ..], as torch.index_put_(accumulate=True)
-        bool indexSlot = false;    // the index is the input "index", not setIndex's buffer
     } config_;
 
     IndexCopy();
     IndexCopy(Config config);
-    void setIndex(eva::Buffer buffer) { index_ = buffer; }
+    void setIndex(Tensor index);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 };
@@ -56,12 +51,22 @@ inline IndexCopy::IndexCopy() : IndexCopy(Config()) {}
 inline IndexCopy::IndexCopy(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("src", NodeSlot::Input);
-    if (config_.indexSlot)
-        addSlot("index", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("src");
+    addSlot("index");
     flags_ |= partialInputs;
+}
+
+// The recording binds the index's buffer, so a change re-records.
+// One without a buffer is set before the first forward, which records anyway.
+inline void IndexCopy::setIndex(Tensor index)
+{
+    Tensor& current = (*this)["index"];
+    if (current.gpuBufferBound() && index.gpuBufferBound() &&
+        (current.buffer().buffer != index.buffer().buffer || current.baseOffset() != index.baseOffset()))
+        ownedNet_->invalidateCommandBuffer();
+    current = std::move(index);
 }
 
 inline void IndexCopy::prepare()
@@ -86,17 +91,9 @@ inline void IndexCopy::prepare()
     count_ = srcShape[axis];
     axisSize_ = dstShape[axis];
     rows_ = outerSize(srcShape, srcShape.size() - axis - 1);
-    if (config_.indexSlot)
-    {
-        const Tensor& idx = (*this)["index"];
-        VAI_ASSERT(idx.validShape() && idx.shape().size() == 1 && idx.dtype() == Dtype::Fp32);
-        VAI_ASSERT(idx.shape()[0] >= count_);
-    }
-    else
-    {
-        VAI_ASSERT(index_ && "IndexCopy: setIndex() was never called");
-        VAI_ASSERT(index_.size() >= uint64_t(count_) * sizeof(uint32_t));
-    }
+    const Tensor& idx = (*this)["index"];
+    VAI_ASSERT(idx.validShape() && idx.shape().size() == 1 && idx.dtype() == Dtype::Fp32);
+    VAI_ASSERT(idx.shape()[0] == count_);
 
     const uint64_t rowElems = src.numElements() / rows_;
     vecElems_ = rowElems % 4 == 0 ? 4 : rowElems % 2 == 0 ? 2 : 1;
@@ -121,7 +118,7 @@ inline void IndexCopy::run(eva::CommandBuffer cmdBuff)
 
     auto outBuf = (*this)["out0"].buffer();
     auto srcBuf = (*this)["src"].buffer();
-    auto indexBuf = config_.indexSlot ? (*this)["index"].buffer() : eva::BufferRange(index_);
+    auto indexBuf = (*this)["index"].buffer();
 
     struct {
         uint32_t rowUnits, count, axisSize, rows;

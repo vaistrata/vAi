@@ -65,10 +65,11 @@ In vAi, a model is a DAG built by connecting nodes with `-`.
 ```cpp
 input("inTokenIds") - embedding -                           "in0"/imageCopy;
 input("inImages") - visionEncoder - projector - imageRows - "src"/imageCopy;
+input("inImageIndex") -                                     "index"/imageCopy;
 imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
-`visionEncoder` and `projector` are `optional` members created only for 4B and 12B. `imageRows` (`Reshape`) flattens the image tokens from `[B, 256, D]` to `[B * 256, D]`, and `imageCopy` (`IndexCopy`) writes them over the rows of the `<image_soft_token>` placeholders in the prompt; a step without images passes the embeddings through. `embedding` scales its output by `sqrt(D)`, and `lmHead` shares the embedding's weights.
+`visionEncoder` and `projector` are `optional` members created only for 4B and 12B. `imageRows` (`Reshape`) flattens the image tokens from `[B, 256, D]` to `[B * 256, D]`, and `imageCopy` (`IndexCopy`) writes them over the rows of the `<image_soft_token>` placeholders in the prompt. The rows change with each chunk, so they come in through the `inImageIndex` input; a step without images passes the embeddings through. `embedding` scales its output by `sqrt(D)`, and `lmHead` shares the embedding's weights.
 
 `decoder` is Gemma 3's own [`Transformer`](../../../models/production/gemma3/groups/transformer.h) group. It connects the blocks in order and ends with `finalNorm`.
 

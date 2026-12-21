@@ -57,10 +57,10 @@ inline ConvTranspose::ConvTranspose(Config config)
 {
     VAI_ASSERT(config_.inChannels >= 1u && config_.outChannels >= 1u && config_.kernelSize >= 1u);
 
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("weight", vai::NodeSlot::Persistent);
-    addSlot("bias", vai::NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("weight");
+    addSlot("bias");
 }
 
 inline void ConvTranspose::prepare()

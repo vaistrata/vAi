@@ -6,7 +6,8 @@
    (HF's reshape(gh2, f, gw2, f, C).transpose(0, 2, 1, 3, 4): dh outer, dw, then c)
 
  Pure gather; I / O fp32 or fp16 each (dtypeI / dtypeO).
- Bindings: O=0, I=1. Dispatch (host): dispatch2(gh2 * gw2 * f * f * C).
+ Bindings: O=0, I=1. Dispatch (host): one thread per element of gh2 * gw2 * f * f * C,
+ workgroups past the x limit folded into y.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -33,7 +34,7 @@ layout(push_constant) uniform PushConstants {
 
 void main()
 {
-    const uint idx = gl_GlobalInvocationID.x;
+    const uint idx = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     const uint fC  = f * C;
     const uint ffC = f * fC;
     if (idx >= gh2 * gw2 * ffC) return;

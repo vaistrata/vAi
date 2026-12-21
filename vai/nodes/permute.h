@@ -55,8 +55,8 @@ inline Permute::Permute(std::vector<uint32_t> perms, Config config = Config())
 : perms_(std::move(perms))
 , config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 
     VAI_ASSERT(!perms_.empty() && perms_.size() <= PERMUTE_MAX_RANK);
 }
@@ -217,11 +217,17 @@ inline void Permute::run(eva::CommandBuffer cmdBuff)
     }
     constants.total = total;
 
-    cmdBuff
-        .bindPipeline(pipe)
-        .bindDescSets({descSet})
+    // One thread per element; workgroups past the x limit fold into y (permute.comp re-linearizes).
+    constexpr uint32_t wgSize = 64;   // = local_size_x of permute
+    const uint32_t groups = CEIL_DIV(total, wgSize);
+    const uint32_t limX = device().maxComputeWorkGroupCount()[0];
+    const uint32_t gy = std::max(1u, CEIL_DIV(groups, limX));
+    const uint32_t gx = CEIL_DIV(groups, gy);
+
+    cmdBuff.bindPipeline(pipe)
+        .bindDescSets({ descSet })
         .setPushConstants(0, sizeof(constants), &constants)
-        .dispatch2(total)
+        .dispatch(gx, gy)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 

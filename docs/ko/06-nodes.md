@@ -53,10 +53,10 @@ Applies an element-wise activation.
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 
@@ -89,11 +89,11 @@ element-wise addition for residual connections
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `in1` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `in1` |  |
 
 **동작 및 제약**
 
@@ -118,10 +118,10 @@ Row-wise argmax / greedy sampling
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **동작 및 제약**
 
@@ -142,26 +142,28 @@ causal attention (GQA) over K / V rows, split between five paths
 
 **시그니처**
 
-- 입력: Q [..., Tq, H, headDim], H = Hq or more; K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim]
+- 입력: Q [..., Tq, H, headDim], H = Hq or more; K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim]; positions [Tq, 3] with MRoPE, uint32 in 4-byte slots
 - 출력: out0 attention [..., Tq, Hq, headDim]
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `K` | Input |  |
-| `Q` | Input |  |
-| `V` | Input |  |
-| `out0` | Output |  |
-| `freqs` | Persistent |  |
-| `partialML` | Temporary |  |
-| `partialO` | Temporary |  |
-| `turnedQ` | Temporary |  |
-| `xe3L` | Temporary |  |
-| `xe3P` | Temporary |  |
-| `xe3Q` | Temporary |  |
-| `xe3S` | Temporary |  |
-| `xe3V` | Temporary |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `Q` |  |
+| `K` |  |
+| `V` |  |
+| `partialO` |  |
+| `partialML` |  |
+| `xe3Kt` |  |
+| `xe3V` |  |
+| `xe3S` |  |
+| `xe3P` |  |
+| `xe3Q` |  |
+| `xe3L` |  |
+| `freqs` |  |
+| `turnedQ` |  |
+| `positions` |  |
 
 **Config**
 
@@ -193,7 +195,7 @@ kHeadOffset / vHeadOffset placing K's and V's.
 
 Config::ropeCfg turns Q by RoPE here, at the positions its keys sit at: query
 t at keys - Tq + t (Sequential), its grid row and column (Grid2D,
-setGridWidth()), or the rows setPositions() binds (MRoPE). The FA kernels
+setGridWidth()), or its (t, h, w) row of positions (MRoPE). The FA kernels
 turn Q as they stage it; the naive and Xe3 paths, which read Q again per
 key, turn it first in a pass of its own (rope, into turnedQ).
 
@@ -275,21 +277,22 @@ K turned by RoPE and K / V written into a KV cache from the start position to th
 
 **시그니처**
 
-- 입력: K / V [..., Tkv, H, Dh] this forward's keys and values, K unrotated; H is Hkv, or more when one sits in a fused projection's rows (kHeadOffset / vHeadOffset place them); K's and V's may differ
+- 입력: K / V [..., Tkv, H, Dh] this forward's keys and values, K unrotated; H is Hkv, or more when one sits in a fused projection's rows (kHeadOffset / vHeadOffset place them); K's and V's may differ; positions [Tkv, 3] with MRoPE, uint32 in 4-byte slots
 - 파라미터: K_cache / V_cache at Config::kvCacheDtype (a cache only)
 - 출력: outK / outV, for Attention's K / V: K_cache / V_cache with a cache, else K turned and V; [Hkv, rows, Dh] each (headFirst), else [rows, Hkv, Dh], rows the cache's or Tkv
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `K` | Input |  |
-| `V` | Input |  |
-| `outK` | Output |  |
-| `outV` | Output |  |
-| `K_cache` | Persistent |  |
-| `V_cache` | Persistent |  |
-| `freqs` | Persistent |  |
+| 슬롯 | 비고 |
+|---|---|
+| `outK` |  |
+| `outV` |  |
+| `K` |  |
+| `V` |  |
+| `K_cache` |  |
+| `V_cache` |  |
+| `freqs` |  |
+| `positions` |  |
 
 **Config**
 
@@ -308,8 +311,8 @@ K turned by RoPE and K / V written into a KV cache from the start position to th
 **동작 및 제약**
 
 Row t of K turns by RoPE at startPos + t (Sequential), by its grid row and
-column (Grid2D, setGridWidth()), by the positions setPositions() binds
-(MRoPE), or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
+column (Grid2D, setGridWidth()), by its (t, h, w) row of positions (MRoPE),
+or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
 with row t of V at cache row startPos + t (ringed: % rows). startPos is the
 uint setStartPos() binds, read at dispatch time; by default the node's own
 endPos, where the last forward ended. The workgroup that finishes last writes
@@ -341,10 +344,10 @@ join inputs along one axis
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0, in1, …` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0, in1, …` |  |
 
 **Config**
 
@@ -389,17 +392,17 @@ Off, every input is required, so a recording that cannot supply one drops this n
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `residual` | Input |  |
-| `out0` | Output |  |
-| `bias` | Persistent |  |
-| `scale` | Persistent |  |
-| `weight` | Persistent |  |
-| `split` | Temporary |  |
-| `winM` | Temporary |  |
-| `winV` | Temporary |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `weight` |  |
+| `bias` |  |
+| `scale` |  |
+| `residual` |  |
+| `winV` |  |
+| `winM` |  |
+| `split` |  |
 
 **Config**
 
@@ -460,11 +463,11 @@ read successive table rows, wrapping at the end
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `table` | Persistent |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `table` |  |
 
 **Config**
 
@@ -498,12 +501,12 @@ element-wise affine, O = scale * in0 + shift
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `scale` | PersistentOrInput |  |
-| `shift` | PersistentOrInput |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `scale` |  |
+| `shift` |  |
 
 **동작 및 제약**
 
@@ -534,10 +537,10 @@ Flatten tensor to 1D
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `in0` |  |
+| `out0` |  |
 
 **동작 및 제약**
 
@@ -558,11 +561,11 @@ conditional branch (no computation)
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `else` | Output |  |
-| `then` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `in0` |  |
+| `then` |  |
+| `else` |  |
 
 **동작 및 제약**
 
@@ -595,10 +598,10 @@ element-wise multiply with one operand activated (GLU gating)
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 
@@ -634,13 +637,13 @@ group normalization over a CHW feature map
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `residual` | Input |  |
-| `out0` | Output |  |
-| `scale` | PersistentOrInput |  |
-| `shift` | PersistentOrInput |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `scale` |  |
+| `shift` |  |
+| `residual` |  |
 
 **Config**
 
@@ -695,10 +698,10 @@ Pass-through node (no computation)
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `in0` |  |
+| `out0` |  |
 
 **동작 및 제약**
 
@@ -714,17 +717,17 @@ write source slices where an index says, as torch.index_copy
 
 **시그니처**
 
-- 입력: in0 [d0, .., d(r-1)] src in0's shape with d(axis) replaced by N index [N] with indexSlot: uint32 in 4-byte slots, as token ids ride
+- 입력: in0 [d0, .., d(r-1)] src in0's shape with d(axis) replaced by N index [N] uint32 in 4-byte slots, as token ids ride
 - 출력: out0 in0 with out0[.., index[n], ..] = src[.., n, ..] along axis
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `index` | Input |  |
-| `src` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `src` |  |
+| `index` |  |
 
 **Config**
 
@@ -732,14 +735,10 @@ write source slices where an index says, as torch.index_copy
 |---|---|---|---|
 | `axis` | `uint32_t` | `0` |  |
 | `accumulate` | `bool` | `false` | out0[.., index[n], ..] += src[.., n, ..], as torch.index_put_(accumulate=True) |
-| `indexSlot` | `bool` | `false` | the index is the input "index", not setIndex's buffer |
 
 **동작 및 제약**
 
-The index is N uint32: by default in a host-visible buffer the model owns and
-hands over with setIndex, or with indexSlot the input "index" (e.g. one the GPU
-computes). It is read at dispatch time, so rewriting the buffer after sync()
-needs no re-recording. An entry past d(axis) leaves its slice unwritten.
+An entry past d(axis) leaves its slice unwritten.
 
 out0 aliases in0 and only the N slices are written (= index_copy_), so no
 other node may read in0 after this one. src may be left out of a recording,
@@ -762,32 +761,20 @@ read the rows an index lists, as torch.index_select along axis 0
 
 **시그니처**
 
-- 입력: in0 [N, d1, .., dn] (fp32 or fp16) index [K] with indexSlot: uint32 in 4-byte slots, as token ids ride
+- 입력: in0 [N, d1, .., dn] (fp32 or fp16) index [K] uint32 in 4-byte slots, as token ids ride
 - 출력: out0 [K, d1, .., dn] out0[k] = in0[index[k]], in0's dtype
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `index` | Input |  |
-| `out0` | Output |  |
-
-**Config**
-
-| 필드 | 타입 | 기본값 | 설명 |
-|---|---|---|---|
-| `constantInput` | `bool` | `false` | in0 is a parameter, not an input |
-| `indexSlot` | `bool` | `false` | the index is the input "index", not setIndex's buffer |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `index` |  |
 
 **동작 및 제약**
 
-The index is K uint32: by default in a host-visible buffer the model owns and
-hands over with setIndex(buffer, K), or with indexSlot the input "index" (e.g.
-one the GPU computes). It is read at dispatch time, so rewriting the buffer
-after sync() needs no re-recording; a new K does, as out0's shape follows it.
-
 Rows come in index order, repeats kept. An entry past N gives a zero row.
-With constantInput, in0 is a parameter the loader fills (e.g. a lookup table).
 
 **커널**
 
@@ -808,12 +795,12 @@ layer normalization over the feature axis, single kernel
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `scale` | PersistentOrInput |  |
-| `shift` | PersistentOrInput |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `scale` |  |
+| `shift` |  |
 
 **Config**
 
@@ -868,17 +855,17 @@ O = I · Wᵀ, split between two output decompositions
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `shift` | Input |  |
-| `out0` | Output |  |
-| `weight` | Persistent |  |
-| `bias` | PersistentOrInput |  |
-| `scale` | PersistentOrInput |  |
-| `inQuant` | Temporary |  |
-| `inputF16` | Temporary |  |
-| `partial` | Temporary |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `weight` |  |
+| `partial` |  |
+| `inputF16` |  |
+| `bias` |  |
+| `scale` |  |
+| `shift` |  |
+| `inQuant` |  |
 
 **Config**
 
@@ -976,11 +963,11 @@ Element-wise multiplication
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `in1` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `in1` |  |
 
 **동작 및 제약**
 
@@ -1005,10 +992,10 @@ Replicates CHW pixels by an integer scale factor.
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **동작 및 제약**
 
@@ -1034,10 +1021,10 @@ Permutes the axes of a tensor of any rank.
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **동작 및 제약**
 
@@ -1069,10 +1056,10 @@ The rank is a specialization constant, so the pool holds one pipeline per rank.
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 
@@ -1109,10 +1096,10 @@ Reshape tensor to specified dimensions
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **동작 및 제약**
 
@@ -1137,12 +1124,12 @@ RMS normalization over the feature axis, single kernel
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `scale` | PersistentOrInput |  |
-| `shift` | PersistentOrInput |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `scale` |  |
+| `shift` |  |
 
 **Config**
 
@@ -1187,17 +1174,18 @@ rotary position embedding (half-split rotation)
 
 **시그니처**
 
-- 입력: in0 [..., H, Tq, Dh] (Q or K, Dh even)
+- 입력: in0 [..., H, Tq, Dh] (Q or K, Dh even); positions [Tq, 3] with MRoPE, uint32 in 4-byte slots
 - 파라미터: freqs [Dh/2] per-pair angular frequency, built by the constructor
 - 출력: out0 [..., H, Tq, Dh]
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `freqs` | Persistent |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `freqs` |  |
+| `positions` |  |
 
 **Config**
 
@@ -1222,7 +1210,7 @@ uint setStartPos() binds, read at dispatch time
 Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
 a push constant, so a new width re-records, as a new image size
 does anyway
-MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
+MRoPE       each token's (t, h, w) from its row of positions;
 rope.comp picks the pair's axis from the sections
 
 **커널**
@@ -1244,11 +1232,11 @@ write slices into rows, as torch.slice_scatter on dim 0
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `in1` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `in1` |  |
 
 **Config**
 
@@ -1277,10 +1265,10 @@ Take a run of consecutive indices along one axis
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 
@@ -1320,12 +1308,12 @@ token embedding, optionally fused with positional embedding
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `posWeight` | Persistent |  |
-| `weight` | Persistent |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `weight` |  |
+| `posWeight` |  |
 
 **Config**
 
@@ -1371,11 +1359,11 @@ row-wise top-k sampling, one kernel run as two passes
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `cands` | Temporary |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `cands` |  |
 
 **Config**
 
@@ -1425,10 +1413,10 @@ Casts each tensor element to another dtype.
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 
@@ -1460,10 +1448,10 @@ Split one axis into several, as torch.unflatten
 
 **슬롯**
 
-| 슬롯 | 종류 | 비고 |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| 슬롯 | 비고 |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 

@@ -57,9 +57,9 @@ inline UvPosEmbed::UvPosEmbed(Config config)
     VAI_ASSERT(config_.channels >= 4 && config_.channels % 4 == 0);
     VAI_ASSERT(config_.imageHeight >= 1 && config_.imageWidth >= 1);
 
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("freqs", vai::NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("freqs");
 
     // In fp32, as make_sincos_pos_embed takes them.
     const uint32_t q = config_.channels / 4;

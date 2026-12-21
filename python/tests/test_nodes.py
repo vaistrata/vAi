@@ -1,5 +1,5 @@
 """Builtin nodes: the re-export list, a node's weights set from Python, and
-IndexCopy's binding-owned index buffer.
+IndexCopy's index, set from Python or wired.
 
 The kernels themselves are the core's to test.
 """
@@ -41,9 +41,9 @@ def test_linear_with_bias():
     np.testing.assert_allclose(out.to_numpy(), [11.0, 22.0, 33.0, 44.0])
 
 
-def test_index_copy_rewrites_and_grows_its_index():
-    """set_index rewrites the node's own index in place, or grows it, which
-    re-records the net; a forward without src passes in0 through."""
+def test_index_copy_index_set_from_outside():
+    """An index set before the first forward stays through re-recordings; a forward
+    without src passes in0 through."""
     T = pyvai.Tensor.from_numpy
 
     class Net(pyvai.NeuralNet):
@@ -53,25 +53,26 @@ def test_index_copy_rewrites_and_grows_its_index():
             self.input("dst") - "in0" / self.c - self.output("out0")
             self.input("src") - "src" / self.c
 
-    dst = np.zeros((5, 2), dtype=np.float32)
+    index = [3, 0, 4]
+    src = np.arange(2 * len(index), dtype=np.float32).reshape(-1, 2) + 1
     net = Net()
-    for index in ([3, 0], [1, 4], [4, 2, 0]):
-        src = np.arange(2 * len(index), dtype=np.float32).reshape(-1, 2) + 1
-        net.c.set_index(index)
+    net.c.set_index(T(np.array(index, dtype=np.uint32).view(np.float32)))
+    for rows in (5, 7):  # a new dst shape re-records; the index stays
+        dst = np.zeros((rows, 2), dtype=np.float32)
         want = dst.copy()
         want[index] = src
         np.testing.assert_array_equal(net(dst=T(dst), src=T(src)).to_numpy(), want)
     np.testing.assert_array_equal(net(dst=T(dst + 7)).to_numpy(), dst + 7)
 
 
-def test_index_copy_index_slot():
-    """With index_slot the index is an input, raw uint32 in fp32 slots."""
+def test_index_copy_index_input():
+    """Wired from a net input, the index changes each forward, raw uint32 in fp32 slots."""
     T = pyvai.Tensor.from_numpy
 
     class Net(pyvai.NeuralNet):
         def __init__(self):
             super().__init__()
-            self.c = nodes.IndexCopyNode(index_slot=True)
+            self.c = nodes.IndexCopyNode()
             self.input("dst") - "in0" / self.c - self.output("out0")
             self.input("src") - "src" / self.c
             self.input("index") - "index" / self.c

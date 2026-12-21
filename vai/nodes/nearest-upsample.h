@@ -50,8 +50,8 @@ inline NearestUpsample::NearestUpsample(uint32_t scaleFactor, Config config)
 {
     VAI_ASSERT(scale > 1u);
 
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 
 inline void NearestUpsample::prepare()

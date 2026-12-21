@@ -11,7 +11,8 @@
  - axis 0 never reaches this kernel — there the run is contiguous and the node
    aliases or copies it on the host side.
  - O (dtypeO) and I (dtypeI) are fp32 or fp16, accessed through same-binding
-   buffer aliases. Dispatch (host): dispatch2(total).
+   buffer aliases. Dispatch (host): one thread per element, workgroups past the
+   x limit folded into y.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -42,7 +43,7 @@ void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f
 
 void main()
 {
-    uint k = gl_GlobalInvocationID.x;      // one thread per output element
+    uint k = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     if (k >= total) return;
 
     uint i    = k % inner;

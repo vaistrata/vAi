@@ -43,7 +43,7 @@ struct EncoderLayer : public vai::NodeGroup
           { .embedDim = config.embedDim,
             .headDim = config.headDim,
             .numQHeads = config.numHeads,
-            .posCfg = node::Add::Config{ .constantIn1 = true } })
+            .posCfg = node::Add::Config{} })
     , norm1({ .eps = config.eps, .inPlace = true })
     , norm2({ .eps = config.eps, .inPlace = true })
     , fc1({ .inDim = config.embedDim, .outDim = config.ffnHiddenDim })

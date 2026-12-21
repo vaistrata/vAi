@@ -6,6 +6,7 @@
 #include "fixed-string.h"
 #include <map>
 #include <memory>
+#include <ranges>
 
 namespace vai {
 
@@ -84,26 +85,22 @@ class NodeSlot
 {
     friend class NeuralNet;
 
-public:
-    // PersistentOrInput: a parameter the loader fills, or an input once wired.
-    enum Type { Input, Output, Temporary, Persistent, PersistentOrInput };
+    // from's value goes into to. Both end slots hold the edge.
+    struct Edge
+    {
+        NodeSlot& from;
+        NodeSlot& to;
+    };
 
-private:
-    Type type_;
     Node& parent_;
-    std::vector<NodeSlot*> connections_;
+    std::vector<std::shared_ptr<const Edge>> edges_;
 
     Tensor value_;
 
 public:
-    NodeSlot(Type type, Node* parent) : type_(type), parent_(*parent) {}
-
-    // PersistentOrInput resolves by its wiring, so callers see Persistent or Input.
-    Type type() const
+    explicit NodeSlot(Node* parent)
+    : parent_(*parent)
     {
-        if (type_ == PersistentOrInput)
-            return connections_.empty() ? Persistent : Input;
-        return type_;
     }
 
     const Node& parent() const
@@ -111,9 +108,11 @@ public:
         return parent_;
     }
 
-    const std::vector<NodeSlot*>& connections() const
+    // A partner slot gone first already took the edge out of this list.
+    ~NodeSlot()
     {
-        return connections_;
+        for (const auto& e : edges_)
+            std::erase(&e->from == this ? e->to.edges_ : e->from.edges_, e);
     }
 
     Tensor& getValueRef()
@@ -126,26 +125,34 @@ public:
         return value_;
     }
 
-    // Whether connect(a, b) takes the pair: an output into an input, or into a
-    // PersistentOrInput slot, which the wiring makes an input.
-    static bool connectable(const NodeSlot& a, const NodeSlot& b)
+    // The slots this one takes its value from.
+    auto fromSlots() const
     {
-        return a.type_ == Output && (b.type_ == Input || b.type_ == PersistentOrInput);
+        return edges_ | std::views::filter([this](const auto& e) { return &e->to == this; }) |
+               std::views::transform([](const auto& e) { return &e->from; });
+    }
+
+    // The slots this one gives its value to.
+    auto toSlots() const
+    {
+        return edges_ | std::views::filter([this](const auto& e) { return &e->from == this; }) |
+               std::views::transform([](const auto& e) { return &e->to; });
     }
 
     static void connect(NodeSlot& a, NodeSlot& b)
     {
-        VAI_ASSERT(connectable(a, b));
-        for (NodeSlot* s : a.connections_)
+        for (NodeSlot* s : a.toSlots())
             if (s == &b) return;
-        a.connections_.push_back(&b);
-        b.connections_.push_back(&a);
+        std::shared_ptr<const Edge> e = std::make_shared<Edge>(Edge{ a, b });
+        a.edges_.push_back(e);
+        b.edges_.push_back(e);
     }
 
     static void disconnect(NodeSlot& a, NodeSlot& b)
     {
-        std::erase(a.connections_, &b);
-        std::erase(b.connections_, &a);
+        auto matches = [&](const auto& e) { return &e->from == &a && &e->to == &b; };
+        std::erase_if(a.edges_, matches);
+        std::erase_if(b.edges_, matches);
     }
 };
 
@@ -200,10 +207,7 @@ protected:
     uint32_t flags_ = 0;
     vai::DtypeKnob oDtype_{ vai::Dtype::None };   // None: the net's oDefaultDtype
 
-    void addSlot(const std::string& name, NodeSlot::Type type)
-    {
-        slots_.try_emplace(name, type, this);
-    }
+    void addSlot(const std::string& name) { slots_.try_emplace(name, this); }
 
 public:
     Node();

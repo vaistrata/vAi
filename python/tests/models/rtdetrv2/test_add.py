@@ -14,10 +14,10 @@ def test_add():
     )
 
 
-def test_add_constant_in1():
+def test_add_param_in1():
     """The encoder's position embedding: in1 is a parameter, not an input."""
     check_node(
-        lambda: rtdetrv2.AddNode(constant_in1=True),
+        rtdetrv2.AddNode,
         {"in0": (6, 32)},
         lambda in0, in1: in0 + in1,
         params={"in1": (6, 32)},

@@ -75,8 +75,8 @@ template<PoolMode mode>
 inline Pool2d<mode>::Pool2d(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 
     VAI_ASSERT(config_.kernelSize >= 1 && config_.stride >= 1);
     VAI_ASSERT(config_.padding * 2 <= config_.kernelSize);

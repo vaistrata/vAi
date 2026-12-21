@@ -3,8 +3,9 @@
      O = I0 * I1   (element-wise, with right-aligned broadcasting)
 
  - O (dtypeO) and I0 / I1 (dtypeI, shared) are fp32 or fp16, accessed through
-   same-binding buffer aliases. Dispatch (host): dispatch2(N) -- one thread
-   per output element. rank == 0 keeps the same-shape direct indexing path.
+   same-binding buffer aliases. Dispatch (host): one thread per output
+   element, workgroups past the x limit folded into y. rank == 0 keeps the
+   same-shape direct indexing path.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -37,7 +38,7 @@ void writeO(uint i, float v) { if (dtypeO == 0u) bO_f32[i] = v; else bO_f16[i] =
 
 void main()
 {
-    uint e = gl_GlobalInvocationID.x;
+    uint e = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     if (e >= N) return;
 
     uint i0 = e, i1 = e;

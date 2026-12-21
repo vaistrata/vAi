@@ -11,8 +11,6 @@ namespace model::experimental::rtdetrv2::node {
   Output: in0 + in1
 
   Inputs must have identical shapes and dtypes.
-  With constantIn1, assign in1 before inference; it is uploaded and retained
-  as a persistent tensor instead of receiving a graph connection.
 =============================================================================*/
 class Add : public vai::Node
 {
@@ -22,7 +20,6 @@ class Add : public vai::Node
 public:
     struct Config
     {
-        bool constantIn1 = false;
     } config_;
 
     Add();
@@ -40,9 +37,9 @@ inline Add::Add()
 inline Add::Add(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("in1", config_.constantIn1 ? vai::NodeSlot::Persistent : vai::NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("in1");
 }
 
 inline void Add::prepare()
@@ -75,10 +72,17 @@ inline void Add::run(eva::CommandBuffer cmdBuff)
 
     uint32_t N = (*this)["in0"].numElements();
 
+    // One thread per element; workgroups past the x limit fold into y (add.comp re-linearizes).
+    constexpr uint32_t wgSize = 64;   // = local_size_x of add
+    const uint32_t groups = CEIL_DIV(N, wgSize);
+    const uint32_t limX = device().maxComputeWorkGroupCount()[0];
+    const uint32_t gy = std::max(1u, CEIL_DIV(groups, limX));
+    const uint32_t gx = CEIL_DIV(groups, gy);
+
     cmdBuff.bindPipeline(pipe_)
         .setPushConstants(0, sizeof(N), &N)
         .bindDescSets({ descSet_ })
-        .dispatch2(N)
+        .dispatch(gx, gy)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 

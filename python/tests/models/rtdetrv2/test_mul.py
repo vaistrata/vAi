@@ -25,10 +25,10 @@ def test_mul(in0, in1):
     )
 
 
-def test_mul_constant_in1():
+def test_mul_param_in1():
     """Query selection's valid-anchor mask: in1 is a parameter broadcast over channels."""
     check_node(
-        lambda: rtdetrv2.MulNode(constant_in1=True),
+        lambda: rtdetrv2.MulNode(),
         {"in0": (1, 40, 8)},
         lambda in0, in1: in0 * in1,
         params={"in1": (1, 40, 1)},

@@ -69,7 +69,7 @@ This analysis runs on the first call. There is no path that detects later connec
 
 ### 2.6 Weight preparation
 
-If `needToUploadParams_` is set, `uploadModelParams()` checks the slots of the sorted nodes whose `type()` is `Persistent`. It prepares buffers for tensors that have a valid shape and no GPU buffer, and transfers any CPU data. Weights on branches not selected by the current Gate are also processed.
+If `needToUploadParams_` is set, `uploadModelParams()` prepares buffers for the tensors in the sorted nodes' slots that have a valid shape and no GPU buffer, and transfers any CPU data. Values a recording fills are cleared after it, and graph inputs are bound first by `prepareInputs()`, so what meets this condition is the values the loader or a setter put in from outside. Weights on branches not selected by the current Gate are also processed.
 
 Weights are transferred in chunks, and the transfer is complete when the function returns. CPU copies of weights prepared for transfer are removed. When preparation is done, `needToUploadParams_` is cleared and command re-recording is marked. Ordinary command re-recording does not prepare weights again. Chunk handling and buffer attachment are covered in [Weight upload implementation](tensor.md#42-weights).
 
@@ -86,7 +86,7 @@ It traverses the sorted nodes and performs the following for each node needed on
 
 This process connects tensor handles and records commands. Actual GPU computation happens after the recording is submitted. Buffer allocation and passing for intermediate tensors are described in [Intermediate results](tensor.md#63-intermediate-results). The conditions for sharing a user-provided output buffer are in [Final outputs](tensor.md#64-final-outputs).
 
-After each node's commands are recorded, slot values other than `Persistent` are cleared. Nodes excluded from the execution path are cleaned up in the same way. Final outputs remain as separate references in `OutputNode::cachedOutput_`. Reuse of intermediate buffers returned when slot references are cleared is covered in [Return and reuse](tensor.md#7-return-and-reuse).
+After each node's commands are recorded, the slot values that recording filled are cleared: slots that were empty before `prepare()` and got a value, and input slots a preceding node filled. A node excluded from the execution path clears only the input slots preceding nodes filled. A graph input this recording does not use lets go of the tensor from an earlier call when recording starts. Final outputs remain as separate references in `OutputNode::cachedOutput_`. Reuse of intermediate buffers returned when slot references are cleared is covered in [Return and reuse](tensor.md#7-return-and-reuse).
 
 ### 2.8 Submitting commands to the GPU queue
 

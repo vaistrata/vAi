@@ -65,12 +65,12 @@ private:
 inline Activation::Activation(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 ```
 
-생성자는 설정을 보관하고 슬롯을 등록합니다. 슬롯 종류의 의미는 [노드: 슬롯과 텐서](../03-usage/node.md#1-슬롯과-텐서)에 있습니다. ReLU 기본 경로에는 `in0`과 `out0`이 필요합니다.
+생성자는 설정을 보관하고 슬롯을 이름으로 등록합니다. 슬롯의 역할은 [노드: 슬롯과 텐서](../03-usage/node.md#1-슬롯과-텐서)에 있습니다. ReLU 기본 경로에는 `in0`과 `out0`이 필요합니다.
 
 <a id="3-커널에서-값-계산하기"></a>
 
@@ -283,7 +283,7 @@ const float* result = y.getData<float>();
 
 ### 6.1 가중치, 캐시와 조건부 슬롯
 
-용도가 `Persistent`인 `Tensor`는 생성자나 가중치 로더에서 형상과 dtype을 정합니다. 엔진은 첫 `prepare()` 전에 GPU 버퍼를 배정하고 CPU에 있는 값을 업로드합니다. 초기값이 필요한 캐시는 사용 전에 그 값을 채웁니다.
+기록 사이에 유지할 `Tensor`(가중치, 캐시)는 생성자나 가중치 로더에서 형상과 dtype을 정합니다. 엔진은 첫 `prepare()` 전에 GPU 버퍼를 배정하고 CPU에 있는 값을 업로드합니다. 초기값이 필요한 캐시는 사용 전에 그 값을 채웁니다. `prepare()`가 빈 슬롯에 넣은 값은 그 노드의 기록 뒤 비워지므로, `prepare()`에서 만들어야 하는 캐시는 노드 멤버에 두고 `prepare()`마다 슬롯에 넣습니다.
 
 설정에 따라 필요한 슬롯만 등록할 수 있습니다. 다음은 `CacheManager`의 생성자에서 발췌한 코드입니다. 캐시를 쓸 때(`kvCacheSize > 0`)만 캐시 슬롯을 등록하고, 그 `Tensor`를 생성자에서 직접 만듭니다.
 
@@ -296,19 +296,19 @@ if (caching)
         config_.headFirst
             ? std::vector<uint32_t>{ Hkv, rows, config_.headDim }
             : std::vector<uint32_t>{ rows, Hkv, config_.headDim };
-    addSlot("K_cache", NodeSlot::Persistent);
-    addSlot("V_cache", NodeSlot::Persistent);
+    addSlot("K_cache");
+    addSlot("V_cache");
     (*this)["K_cache"] = Tensor(shape, config_.kvCacheDtype);
     (*this)["V_cache"] = Tensor(shape, config_.kvCacheDtype);
 }
 ```
 
-연결했을 때만 쓰는 입력은 조건 없이 등록하고, 값의 형상으로 연결 여부를 확인합니다. 가중치로 채우거나 앞 노드에서 받을 파라미터는 `PersistentOrInput`으로 등록합니다. 다음은 `Linear`의 발췌입니다.
+연결했을 때만 쓰는 입력은 조건 없이 등록하고, 값의 형상으로 연결 여부를 확인합니다. 가중치로 채우거나 앞 노드에서 받을 파라미터도 같은 방식으로 등록하고 확인합니다. 다음은 `Linear`의 발췌입니다.
 
 ```cpp
-addSlot("bias", NodeSlot::PersistentOrInput);
-addSlot("scale", NodeSlot::PersistentOrInput);
-addSlot("shift", NodeSlot::Input);
+addSlot("bias");
+addSlot("scale");
+addSlot("shift");
 
 bool hasShift() const { return (*this)["shift"].validShape(); }
 ```
@@ -352,7 +352,7 @@ GLSL의 `barrier()`는 같은 워크그룹의 스레드를 동기화합니다. [
 | 비용 | 스테이징 버퍼(staging buffer)를 거치는 업로드 | 재기록 | 완료 대기 |
 | 담을 수 있는 것 | 텐서 | 작은 값 | 구조체, 마스크, 인덱스 표 |
 | 알맞은 경우 | 매 호출 바뀌는 값 | 잘 바뀌지 않는 값 | 잘 바뀌지 않는 값, 매 단계 완료를 기다리는 루프 |
-| 예 | GPT-2의 `inTokenIds` | `Rope::setGridWidth()` | Gemma3의 `imageCopy.setIndex()` |
+| 예 | GPT-2의 `inTokenIds` | `Rope::setGridWidth()` | Gemma3의 `decoder.setCausalMask()` |
 
 **입력 텐서**는 그래프의 일부라 엔진이 업로드와 기록 재사용을 처리합니다. 형상과 버퍼가 그대로면 값만 바꿔도 다시 기록하지 않습니다.
 
@@ -373,11 +373,9 @@ inline void Rope::setGridWidth(uint32_t width)
 **CPU가 쓰는 버퍼**는 바인딩이 그대로이므로 내용을 바꿔도 다시 기록하지 않습니다. 버퍼를 받는 메서드는 첫 호출 전에 부릅니다. GPU가 그 버퍼를 아직 읽고 있을 수 있으므로 쓰기 전에 모델의 `sync()`로 이전 추론의 완료를 기다립니다. 이 대기 동안 CPU와 GPU가 함께 일하지 못하므로 자주 바뀌는 값에는 맞지 않습니다. LLM 디코드 루프처럼 매 단계 결과를 읽느라 어차피 기다리는 경우에는 추가 비용이 거의 없습니다.
 
 ```cpp
-sync();   // The GPU may still be reading the masks and imageIndex.
-uint32_t* rows = imageIndex ? (uint32_t*)imageIndex.map() : nullptr;
-for (uint32_t start : chunkStarts)
-    for (uint32_t t = 0; t < tokensPerImage; ++t)
-        *rows++ = start + t;
+sync();   // The GPU may still be reading the masks.
+vai::writeCausalMask(causalMask, causalBits, blockEnd);
+vai::writeCausalMask(localMask, causalBits, blockEnd, modelCfg.slidingWindow);
 ```
 
 <a id="6-결과-확인하기"></a>

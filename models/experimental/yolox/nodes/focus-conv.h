@@ -78,11 +78,11 @@ inline FocusConv::FocusConv(uint32_t inChannels, uint32_t outChannels, uint32_t 
 {
     VAI_ASSERT(inChannels != 0u && outChannels != 0u);
     VAI_ASSERT(kernelSize == 3u);
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("weight", vai::NodeSlot::Persistent);
-    addSlot("scale", vai::NodeSlot::Persistent);
-    addSlot("bias", vai::NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("weight");
+    addSlot("scale");
+    addSlot("bias");
 }
 
 inline vai::node::Workload FocusConv::makeFocusWorkload() const
