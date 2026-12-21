@@ -131,10 +131,17 @@ inline void Mul::run(eva::CommandBuffer cmdBuff)
         uint32_t rank;
     } constants = { N, broadcastRank_ };
 
+    // One thread per element; workgroups past the x limit fold into y (mul.comp re-linearizes).
+    constexpr uint32_t wgSize = 64;   // = local_size_x of mul
+    const uint32_t groups = CEIL_DIV(N, wgSize);
+    const uint32_t limX = device().maxComputeWorkGroupCount()[0];
+    const uint32_t gy = std::max(1u, CEIL_DIV(groups, limX));
+    const uint32_t gx = CEIL_DIV(groups, gy);
+
     cmdBuff.bindPipeline(pipe_)
         .setPushConstants(0, sizeof(constants), &constants)
         .bindDescSets({ descSet_ })
-        .dispatch2(N)
+        .dispatch(gx, gy)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 

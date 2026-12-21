@@ -301,13 +301,13 @@ struct Net : public vai::NeuralNet
         visionEncoder.setGridWidth(modelCfg.embodiment.visionInputSize().width / modelCfg.patchSize);
         languageEncoder.setCausalMask(causalMask);
 
-        writeConstantBuffer();
+        initConstantInputs();
     }
 
     // Writes the prompt layout every prefill reads: each token's MRoPE position and the
     // image and text tokens' rows. The task's rows and positions run on to maxTokens, so a
     // prompt of any length reads them as they are.
-    void writeConstantBuffer()
+    void initConstantInputs()
     {
         const ImageSize input = modelCfg.embodiment.visionInputSize();
         const uint32_t pixelsPerToken = modelCfg.patchSize * modelCfg.mergeSize;
@@ -361,7 +361,7 @@ struct Net : public vai::NeuralNet
     // Input: images [B, C, H, W], every camera frame of the observation, H and W the
     //        embodiment's vision input size. promptTokenIds [T], on the host.
     //        state [1, stateDim], normalized and padded.
-    // The prompt follows writeConstantBuffer()'s layout. A prompt not yet uploaded (a new tensor, or new
+    // The prompt follows initConstantInputs()'s layout. A prompt not yet uploaded (a new tensor, or new
     // data set on it) is checked against the layout; one already uploaded costs nothing.
     void prefill(const vai::Tensor& images, const vai::Tensor& promptTokenIds, const vai::Tensor& state)
     {
@@ -419,7 +419,7 @@ struct Net : public vai::NeuralNet
     void defineProfileTags(vai::ProfileTagger& tag) = delete;
 
 private:
-    // Checks a new prompt's image placeholders sit where writeConstantBuffer() laid them out.
+    // Checks a new prompt's image placeholders sit where initConstantInputs() laid them out.
     void checkPrompt(const uint32_t* ids, uint32_t total) const
     {
         const uint32_t head = ModelConfig::promptHeadTokens;

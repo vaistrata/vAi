@@ -48,10 +48,18 @@ inline void BoxRefine::run(eva::CommandBuffer cmdBuff)
     auto outBuf = (*this)["out0"].buffer();
     uint32_t numElements = (*this)["out0"].numElements();
     descSet_.write({ outBuf, (*this)["boxes"].buffer(), (*this)["delta"].buffer() });
+
+    // One thread per element; workgroups past the x limit fold into y (box-refine.comp re-linearizes).
+    constexpr uint32_t wgSize = 64;   // = local_size_x of box-refine
+    const uint32_t groups = CEIL_DIV(numElements, wgSize);
+    const uint32_t limX = device().maxComputeWorkGroupCount()[0];
+    const uint32_t gy = std::max(1u, CEIL_DIV(groups, limX));
+    const uint32_t gx = CEIL_DIV(groups, gy);
+
     cmdBuff.bindPipeline(pipe_)
         .bindDescSets({ descSet_ })
         .setPushConstants(0, sizeof(numElements), &numElements)
-        .dispatch2(numElements)
+        .dispatch(gx, gy)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 

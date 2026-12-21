@@ -45,10 +45,18 @@ inline void QueryScore::run(eva::CommandBuffer cmdBuff)
     auto scoresBuf = (*this)["out0"].buffer();
     uint32_t constants[] = { logits.shape()[0], logits.shape()[1] };
     descSet_.write({ scoresBuf, logits.buffer() });
+
+    // One thread per row; workgroups past the x limit fold into y (query-score.comp re-linearizes).
+    constexpr uint32_t wgSize = 64;   // = local_size_x of query-score
+    const uint32_t groups = CEIL_DIV(constants[0], wgSize);
+    const uint32_t limX = device().maxComputeWorkGroupCount()[0];
+    const uint32_t gy = std::max(1u, CEIL_DIV(groups, limX));
+    const uint32_t gx = CEIL_DIV(groups, gy);
+
     cmdBuff.bindPipeline(pipe_)
         .bindDescSets({ descSet_ })
         .setPushConstants(0, sizeof(constants), constants)
-        .dispatch2(constants[0])
+        .dispatch(gx, gy)
         .barrier(eva::SYNC_SCOPE::COMPUTE_READ / logits.buffer() / eva::SYNC_SCOPE::COMPUTE_WRITE)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / scoresBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }

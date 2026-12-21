@@ -203,11 +203,17 @@ inline void Concat::run(eva::CommandBuffer cmdBuff)
 
     descSet.write(descs);
 
-    cmdBuff
-        .bindPipeline(pipe)
-        .bindDescSets({descSet})
+    // One thread per element; workgroups past the x limit fold into y (concat.comp re-linearizes).
+    constexpr uint32_t wgSize = 256;   // = local_size_x of concat
+    const uint32_t groups = CEIL_DIV(constants.totalElements, wgSize);
+    const uint32_t limX = device().maxComputeWorkGroupCount()[0];
+    const uint32_t gy = std::max(1u, CEIL_DIV(groups, limX));
+    const uint32_t gx = CEIL_DIV(groups, gy);
+
+    cmdBuff.bindPipeline(pipe)
+        .bindDescSets({ descSet })
         .setPushConstants(0, sizeof(constants), &constants)
-        .dispatch2(constants.totalElements)
+        .dispatch(gx, gy)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 

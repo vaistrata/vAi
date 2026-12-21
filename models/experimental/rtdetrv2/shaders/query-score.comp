@@ -1,7 +1,8 @@
 /*=============================================================================
  query-score.comp:
  Reduce class logits [N, C] to one maximum score per candidate [N], all FP32.
- One invocation handles one candidate. Dispatch: dispatch2(N).
+ One invocation handles one candidate. Dispatch: one thread per candidate, workgroups
+ past the x limit folded into y.
 =============================================================================*/
 #version 450
 
@@ -17,7 +18,7 @@ layout(push_constant) uniform PushConstants {
 
 void main()
 {
-    uint row = gl_GlobalInvocationID.x;
+    uint row = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     if (row >= N) return;
 
     float score = -3.402823466e38;

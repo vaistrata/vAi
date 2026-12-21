@@ -101,10 +101,17 @@ inline void PixelUnshuffle::run(eva::CommandBuffer cmdBuff)
     } constants = { config_.gridH / f, config_.gridW / f, f, config_.channels };
     const uint32_t N = constants.gh2 * constants.gw2 * f * f * config_.channels;
 
+    // One thread per element; workgroups past the x limit fold into y (pixel-unshuffle.comp re-linearizes).
+    constexpr uint32_t wgSize = 256;   // = local_size_x of pixel-unshuffle
+    const uint32_t groups = CEIL_DIV(N, wgSize);
+    const uint32_t limX = device().maxComputeWorkGroupCount()[0];
+    const uint32_t gy = std::max(1u, CEIL_DIV(groups, limX));
+    const uint32_t gx = CEIL_DIV(groups, gy);
+
     cmdBuff.bindPipeline(pipe_)
         .bindDescSets({ descSet_ })
         .setPushConstants(0, sizeof(constants), &constants)
-        .dispatch2(N)
+        .dispatch(gx, gy)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 
