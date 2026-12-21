@@ -321,7 +321,7 @@ struct Net : public vai::NeuralNet
 
             if (chunkImageCount > 0)
             {
-                std::vector<uint32_t> rows(chunkImageCount * tokensPerImage);
+                std::vector<uint32_t> rows(size_t(chunkImageCount) * tokensPerImage);
                 uint32_t* row = rows.data();
                 for (uint32_t start : chunkStarts)
                     for (uint32_t t = 0; t < tokensPerImage; ++t)

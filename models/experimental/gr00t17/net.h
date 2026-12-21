@@ -129,7 +129,7 @@ struct PrefillNet : public vai::NeuralNet
         // share t, spread over h and w by their row and column of its th x tw token
         // grid, and move the text after them on by the longer side.
         std::vector<std::array<uint32_t, 3>> pos(runtimeCfg.maxTokens);
-        std::vector<uint32_t> imageRows(frames * th * tw);
+        std::vector<uint32_t> imageRows(size_t(frames) * th * tw);
         std::vector<uint32_t> textRows(runtimeCfg.maxTokens - imageRows.size());
         uint32_t* imageRow = imageRows.data();
         uint32_t* textRow = textRows.data();

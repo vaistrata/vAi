@@ -214,14 +214,14 @@ struct Net : public vai::NeuralNet
         // share t, spread over h and w by their row and column of its th x tw token
         // grid, and move the text after them on by the longer side.
         const uint32_t* ids = static_cast<const uint32_t*>(promptTokenIds.hostData());
-        std::vector<uint32_t> pos(total * 3);
+        std::vector<uint32_t> pos(size_t(total) * 3);
         uint32_t p = nextPosition_;
         uint32_t image = 0;
         const uint32_t pixelsPerToken = modelCfg.patchSize * modelCfg.mergeSize;
         const uint32_t th = imageCount > 0 ? shape[2] / pixelsPerToken : 0;
         const uint32_t tw = imageCount > 0 ? shape[3] / pixelsPerToken : 0;
         const uint32_t tokensPerImage = th * tw;
-        std::vector<uint32_t> rows(imageCount * tokensPerImage);
+        std::vector<uint32_t> rows(size_t(imageCount) * tokensPerImage);
         uint32_t* row = rows.data();
 
         for (uint32_t n = 0; n < total;)
