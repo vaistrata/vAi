@@ -62,8 +62,8 @@ struct MultiHeadAttention;
 // positions from 0.
 //
 // With posCfg, position [B, Tq, embedDim] is added only to the Q/K input.
-// V keeps the original input. constantIn1 stores position as a persistent tensor;
-// otherwise position is a graph input. An absent posCfg bypasses the add.
+// V keeps the original input. Position is wired, or assigned before the first inference
+// and kept like a weight. An absent posCfg bypasses the add.
 /////////////////////////////////////////////////////////////////////////////////////////
 template <>
 struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup

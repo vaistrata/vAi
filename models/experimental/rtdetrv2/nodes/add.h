@@ -11,8 +11,6 @@ namespace model::experimental::rtdetrv2::node {
   Output: in0 + in1
 
   Inputs must have identical shapes and dtypes.
-  With constantIn1, assign in1 before inference; it is uploaded and retained
-  as a persistent tensor instead of receiving a graph connection.
 =============================================================================*/
 class Add : public vai::Node
 {
@@ -22,7 +20,6 @@ class Add : public vai::Node
 public:
     struct Config
     {
-        bool constantIn1 = false;
     } config_;
 
     Add();
@@ -40,9 +37,9 @@ inline Add::Add()
 inline Add::Add(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("in1", config_.constantIn1 ? vai::NodeSlot::Persistent : vai::NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("in1");
 }
 
 inline void Add::prepare()

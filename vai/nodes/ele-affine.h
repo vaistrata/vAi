@@ -114,10 +114,10 @@ inline EleAffine::EleAffine()
 inline EleAffine::EleAffine(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("scale", NodeSlot::PersistentOrInput);
-    addSlot("shift", NodeSlot::PersistentOrInput);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("scale");
+    addSlot("shift");
 }
 
 inline void EleAffine::prepare()

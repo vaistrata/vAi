@@ -968,23 +968,22 @@ inline bool supportsFlashAttention(uint32_t Dh, eva::Device device)
 inline Attention::Attention(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("Q", NodeSlot::Input);
-    addSlot("K", NodeSlot::Input);
-    addSlot("V", NodeSlot::Input);
-    addSlot("partialO", NodeSlot::Temporary);   // split-K partials, assigned when kCount > 1
-    addSlot("partialML", NodeSlot::Temporary);
-    addSlot("xe3Kt",
-            NodeSlot::Temporary);   // Xe3 path: K and Q padded (odd head dims), V padded, S / P / 1 / sum of one chunk
-    addSlot("xe3V", NodeSlot::Temporary);
-    addSlot("xe3S", NodeSlot::Temporary);
-    addSlot("xe3P", NodeSlot::Temporary);
-    addSlot("xe3Q", NodeSlot::Temporary);
-    addSlot("xe3L", NodeSlot::Temporary);
+    addSlot("out0");
+    addSlot("Q");
+    addSlot("K");
+    addSlot("V");
+    addSlot("partialO");   // split-K partials, assigned when kCount > 1
+    addSlot("partialML");
+    addSlot("xe3Kt");   // Xe3 path: K and Q padded (odd head dims), V padded, S / P / 1 / sum of one chunk
+    addSlot("xe3V");
+    addSlot("xe3S");
+    addSlot("xe3P");
+    addSlot("xe3Q");
+    addSlot("xe3L");
     if (config_.ropeCfg)
     {
-        addSlot("freqs", NodeSlot::Persistent);
-        addSlot("turnedQ", NodeSlot::Temporary);   // the naive and Xe3 paths: Q turned by rope
+        addSlot("freqs");
+        addSlot("turnedQ");   // the naive and Xe3 paths: Q turned by rope
         (*this)["freqs"] =
             Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
     }

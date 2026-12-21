@@ -132,7 +132,7 @@ Setting values or assigning a tensor to a slot does not by itself upload anythin
 
 | Data | Upload | CPU copy after upload |
 |---|---|---|
-| CPU data in `Persistent` slots, such as weights | First call | Removed |
+| CPU data in slots the loader filled, such as weights | First call | Removed |
 | Inputs | Only changed values, at each call | Kept |
 
 Rearrange or concatenate weights on the CPU before the first call. New values set in the same input tensor are uploaded to the same GPU buffer.

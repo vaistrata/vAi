@@ -16,8 +16,6 @@ namespace model::experimental::rtdetrv2::node {
   Align axes from the right: dimensions must match or one must be 1.
   Inputs share a dtype. Like vai::Tensor, this node requires nonempty, positive
   shapes; use [1] for a scalar. No input data is replicated for broadcasting.
-  With constantIn1, assign in1 directly before the first inference instead of
-  connecting a producer. It is uploaded and retained as a persistent tensor.
 =============================================================================*/
 class Mul : public vai::Node
 {
@@ -30,21 +28,26 @@ class Mul : public vai::Node
 public:
     struct Config
     {
-        bool constantIn1 = false;   // in1 is a stored tensor instead of a graph input
     } config_;
 
+    Mul();
     Mul(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 };
 
 
+inline Mul::Mul()
+: Mul(Config())
+{
+}
+
 inline Mul::Mul(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("in1", config_.constantIn1 ? vai::NodeSlot::Persistent : vai::NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("in1");
 }
 
 inline void Mul::prepare()

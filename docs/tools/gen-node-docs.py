@@ -9,7 +9,7 @@
 
 읽는 것:
   - 스탬프  `/*==== */` 블록 안의 `<Name> - <요약>` 과 Input/Params/Output 시그니처
-  - 슬롯    생성자의 addSlot("name", NodeSlot::kind) 호출 (주석보다 정확)
+  - 슬롯    생성자의 addSlot("name") 호출 (주석보다 정확)
   - Config struct 필드 (타입/이름/기본값/줄끝 주석)
   - 본문에서 언급된 셰이더 이름
 
@@ -40,7 +40,7 @@ STRINGS = {
         "signature": "시그니처",
         "sig_labels": {"input": "입력", "output": "출력", "param": "파라미터"},
         "slots": "슬롯",
-        "slots_head": "| 슬롯 | 종류 | 비고 |",
+        "slots_head": "| 슬롯 | 비고 |",
         "conditional": "옵션에 따라 존재",
         "config_head": "| 필드 | 타입 | 기본값 | 설명 |",
         "narrative": "동작 및 제약",
@@ -59,7 +59,7 @@ STRINGS = {
         "signature": "Signature",
         "sig_labels": {"input": "Input", "output": "Output", "param": "Params"},
         "slots": "Slots",
-        "slots_head": "| Slot | Type | Notes |",
+        "slots_head": "| Slot | Notes |",
         "conditional": "Present depending on config",
         "config_head": "| Field | Type | Default | Description |",
         "narrative": "Behavior and constraints",
@@ -83,8 +83,8 @@ TITLE = re.compile(r"^([A-Z][A-Za-z0-9_]*)\s+-\s+(.*)$")
 SIGNATURE = re.compile(r"^(Input|Inputs|Params|Param|Output|Outputs)\s*:\s*(.*)$", re.I)
 # 클래스 선언: vai:: 접두사는 있을 수도 없을 수도
 CLASS_DECL = re.compile(r"^\s*(?:class|struct)\s+([A-Za-z0-9_]+)\s*:\s*public\s+(?:vai::)?Node\b")
-# addSlot("name", NodeSlot::kind) — 조건부/동적 호출도 잡아서 뒤에서 구분한다
-ADD_SLOT = re.compile(r'addSlot\(\s*("(?:[^"]*)"(?:\s*\+[^,]*)?)\s*,\s*NodeSlot::([A-Za-z]+)\s*\)')
+# addSlot("name") — 조건부/동적 호출도 잡아서 뒤에서 구분한다
+ADD_SLOT = re.compile(r'addSlot\(\s*("[^"]*"(?:\s*\+[^;]*?)?)\s*\);')
 CONFIG_OPEN = re.compile(r"^\s*struct\s+Config\s*\{?\s*$")
 # Config 필드: `<타입> <이름>[ = <기본값>];   // <주석>`
 OPT_FIELD = re.compile(
@@ -101,8 +101,6 @@ PIPELINE_REQUEST = re.compile(
 )
 SHADER_ALIAS = re.compile(r"const\s+char\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?);", re.S)
 STRING_LITERAL = re.compile(r'"([^"]+)"')
-
-SLOT_ORDER = {"Input": 0, "Output": 1, "Persistent": 2, "PersistentOrInput": 3, "Temporary": 4}
 
 
 class ParseError(Exception):
@@ -188,13 +186,13 @@ def parse_stamp(lines, stamp_idx):
 
 
 def parse_slots(text):
-    """addSlot() 호출에서 슬롯을 뽑는다. 이름 중복은 첫 등장만 남긴다."""
+    """addSlot() 호출에서 슬롯을 등록 순서대로 뽑는다. 이름 중복은 첫 등장만 남긴다."""
     slots = []
     seen = set()
     for line in text.splitlines():
         code = line.split("//")[0]
         for m in ADD_SLOT.finditer(code):
-            expr, kind = m.group(1), m.group(2)
+            expr = m.group(1)
             dynamic = "+" in expr
             name = expr.split('"')[1]
             if dynamic:
@@ -203,8 +201,7 @@ def parse_slots(text):
             if name in seen:
                 continue
             seen.add(name)
-            slots.append({"name": name, "kind": kind, "conditional": conditional})
-    slots.sort(key=lambda s: (SLOT_ORDER.get(s["kind"], 9), s["name"]))
+            slots.append({"name": name, "conditional": conditional})
     return slots
 
 
@@ -340,10 +337,10 @@ def render(nodes, lang):
             w(f"**{s['slots']}**")
             w("")
             w(s["slots_head"])
-            w("|---|---|---|")
+            w("|---|---|")
             for slot in n["slots"]:
                 note = s["conditional"] if slot["conditional"] else ""
-                w(f"| `{slot['name']}` | {slot['kind']} | {note} |")
+                w(f"| `{slot['name']}` | {note} |")
             w("")
 
         if n["config"]:

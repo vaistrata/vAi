@@ -138,7 +138,7 @@ struct Net : public vai::NeuralNet
 
     eva::Buffer causalMask;
     eva::Buffer localMask;   // causalMask spanning the sliding window, the local blocks'
-    eva::Buffer imageIndex;   // the image tokens' rows in this chunk
+    vai::Tensor imageIndex;   // the image tokens' rows in this chunk, fed as inImageIndex
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
     : NeuralNet(netCfg)
@@ -179,24 +179,13 @@ struct Net : public vai::NeuralNet
         // clang-format off
         input("inTokenIds") - embedding -   "in0"/imageCopy;
         input("inImages") - visionEncoder - "src"/imageCopy;
+        input("inImageIndex") -           "index"/imageCopy;
         imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
         // clang-format on
 
         causalMask = vai::createCausalMask(device(), 1);
         localMask = vai::createCausalMask(device(), 1, {}, modelCfg.slidingWindow);
         decoder.setCausalMask(causalMask, localMask);
-
-        if (visionEncoder)
-        {
-            imageIndex = device().createBuffer({
-                .size = MAX_CAUSAL_BLOCKS * visionEncoder->tokensPerImage * sizeof(uint32_t),
-                .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-                .reqMemProps =
-                    eva::MEMORY_PROPERTY::DEVICE_LOCAL | eva::MEMORY_PROPERTY::HOST_VISIBLE |
-                    eva::MEMORY_PROPERTY::HOST_COHERENT,
-            });
-            imageCopy.setIndex(imageIndex);
-        }
 
         selectDtypes<"base">();
     }
@@ -326,14 +315,21 @@ struct Net : public vai::NeuralNet
                 chunkImages.setData((const float*)images.hostData() + firstImage * imageFloats);
             }
 
-            sync();   // The GPU may still be reading the masks and imageIndex.
+            sync();   // The GPU may still be reading the masks.
             vai::writeCausalMask(causalMask, causalBits, blockEnd);
             vai::writeCausalMask(localMask, causalBits, blockEnd, modelCfg.slidingWindow);
 
-            uint32_t* rows = imageIndex ? (uint32_t*)imageIndex.map() : nullptr;
-            for (uint32_t start : chunkStarts)
-                for (uint32_t t = 0; t < tokensPerImage; ++t)
-                    *rows++ = start + t;
+            if (chunkImageCount > 0)
+            {
+                std::vector<uint32_t> rows(chunkImageCount * tokensPerImage);
+                uint32_t* row = rows.data();
+                for (uint32_t start : chunkStarts)
+                    for (uint32_t t = 0; t < tokensPerImage; ++t)
+                        *row++ = start + t;
+                if (!imageIndex.isShapeOf(rows.size()))
+                    imageIndex = vai::Tensor({ uint32_t(rows.size()) });
+                imageIndex.setData(rows.data());
+            }
 
             step(chunkImages, chunkInput, producesToken ? nextTokenId : nullptr);
             off = end;
@@ -373,7 +369,10 @@ private:
 
         vai::TensorDict inputs = { { "inTokenIds", inTokenIds } };
         if (inImages.validShape())
+        {
             inputs.emplace("inImages", inImages);
+            inputs.emplace("inImageIndex", imageIndex);
+        }
 
         (*this)(std::move(inputs), std::move(outputs), false);
     }

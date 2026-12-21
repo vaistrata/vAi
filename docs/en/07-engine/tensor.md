@@ -78,7 +78,7 @@ A ring of `kInputUploadRing` (3) upload command buffers is used in rotation. Sta
 
 ### 4.2 Weights
 
-`NeuralNet::uploadModelParams()` processes each `Tensor` that has a Shape and no Device buffer, among the slots of the sorted nodes whose `type()` is `Persistent` (including unconnected `PersistentOrInput` slots).
+`NeuralNet::uploadModelParams()` processes each `Tensor` in the sorted nodes' slots that has a Shape and no Device buffer. What meets this condition is the values the loader or a setter put in from outside.
 
 1. Obtain a buffer of the exact size with `requestBuffer(STORAGE | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes)`.
 2. If there is Host data, record the transfer with `TensorUploader::upload()`, then clear the Host data and release its capacity with `clearHostData(true)`.
@@ -113,13 +113,13 @@ When values are set and transferred depends on what the tensor is used for.
 ```text
 Create Host data from a checkpoint
   -> Host-only operations if needed
-  -> Assign to a Persistent slot
+  -> Assign to a node slot
   -> Obtain a Device buffer and transfer in uploadModelParams() on the first run
   -> Remove Host data
   -> Keep the Device buffer
 ```
 
-`Persistent` slots are not reset after command recording, so the Device buffer stays in use while references to the `TensorData` remain.
+Slot values that exist before recording are not reset after command recording, so the Device buffer stays in use while references to the `TensorData` remain.
 
 ### 6.2 Inputs
 
@@ -140,11 +140,11 @@ Determine the output Shape in Node::prepare()
   -> Obtain a Device buffer from BufferPool in recordCommands()
   -> Pass the same TensorData to the next node's input slot
   -> Record GPU commands
-  -> Reset handles in slots other than Persistent
+  -> Reset handles in the slots the recording filled
   -> Return the buffer when the last reference is released
 ```
 
-If an `Output` or `Temporary` slot has no Device buffer, one is obtained with `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`. `Temporary` slots without a Shape are skipped. Right after a node's `run(cmd)` is recorded, that node's slots other than `persistent` are cleared, so a returned buffer can be handed again to a later node in the same recording.
+A slot that has a Shape and no Device buffer gets one with `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`. Slots without a Shape are skipped. Right after a node's `run(cmd)` is recorded, the slots that recording filled are cleared, so a returned buffer can be handed again to a later node in the same recording.
 
 ### 6.4 Final outputs
 

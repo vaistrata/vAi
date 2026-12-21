@@ -48,8 +48,8 @@ inline BilinearResize::BilinearResize(Config config)
 {
     VAI_ASSERT(config_.outHeight >= 1u && config_.outWidth >= 1u);
 
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 
 inline void BilinearResize::prepare()

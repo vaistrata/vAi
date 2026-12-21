@@ -116,10 +116,10 @@ inline CacheManager::CacheManager(Config config)
     if (config_.kvCacheRing)
         config_.kvCacheSize = ROUNDUP(config_.kvCacheSize, Attention::kvRingAlign);
 
-    addSlot("outK", NodeSlot::Output);
-    addSlot("outV", NodeSlot::Output);
-    addSlot("K", NodeSlot::Input);
-    addSlot("V", NodeSlot::Input);
+    addSlot("outK");
+    addSlot("outV");
+    addSlot("K");
+    addSlot("V");
 
     if (caching)
     {
@@ -128,14 +128,14 @@ inline CacheManager::CacheManager(Config config)
             config_.headFirst
                 ? std::vector<uint32_t>{ Hkv, rows, config_.headDim }
                 : std::vector<uint32_t>{ rows, Hkv, config_.headDim };
-        addSlot("K_cache", NodeSlot::Persistent);
-        addSlot("V_cache", NodeSlot::Persistent);
+        addSlot("K_cache");
+        addSlot("V_cache");
         (*this)["K_cache"] = Tensor(shape, config_.kvCacheDtype);
         (*this)["V_cache"] = Tensor(shape, config_.kvCacheDtype);
     }
     if (config_.ropeCfg)
     {
-        addSlot("freqs", NodeSlot::Persistent);
+        addSlot("freqs");
         (*this)["freqs"] =
             Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
     }

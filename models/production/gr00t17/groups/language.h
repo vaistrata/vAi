@@ -82,10 +82,10 @@ struct LanguageEncoder : public vai::NodeGroup
     }
 
     // index [B * tokensPerImage]: the image tokens' rows, in the order the taps hold them.
-    void setImageIndex(eva::Buffer buffer)
+    void setImageIndex(const vai::Tensor& index)
     {
         for (auto& add : deepAdds)
-            add.setIndex(buffer);
+            add.setIndex(index);
     }
 };
 

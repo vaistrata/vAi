@@ -61,11 +61,11 @@ private:
 inline TokenEmbedding::TokenEmbedding(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("weight", NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("weight");
     if (config_.posTableSize)
-        addSlot("posWeight", NodeSlot::Persistent);
+        addSlot("posWeight");
 }
 
 inline void TokenEmbedding::prepare()

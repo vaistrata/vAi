@@ -71,7 +71,11 @@ struct Transformer : public vai::NodeGroup
         defineSlot("in0", blocks[0].slot("in0"));
         defineSlot("out0", finalNorm.slot("out0"));
         for (size_t j = 0; j < deepAdds.size(); ++j)
+        {
             defineSlot("deep" + std::to_string(j), deepAdds[j].slot("src"));
+            // [B * tokensPerImage]: the image tokens' rows, in the order the taps hold them
+            defineSlot("deepIndex" + std::to_string(j), deepAdds[j].slot("index"));
+        }
     }
 
     void setCausalMask(eva::Buffer buffer)
@@ -93,13 +97,6 @@ struct Transformer : public vai::NodeGroup
     {
         for (auto& block : blocks)
             block.mhAttn.setPositions(buffer);
-    }
-
-    // index [B * tokensPerImage]: the image tokens' rows, in the order the taps hold them.
-    void setImageIndex(eva::Buffer buffer)
-    {
-        for (auto& add : deepAdds)
-            add.setIndex(buffer);
     }
 };
 

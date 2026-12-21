@@ -64,9 +64,9 @@ inline Expand::Expand(Config config)
 {
     VAI_ASSERT(!config_.sizes.empty() && config_.sizes.size() <= maxRank);
 
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", config_.constantInput ? vai::NodeSlot::Persistent : vai::NodeSlot::Input);
-    addSlot("like", vai::NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("like");
 }
 
 inline void Expand::prepare()

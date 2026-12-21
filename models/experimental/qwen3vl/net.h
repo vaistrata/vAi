@@ -136,7 +136,7 @@ struct Net : public vai::NeuralNet
     vai::node::TopKSampling topkSampling;
 
     eva::Buffer causalMask;
-    eva::Buffer imageIndex;       // the image tokens' rows in this forward
+    vai::Tensor imageIndex;       // the image tokens' rows in this forward, fed as inImageIndex
     eva::Buffer tokenPositions;   // [T, 3], each token's MRoPE (t, h, w)
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
@@ -169,21 +169,19 @@ struct Net : public vai::NeuralNet
         // clang-format off
         input("inTokenIds") - embedding -   "in0"/imageCopy;
         input("inImages") - visionEncoder - "src"/imageCopy;
+        input("inImageIndex") -             "index"/imageCopy;
         imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 
         for (size_t j = 0; j < modelCfg.deepstack.size(); ++j)
         {
             const std::string tap = "deep" + std::to_string(j);
             visionEncoder/tap - tap/decoder;
+            input("inImageIndex") - ("deepIndex" + std::to_string(j))/decoder;
         }
         // clang-format on
 
         causalMask = vai::createCausalMask(device(), 1);
         decoder.setCausalMask(causalMask);
-
-        imageIndex = hostBuffer(maxRuntimeContext);
-        imageCopy.setIndex(imageIndex);
-        decoder.setImageIndex(imageIndex);
 
         tokenPositions = hostBuffer(maxRuntimeContext * 3);
         decoder.setPositions(tokenPositions);
@@ -214,20 +212,21 @@ struct Net : public vai::NeuralNet
             VAI_ASSERT(shape[2] == runtimeCfg.imageSize && shape[3] == runtimeCfg.imageSize);
         }
 
-        sync();   // The GPU may still be reading the positions and imageIndex.
+        sync();   // The GPU may still be reading the positions.
 
         // A text token takes the next position on all three axes. An image's tokens
         // share t, spread over h and w by their row and column of its th x tw token
         // grid, and move the text after them on by the longer side.
         const uint32_t* ids = static_cast<const uint32_t*>(promptTokenIds.hostData());
         uint32_t* pos = (uint32_t*)tokenPositions.map();
-        uint32_t* rows = (uint32_t*)imageIndex.map();
         uint32_t p = nextPosition_;
         uint32_t image = 0;
         const uint32_t pixelsPerToken = modelCfg.patchSize * modelCfg.mergeSize;
         const uint32_t th = imageCount > 0 ? shape[2] / pixelsPerToken : 0;
         const uint32_t tw = imageCount > 0 ? shape[3] / pixelsPerToken : 0;
         const uint32_t tokensPerImage = th * tw;
+        std::vector<uint32_t> rows(imageCount * tokensPerImage);
+        uint32_t* row = rows.data();
 
         for (uint32_t n = 0; n < total;)
         {
@@ -250,7 +249,7 @@ struct Net : public vai::NeuralNet
                     pos[3 * k] = p;
                     pos[3 * k + 1] = p + r;
                     pos[3 * k + 2] = p + c;
-                    *rows++ = k;
+                    *row++ = k;
                 }
 
             p += std::max(th, tw);
@@ -260,6 +259,12 @@ struct Net : public vai::NeuralNet
 
         if (image != imageCount)
             throw std::runtime_error("Qwen3-VL image placeholders do not match the image batch");
+        if (imageCount > 0)
+        {
+            if (!imageIndex.isShapeOf(rows.size()))
+                imageIndex = vai::Tensor({ uint32_t(rows.size()) });
+            imageIndex.setData(rows.data());
+        }
 
         nextPosition_ = p;
         step(images, promptTokenIds, nextTokenId);
@@ -310,7 +315,10 @@ private:
 
         vai::TensorDict inputs = { { "inTokenIds", inTokenIds } };
         if (inImages.validShape())
+        {
             inputs.emplace("inImages", inImages);
+            inputs.emplace("inImageIndex", imageIndex);
+        }
 
         (*this)(std::move(inputs), std::move(outputs), false);
     }

@@ -68,9 +68,9 @@ inline Rope2D::Rope2D(Config config)
     VAI_ASSERT(config_.cfg.posType == vai::RopePosType::Grid2D && config_.cfg.tileSize == 1);
     VAI_ASSERT(config_.headDim >= 4 && config_.headDim % 4 == 0);
 
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("freqs", vai::NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("freqs");
 
     (*this)["freqs"] =
         vai::Tensor({ config_.headDim / 2 }, vai::Dtype::Fp32)

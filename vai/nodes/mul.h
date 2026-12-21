@@ -44,9 +44,9 @@ inline Mul::Mul() : Mul(Config()) {}
 inline Mul::Mul(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("in1", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("in1");
 }
 
 inline void Mul::prepare()

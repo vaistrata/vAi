@@ -1,6 +1,7 @@
 #include "neural-net.h"
 #include "graph-controller.h"
 #include "node-profiler.h"
+#include <algorithm>
 #include <stdexcept>
 #include <queue>
 #include <optional>
@@ -293,10 +294,7 @@ void NeuralNet::sortNodes()
 
         for (auto& [name, slot] : node.slots_)
         {
-            if (slot.type() != NodeSlot::Output)
-                continue;
-
-            for (NodeSlot* connected : slot.connections_)
+            for (NodeSlot* connected : slot.toSlots())
             {
                 Node& nextNode = connected->parent_;
                 outNodes[&node].push_back(&nextNode);
@@ -347,19 +345,8 @@ void NeuralNet::sortNodes()
 
     controller_->build(sortedNodes_, totalInputs);
 
-    // Wiring errors, like the cycle above: caught once per graph build, so they
-    // cost nothing to check in every configuration.
-    if (!controller_->fanInIsGateMergeOnly())
-        throw std::runtime_error("Input slot with two producers outside a gate merge!");
-
-    // A wired persistentOrInput takes its producer's tensor, so the loader leaves it empty.
-    for (Node* node : sortedNodes_)
-        for (auto& [name, slot] : node->slots_)
-            if (slot.type_ == NodeSlot::PersistentOrInput && !slot.connections_.empty() && slot.value_.validShape())
-                throw std::runtime_error("Wired slot also filled by the weight loader!");
-
     for (auto& [name, outputNode] : outputs_)
-        for (NodeSlot* producer : outputNode.slots_.at("in0").connections_)
+        for (NodeSlot* producer : outputNode.slots_.at("in0").fromSlots())
             producer->parent_.oDtype_.dtype_ = outputNode.oDtype_;
 }
 
@@ -373,17 +360,16 @@ void NeuralNet::uploadModelParams()
     {
         for (auto& [name, slot] : node->slots_)
         {
-            if (!(slot.type() == NodeSlot::Persistent))
-                continue;
-
+            // Only values set from outside (the loader's, a setter's) have a shape and no buffer
+            // here: a recording empties what it fills, and prepareInputs has bound the net inputs.
             // A slot the weight loader left empty (e.g. Linear's "bias") stays off.
             Tensor& tensor = slot.getValueRef();
             if (tensor.gpuBufferBound() || !tensor.validShape())
                 continue;
 
-            VAI_ASSERT(slot.connections_.size() == 0);
-
-            const size_t byteSize = tensor.numBytes();
+            // The whole host data, not this handle's part: a view of it may sit in the
+            // slot, and a longer view of the same data must fit the buffer later.
+            const size_t byteSize = std::max(tensor.numBytes(), tensor.data_->hostData_.size());
 
             vai::PooledBuffer pooledBuffer = bufferPool_->requestBuffer(
                 eva::BUFFER_USAGE::STORAGE_BUFFER
@@ -403,7 +389,7 @@ void NeuralNet::uploadModelParams()
                     });
                 // clang-format on
 
-                uploader->upload(tensor.hostData(), byteSize, pooledBuffer);
+                uploader->upload(tensor.hostData(), tensor.data_->hostData_.size(), pooledBuffer);
 
                 tensor.clearHostData(true);
             }
@@ -417,11 +403,16 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
 {
     sync();
 
+    // A net input this recording leaves out lets go of the tensor an earlier call gave it.
+    for (auto& [name, input] : inputs_)
+        if (std::ranges::find(activeInputs_, &input) == activeInputs_.end())
+            input["in0"] = Tensor();
+
     std::map<const NodeSlot*, Tensor*> destinations;
     for (auto& [name, dst] : outputs)
     {
         const NodeSlot& in = outputs_.at(name).slot("in0");
-        for (NodeSlot* producer : in.connections())
+        for (NodeSlot* producer : in.fromSlots())
             destinations[producer] = dst;
     }
 
@@ -433,18 +424,27 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
     cmdBuffer_.begin(eva::COMMAND_BUFFER_USAGE::SIMULTANEOUS_USE);
     profiler_->beginRecord(cmdBuffer_);
 
+    // Which of a node's slots were empty before its prepare(), by slot order.
+    std::vector<bool> wasEmpty;
+
     for (size_t nodeIdx = 0; nodeIdx < sortedNodes_.size(); ++nodeIdx)
     {
+        // A node left out releases the inputs earlier producers filled.
         if (!controller_->hasNeedsFed(nodeIdx))
         {
             for (auto& [name, slot] : sortedNodes_[nodeIdx]->slots_)
-                if (slot.type() != NodeSlot::Persistent)
+                if (!slot.fromSlots().empty())
                     slot.getValueRef() = Tensor();
             continue;
         }
 
         Node* node = sortedNodes_[nodeIdx];
         const bool profileTarget = profiler_->isTagged(node);
+
+        wasEmpty.assign(node->slots_.size(), false);
+        size_t slotIdx = 0;
+        for (auto& [name, slot] : node->slots_)
+            wasEmpty[slotIdx++] = !slot.getValueRef().data_;
 
         // prepare() validates inputs and determines tensors needed by this recording.
         node->prepare();
@@ -453,25 +453,10 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
         {
             Tensor& tensor = slot.getValueRef();
 
-            if (slot.type() == NodeSlot::Persistent)
+            // A slot left unused this time (an input a gate cut, a split-K partial) has no shape.
+            if (tensor.validShape())
             {
-                // Uploaded by uploadModelParams(), or left empty by the weight loader.
-            }
-            else if (slot.type() == NodeSlot::Input)
-            {
-                // Nothing to require of an input here: a wired slot is not
-                // necessarily read. A gate leaves one branch out of the
-                // recording, and a partialInputs node takes whichever inputs
-                // arrived. Tensor::buffer() carries the requirement instead,
-                // where the node reads the slot and its own contract applies.
-            }
-            else
-            {
-                // Temporary slots may stay unassigned (e.g. a split-K partial
-                // buffer when this shape does not split).
-                if (slot.type() == NodeSlot::Temporary && !tensor.validShape())
-                    continue;
-
+                // Loader values, filled inputs and views prepare() made are bound already.
                 if (!tensor.gpuBufferBound())
                 {
                     size_t byteSize = tensor.numBytes();
@@ -498,17 +483,13 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
                             byteSize * 2.5f
                         ));
                 }
-
-
-                if (slot.type() == NodeSlot::Output)
-                {
-                    for (NodeSlot* connected : slot.connections_)
-                        connected->getValueRef() = tensor;
-                }
             }
+
+            for (NodeSlot* connected : slot.toSlots())
+                connected->getValueRef() = tensor;
         }
 
-        
+
         if (profileTarget)
             profiler_->beginNode(cmdBuffer_, node);
 
@@ -517,14 +498,12 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
         if (profileTarget)
             profiler_->endNode(cmdBuffer_);
 
-        // Release transient bindings so their pooled buffers can be reused.
+        // Release what this recording filled so its pooled buffers can be reused:
+        // what prepare() put in an empty slot, and the inputs producers filled.
+        slotIdx = 0;
         for (auto& [name, slot] : node->slots_)
-        {
-            if (slot.type() == NodeSlot::Persistent)
-                continue;
-
-            slot.getValueRef() = Tensor();
-        }
+            if (wasEmpty[slotIdx++] || !slot.fromSlots().empty())
+                slot.getValueRef() = Tensor();
     }
 
     profiler_->endRecord(cmdBuffer_);
@@ -555,8 +534,8 @@ void NeuralNet::printProfile(bool withResetRecords)
 
 InputNode::InputNode()
 {
-    addSlot("in0", NodeSlot::Input);
-    addSlot("out0", NodeSlot::Output);
+    addSlot("in0");
+    addSlot("out0");
 }
 
 void InputNode::prepare()
@@ -573,8 +552,8 @@ void InputNode::prepare()
 
 OutputNode::OutputNode()
 {
-    addSlot("in0", NodeSlot::Input);
-    // addSlot("out0", NodeSlot::Output);
+    addSlot("in0");
+    // addSlot("out0");
 }
 
 void OutputNode::prepare()

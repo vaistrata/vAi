@@ -26,9 +26,9 @@ public:
 /////////////////////////////////////////////////////////////////////////////////////////
 inline BoxRefine::BoxRefine()
 {
-    addSlot("boxes", vai::NodeSlot::Input);
-    addSlot("delta", vai::NodeSlot::Input);
-    addSlot("out0", vai::NodeSlot::Output);
+    addSlot("boxes");
+    addSlot("delta");
+    addSlot("out0");
     pipe_ = pipelinePool().request(EXPERIMENTAL_RTDETRV2_SHADER_OUTPUT_DIR, "box-refine", {}, {});
     descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));
 }

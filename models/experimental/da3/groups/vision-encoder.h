@@ -69,7 +69,7 @@ struct VisionEncoder : public vai::NodeGroup
     // Any-view only: the camera token over the class token, ahead of block anyViewStart.
     std::optional<node::RefViewSelect> refViewSelect;       // [S, T, D] -> [S, 1], the token each view takes
     std::optional<vai::node::TokenEmbedding> cameraToken;   //           -> [S, 1, D]
-    std::optional<vai::node::IndexCopy> cameraCopy;         // x[:, 0] = token; setIndex() names the row
+    std::optional<vai::node::IndexCopy> cameraCopy;         // x[:, 0] = token; setCameraRow() names the row
 
     // One per outLayer.
     std::vector<vai::node::LayerNorm> outNorm;   // norm(x); the four share the checkpoint's one norm
@@ -204,10 +204,10 @@ struct VisionEncoder : public vai::NodeGroup
     }
 
     // index [1]: the row of a view the camera token goes over.
-    void setCameraRow(eva::Buffer buffer)
+    void setCameraRow(const vai::Tensor& index)
     {
         if (cameraCopy)
-            cameraCopy->setIndex(buffer);
+            cameraCopy->setIndex(index);
     }
 };
 

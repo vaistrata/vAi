@@ -72,8 +72,8 @@ inline RefViewSelect::RefViewSelect()
 inline RefViewSelect::RefViewSelect(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 
 inline void RefViewSelect::prepare()

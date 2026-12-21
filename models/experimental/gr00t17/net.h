@@ -42,8 +42,8 @@ struct PrefillNet : public vai::NeuralNet
     vai::group::FeedForward stateEncoder;
 
     eva::Buffer causalMask;
-    eva::Buffer imageIndex;
-    eva::Buffer textIndex;
+    vai::Tensor imageIndex;       // every image token's row
+    vai::Tensor textIndex;        // every text token's row; a prefill reads as many as its prompt has
     eva::Buffer tokenPositions;   // [maxTokens, 3], each token's MRoPE (t, h, w)
 
     // What the prefill leaves for the denoise steps.
@@ -106,16 +106,11 @@ struct PrefillNet : public vai::NeuralNet
         // clang-format on
 
         causalMask = vai::createCausalMask(device(), 1);
-        imageIndex = hostBuffer(runtimeCfg.maxTokens);
-        textIndex = hostBuffer(runtimeCfg.maxTokens);
         tokenPositions = hostBuffer(runtimeCfg.maxTokens * 3);
 
         visionEncoder.setGridWidth(emb.visionInputSize().width / modelCfg.patchSize);
-        imageCopy.setIndex(imageIndex);
         languageEncoder.setCausalMask(causalMask);
-        languageEncoder.setImageIndex(imageIndex);
         languageEncoder.setPositions(tokenPositions);
-        imageTokens.setIndex(imageIndex, emb.frameCount() * modelCfg.tokensPerImage());
 
         writeConstantBuffer(modelCfg, runtimeCfg);
     }
@@ -136,16 +131,18 @@ struct PrefillNet : public vai::NeuralNet
         // share t, spread over h and w by their row and column of its th x tw token
         // grid, and move the text after them on by the longer side.
         auto* pos = (std::array<uint32_t, 3>*)tokenPositions.map();
-        uint32_t* imageRows = (uint32_t*)imageIndex.map();
-        uint32_t* textRows = (uint32_t*)textIndex.map();
+        std::vector<uint32_t> imageRows(frames * th * tw);
+        std::vector<uint32_t> textRows(runtimeCfg.maxTokens - imageRows.size());
+        uint32_t* imageRow = imageRows.data();
+        uint32_t* textRow = textRows.data();
         uint32_t p = 0;
         const auto text = [&](uint32_t n) {
             pos[n] = { p, p, p++ };
-            *textRows++ = n;
+            *textRow++ = n;
         };
         const auto image = [&](uint32_t n, uint32_t r, uint32_t c) {
             pos[n] = { p, p + r, p + c };
-            *imageRows++ = n;
+            *imageRow++ = n;
         };
 
         uint32_t n = 0;
@@ -162,6 +159,12 @@ struct PrefillNet : public vai::NeuralNet
         }
         for (; n < runtimeCfg.maxTokens; ++n)
             text(n);
+
+        imageIndex = vai::Tensor({ uint32_t(imageRows.size()) }).setData(imageRows.data());
+        textIndex = vai::Tensor({ uint32_t(textRows.size()) }).setData(textRows.data());
+        imageCopy.setIndex(imageIndex);
+        languageEncoder.setImageIndex(imageIndex);
+        imageTokens.setIndex(imageIndex);
     }
 
     // Input: images [B, C, H, W], every camera frame of the observation, H and W the
@@ -185,7 +188,7 @@ struct PrefillNet : public vai::NeuralNet
         VAI_ASSERT(modelCfg.imagesEnd() < total && total <= runtimeCfg.maxTokens);
         if (!promptTokenIds.hostUploaded())
             checkPrompt(static_cast<const uint32_t*>(promptTokenIds.hostData()), total, modelCfg);
-        textTokens.setIndex(textIndex, total - imageTokenCount);
+        textTokens.setIndex(textIndex.view({ total - imageTokenCount }, 0));
 
         // clang-format off
         (*this)({

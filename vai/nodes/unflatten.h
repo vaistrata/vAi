@@ -32,8 +32,8 @@ inline Unflatten::Unflatten(Config config)
 : config_(std::move(config))
 {
     VAI_ASSERT(!config_.sizes.empty());
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 
 inline void Unflatten::prepare()

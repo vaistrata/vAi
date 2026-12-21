@@ -68,9 +68,9 @@ inline Concat::Concat(Config config)
 : config_(config)
 {
     VAI_ASSERT(config_.inputCount >= 2);
-    addSlot("out0", NodeSlot::Output);
+    addSlot("out0");
     for (uint32_t i = 0; i < config_.inputCount; ++i)
-        addSlot("in" + std::to_string(i), NodeSlot::Input);
+        addSlot("in" + std::to_string(i));
 
     if (config_.allowPartialInputs)
         flags_ |= partialInputs;
