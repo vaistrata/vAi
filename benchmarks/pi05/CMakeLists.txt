@@ -2,9 +2,6 @@ cmake_minimum_required(VERSION 3.21)
 
 project(bench-pi05)
 
-# The model owns its definition (net.h) and its checkpoint loader (lerobot-weights.h,
-# which resolves data/ckpts/pi05/lerobot/...); the comparison benches take only its
-# prompt and noise helpers (processing.h), so every framework gets the same input.
 set(MODEL_DIR ${CMAKE_SOURCE_DIR}/models/experimental/pi05)
 
 ################################################################################
@@ -19,18 +16,6 @@ else()
     set(_benchCache "$ENV{HOME}/.cache/vai")
 endif()
 
-# The comparison benches share only the CPU input preparation with vAi: its image
-# processor and tokenizer, compiled in without linking vAi itself.
-function(bench_pi05_configure_target target_name)
-    target_sources(${target_name} PRIVATE
-        ${CMAKE_SOURCE_DIR}/vai/utils/image-processor.cpp
-        ${CMAKE_SOURCE_DIR}/vai/utils/tokenizer.cpp)
-    target_include_directories(${target_name} PRIVATE
-        ${CMAKE_SOURCE_DIR}                    # vai/utils/image-processor.h, tokenizer.h
-        ${MODEL_DIR}                           # processing.h
-        ${CMAKE_SOURCE_DIR}/benchmarks/common) # bench-inputs.h, bench-utils.h
-endfunction()
-
 ################################################################################
 # vai
 ################################################################################
@@ -39,8 +24,8 @@ add_executable(bench-pi05-vai
 )
 
 target_include_directories(bench-pi05-vai PRIVATE
-    ${MODEL_DIR}                           # net.h, lerobot-weights.h, processing.h
-    ${CMAKE_SOURCE_DIR}/benchmarks/common  # bench-inputs.h, bench-utils.h
+    ${MODEL_DIR}
+    ${CMAKE_SOURCE_DIR}/benchmarks/common
 )
 
 target_link_libraries(bench-pi05-vai PRIVATE
@@ -103,7 +88,7 @@ elseif(_vlaVersion)
     add_executable(bench-pi05-vlacpp
         vla.cpp/bench.cpp
     )
-    bench_pi05_configure_target(bench-pi05-vlacpp)
+    target_include_directories(bench-pi05-vlacpp PRIVATE ${CMAKE_SOURCE_DIR}/benchmarks/common)
     # The bench's runtime config, which sets FP16 weights.
     target_compile_definitions(bench-pi05-vlacpp PRIVATE
         VLACPP_RUNTIME_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/vla.cpp/runtime.json")
@@ -194,7 +179,7 @@ elseif(_migraphxFound)
     add_executable(bench-pi05-migraphx
         migraphx/bench.cpp
     )
-    bench_pi05_configure_target(bench-pi05-migraphx)
+    target_include_directories(bench-pi05-migraphx PRIVATE ${CMAKE_SOURCE_DIR}/benchmarks/common)
     target_link_libraries(bench-pi05-migraphx PRIVATE migraphx::c)
     # setup-migraphx.sh puts the ROCm runtime MIGraphX was built for next to libmigraphx_c.
     # The bench then links that HIP rather than the system's, so its RUNPATH names no
@@ -277,6 +262,9 @@ if(_edgellmVersion AND NOT _edgellmVersion STREQUAL "0.12.1")
     message(WARNING "[vAi-bench] TensorRT Edge-LLM ${_edgellmVersion} at ${TensorRTEdgeLLM_ROOT} != pinned 0.12.1: "
                     "skipping bench-pi05-trt. Run benchmarks/scripts/setup-trt-edge-llm.sh, "
                     "or point TensorRTEdgeLLM_ROOT at the v0.12.1 install it makes.")
+elseif(_edgellmVersion AND NOT EXISTS "${TensorRTEdgeLLM_ROOT}/.vai.patch")
+    message(WARNING "[vAi-bench] Edge-LLM lacks GPU timing support. Run benchmarks/scripts/setup-trt-edge-llm.sh "
+                    "and reconfigure to build bench-pi05-trt.")
 elseif(_edgellmVersion AND NOT (CUDAToolkit_FOUND AND TensorRT_INCLUDE_DIR AND TensorRT_LIBRARY))
     message(STATUS "[vAi-bench] TensorRT Edge-LLM found at ${TensorRTEdgeLLM_ROOT}, but not the CUDA toolkit "
                    "or the TensorRT SDK it was built with: skipping bench-pi05-trt. "
@@ -301,7 +289,7 @@ elseif(_edgellmVersion)
         trt/bench.cpp
         ${CMAKE_CURRENT_BINARY_DIR}/edgellm-device-link.cu
     )
-    bench_pi05_configure_target(bench-pi05-trt)
+    target_include_directories(bench-pi05-trt PRIVATE ${CMAKE_SOURCE_DIR}/benchmarks/common)
     set_target_properties(bench-pi05-trt PROPERTIES
         CUDA_ARCHITECTURES "${_edgellmArch}"
         CUDA_RESOLVE_DEVICE_SYMBOLS ON
@@ -311,9 +299,7 @@ elseif(_edgellmVersion)
         ${TensorRTEdgeLLM_ROOT}/include                   # runtime/pi05Policy.h, nlohmann/json.hpp
         ${TensorRTEdgeLLM_ROOT}/include/tensorrt_edgellm  # common/trtUtils.h
         ${TensorRT_INCLUDE_DIR})                          # NvInfer.h
-    # vAi's image processor keeps its stb implementation local; Edge-LLM defines stb symbols too.
     target_compile_definitions(bench-pi05-trt PRIVATE
-        STB_IMAGE_STATIC
         VAI_EDGELLM_PLUGIN_PATH="${TensorRTEdgeLLM_ROOT}/lib/libNvInfer_edgellm_plugin.so"
     )
     # The libraries upstream's pi05_policy_inference links, without those the bench never calls.

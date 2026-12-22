@@ -22,14 +22,12 @@ void usage(const char* argv0)
 {
     fprintf(stderr, "usage: %s [bundle-dir] [--showActions] [--atol N] [--rtol N]\n", argv0);
     fprintf(
-        stderr,
-        "  bundle-dir     the bundle to read, instead of %s\n",
-        pi05::vlaConfigs::lerobotLibero.dataDir().string().c_str());
+        stderr, "  bundle-dir     the bundle to read, instead of %s\n", pi05::openpiLibero.dataDir().string().c_str());
     fprintf(stderr, "  --showActions  print the first five actions after the table\n");
     fprintf(
         stderr,
         "  --atol/--rtol  tolerances against %s (default: 0.002 / 0.001)\n",
-        pi05::vlaConfigs::lerobotLibero.referencePath().string().c_str());
+        pi05::openpiLibero.referencePath().string().c_str());
 }
 
 
@@ -63,8 +61,7 @@ struct HipStream
 
 int main(int argc, char** argv)
 {
-    // MIGraphX runs the ONNX export of the LeRobot LIBERO policy.
-    const pi05::VlaConfig& config = pi05::vlaConfigs::lerobotLibero;
+    const pi05::VlaConfig& config = pi05::openpiLibero;
     VLABenchOptions options;
     std::filesystem::path bundle;
 
@@ -234,17 +231,10 @@ int main(int argc, char** argv)
             modelCfg.numPromptTokens);
         return 1;
     }
-    if (inputs.noise.size() != config.actionCount())
-    {
-        fprintf(stderr, "error: the initial noise must hold %zu values\n", config.actionCount());
-        return 1;
-    }
     runtime.setInitialNoise(inputs.noise);
     pi05::Tensor inImages({ B, C, S, S }, migraphx_shape_float_type);
     std::vector<float> nextAction;
 
-    // Each prediction includes H2D pixels, inference and the host action chunk.
-    // The runtime uploads host tokens and the configured initial noise internally.
     auto predict = [&]() -> bool {
         if (!checkHip(
                 hipMemcpyAsync(
@@ -257,8 +247,6 @@ int main(int argc, char** argv)
             return false;
 
         auto chunk = policy->inferTensors(inImages, inputs.tokens, 1);
-        if (!checkHip(hipStreamSynchronize(stream.handle), "hipStreamSynchronize"))
-            return false;
 
         nextAction = std::move(chunk.normalizedActions);
         if (nextAction.size() != config.actionCount())
@@ -282,5 +270,6 @@ int main(int argc, char** argv)
         config.actionChunk,
         pi05::Pi05Model::actionDim,
         predict,
-        actions);
+        actions,
+        [&] { return runtime.gpuTimes(); });
 }

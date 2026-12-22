@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """LeRobot pi0.5 FP32 reference for the vAi bench's observation (benchmarks/common/bench-inputs.h).
 
-The observation - the first --cameras cameras, the task, the state - goes through LeRobot's own
-preprocessing (the checkpoint's policy_preprocessor.json, then PI05Policy._preprocess_images) and
-the model's own seeded noise. Written as little-endian FP32, each named <kind>_<cameras>_<chunk>_<steps>.bin:
+LeRobot preprocesses the camera images and samples the seeded noise. The openpi
+pi05_libero prompt contains just the task and a newline. The benches also read
+task.txt and tokens.i32. Each FP32 file is named <kind>_<cameras>_<chunk>_<steps>.bin:
 
     reference   the model's normalized [chunk, 32] actions
     noise       the [chunk, 32] noise they start from
@@ -13,7 +13,7 @@ The benches take all three, so they compare the model alone, not the image prepr
 
 The bench configurations (common/vla-config.h) name the values to run:
 
-    MIGraphX, vla.cpp, TensorRT   --cameras 2 --chunk 50 --steps 10
+    MIGraphX, vla.cpp, TensorRT   --cameras 2 --chunk 10 --steps 10
 """
 
 import argparse
@@ -24,7 +24,7 @@ import torch
 from PIL import Image
 from lerobot.policies.factory import make_pre_post_processors
 from lerobot.policies.pi05 import PI05Policy
-from lerobot.utils.constants import OBS_LANGUAGE_ATTENTION_MASK, OBS_LANGUAGE_TOKENS, OBS_STATE
+from lerobot.utils.constants import OBS_STATE
 
 DATA = Path(__file__).resolve().parents[3] / "data"
 CKPT = DATA / "ckpts/pi05/lerobot/3B"  # the benches' checkpoint: lerobot/pi05_libero_base
@@ -46,11 +46,11 @@ def main():
     parser.add_argument(
         "--cameras",
         type=int,
-        default=3,
+        default=2,
         choices=range(1, len(CAMERAS) + 1),
         help="images, the first of %(choices)s; the rest are empty cameras",
     )
-    parser.add_argument("--chunk", type=int, default=50, help="actions per chunk")
+    parser.add_argument("--chunk", type=int, default=10, help="actions per chunk")
     parser.add_argument("--steps", type=int, default=10, help="denoising steps")
     args = parser.parse_args()
 
@@ -70,7 +70,14 @@ def main():
         {key: load_camera(name) for key, name in cameras}
         | {OBS_STATE: torch.tensor(STATE), "task": TASK}
     )
-    tokens, token_masks = batch[OBS_LANGUAGE_TOKENS], batch[OBS_LANGUAGE_ATTENTION_MASK]
+    tokenizer = next(
+        step.input_tokenizer for step in preprocess.steps if hasattr(step, "input_tokenizer")
+    )
+    ids = tokenizer.encode(TASK, add_special_tokens=True) + tokenizer.encode(
+        "\n", add_special_tokens=False
+    )
+    tokens = torch.tensor([ids], dtype=torch.long, device=device)
+    token_masks = torch.ones_like(tokens, dtype=torch.bool)
 
     # What sample_actions draws without a noise argument; kept to write it out.
     torch.manual_seed(SEED)
@@ -89,6 +96,8 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     reference = OUT_DIR / f"reference_{suffix}"
 
+    (OUT_DIR / "task.txt").write_text(TASK)
+    tokens.cpu().numpy().astype("<i4").tofile(OUT_DIR / "tokens.i32")
     actions.float().cpu().numpy().astype("<f4").tofile(reference)
     # The benches start from this noise: sampleNoise does not reproduce torch's RNG.
     noise.float().cpu().numpy().astype("<f4").tofile(OUT_DIR / f"noise_{suffix}")
@@ -98,7 +107,7 @@ def main():
     print(
         f"{reference}: {tuple(actions.shape)}, "
         f"{sum(m.item() for m in image_masks)} cameras, "
-        f"{int(token_masks.sum())} of {tokens.shape[1]} prompt tokens"
+        f"{tokens.shape[1]} prompt tokens"
     )
 
 

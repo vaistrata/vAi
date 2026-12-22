@@ -14,10 +14,8 @@
 # graphs on its GPU. The environment is reused; a bundle already there is never
 # overwritten.
 #
-# Needs Python 3.12 with venv (uv is used when found), a C++23 compiler for the
-# input helper export-onnx.py builds from vAi's sources (CXX, else the first of
-# g++-15, g++-14, clang++-20..18, clang++, c++ that has C++23), the checkpoint,
-# the PaliGemma tokenizer and enough RAM for the FP32 checkpoint (14.5 GB).
+# Needs Python 3.12 with venv, the checkpoint, the inputs from reference.py
+# and enough RAM for the FP32 checkpoint (14.5 GB).
 # PI05_EXPORT_VENV names another environment.
 #
 #   ./benchmarks/pi05/scripts/export-migraphx.sh
@@ -58,7 +56,6 @@ while [ $# -gt 0 ]; do
 done
 
 CHECKPOINT="$ROOT/data/ckpts/pi05/lerobot/$SIZE"
-TOKENIZER="$ROOT/data/tokenizers/paligemma/tokenizer.json"
 OUTPUT="$ROOT/data/benchmarks/pi05/$SIZE"
 BUNDLE=(prefill.fp16.onnx prefill.fp16.weights.bin step.fp16.onnx step.fp16.weights.bin metadata.json config.txt)
 
@@ -71,7 +68,6 @@ for file in model.safetensors config.json; do
         echo "missing $CHECKPOINT/$file (see benchmarks/pi05/README.md)" >&2; exit 1;
     }
 done
-[ -f "$TOKENIZER" ] || { echo "missing $TOKENIZER (see benchmarks/pi05/README.md)" >&2; exit 1; }
 # A bundle sent elsewhere with -- --output DIR is checked by export-onnx.py itself.
 for arg in ${EXPORT_ARGS[@]+"${EXPORT_ARGS[@]}"}; do
     case "$arg" in --output|--output=*|--data-root|--data-root=*) BUNDLE=() ;; esac
@@ -81,22 +77,6 @@ for file in ${BUNDLE[@]+"${BUNDLE[@]}"}; do
         echo "a bundle already exists in $OUTPUT ($file): remove its files to export again" >&2; exit 1;
     }
 done
-
-# The input helper uses C++23 explicit object parameters, which g++ 13 lacks.
-cxx_ok() {
-    command -v "$1" >/dev/null 2>&1 || return 1
-    printf 'struct P { constexpr int v(this const P&) { return 0; } };\nstatic_assert(P{}.v() == 0);\n' \
-        | "$1" -std=c++23 -fsyntax-only -x c++ - >/dev/null 2>&1
-}
-if [ -n "${CXX:-}" ]; then
-    COMPILER="$CXX"
-else
-    COMPILER=""
-    for candidate in g++-15 g++-14 clang++-20 clang++-19 clang++-18 clang++ c++; do
-        if cxx_ok "$candidate"; then COMPILER="$candidate"; break; fi
-    done
-    [ -n "$COMPILER" ] || { echo "no C++23 compiler found: install g++-14 or clang++-18, or set CXX" >&2; exit 1; }
-fi
 
 if [ ! -x "$VENV/bin/python" ]; then
     PYTHON=""
@@ -121,7 +101,6 @@ echo "=============================================================="
 echo " pi0.5 $SIZE -> MIGraphX ONNX bundle (FP16)"
 echo " checkpoint: $CHECKPOINT"
 echo " python:     $VENV"
-echo " C++:        $COMPILER"
 echo " bundle:     $OUTPUT"
 echo "=============================================================="
 
@@ -164,7 +143,7 @@ done
 #------------------------------------------------------------------------------
 echo "[2/2] exporting (CPU, several minutes)..."
 PYTHONNOUSERSITE=1 "$VENV/bin/python" "$ROOT/benchmarks/pi05/migraphx/export-onnx.py" \
-    --cxx "$COMPILER" ${EXPORT_ARGS[@]+"${EXPORT_ARGS[@]}"}
+    ${EXPORT_ARGS[@]+"${EXPORT_ARGS[@]}"}
 
 echo
 echo "bundle exported to $OUTPUT"

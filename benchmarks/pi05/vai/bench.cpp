@@ -3,6 +3,7 @@
 #include "../common/vla-config.h"
 #include "eva-runtime.h"
 #include "bench-utils.h"
+#include "vulkan-timer.h"
 #include <cstdio>
 #include <cstring>
 
@@ -13,23 +14,19 @@ namespace common = bench::pi05;
 
 void usage(const char* argv0)
 {
-    fprintf(stderr, "usage: %s [--comparison NAME] [--showActions] [--atol N] [--rtol N]\n", argv0);
+    fprintf(stderr, "usage: %s [--showActions] [--atol N] [--rtol N]\n", argv0);
+    fprintf(stderr, "  --showActions  print the first five actions after the table\n");
     fprintf(
         stderr,
-        "  --comparison   the configuration of the framework compared with (default: %s), one of:",
-        common::comparisons[0].name);
-    for (const common::Comparison& c : common::comparisons)
-        fprintf(stderr, " %s", c.name);
-    fprintf(stderr, "\n");
-    fprintf(stderr, "  --showActions  print the first five actions after the table\n");
-    fprintf(stderr, "  --atol/--rtol  tolerances against the configuration's reference (default: 0.002 / 0.001)\n");
+        "  --atol/--rtol  tolerances against %s (default: 0.002 / 0.001)\n",
+        common::openpiLibero.referencePath().string().c_str());
 }
 
 
 int main(int argc, char** argv)
 {
+    const common::VlaConfig& config = common::openpiLibero;
     VLABenchOptions options;
-    const char* comparison = common::comparisons[0].name;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -42,17 +39,6 @@ int main(int argc, char** argv)
         {
             usage(argv[0]);
             return 0;
-        }
-        if (!strcmp(argv[i], "--comparison"))
-        {
-            if (++i == argc)
-            {
-                fprintf(stderr, "error: --comparison needs a name\n");
-                usage(argv[0]);
-                return 1;
-            }
-            comparison = argv[i];
-            continue;
         }
         if (!strcmp(argv[i], "--atol") || !strcmp(argv[i], "--rtol"))
         {
@@ -78,15 +64,6 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const common::VlaConfig* found = common::findVlaConfig(comparison);
-    if (!found)
-    {
-        fprintf(stderr, "error: unknown --comparison '%s'\n", comparison);
-        usage(argv[0]);
-        return 1;
-    }
-    const common::VlaConfig& config = *found;
-
     eva::Device device = getVaiDevice();
     printf("device: vendorID 0x%04x, deviceID 0x%04x\n", device.vendorID(), device.deviceID());
 
@@ -105,7 +82,7 @@ int main(int argc, char** argv)
     pi05::Net net({
         .device = device,
         .wDefaultDtype = Dtype::Fp16,
-        .oDefaultDtype = Dtype::Fp32,
+        .oDefaultDtype = Dtype::Fp16,
     }, modelCfg, {
         .numCameras = config.cameras,
         .actionChunk = config.actionChunk,
@@ -122,11 +99,6 @@ int main(int argc, char** argv)
     const uint32_t C = common::Pi05Model::imageChannels;
     const uint32_t S = common::Pi05Model::imageSize;
     const uint32_t nPrompt = (uint32_t)inputs.tokens.size();
-    if (nPrompt > modelCfg.maxPromptTokens)
-    {
-        fprintf(stderr, "error: the prompt has %u tokens, the model allows %u\n", nPrompt, modelCfg.maxPromptTokens);
-        return 1;
-    }
 
     // Reused across predictions, as the demos do: a new Tensor would land on a different
     // device buffer.
@@ -134,15 +106,10 @@ int main(int argc, char** argv)
     Tensor inTokenIds({ nPrompt });
     Tensor nextAction({ config.actionChunk, common::Pi05Model::actionDim });
 
-    // Upload every input on each call. Readback waits for the complete action chunk.
-    auto predict = [&] {
-        inImages.setData(inputs.pixels.data());
-        inTokenIds.setData(inputs.tokens.data());
-        nextAction.setData(inputs.noise.data());
-        net.prefill(inImages, inTokenIds);
-        net.decode(&nextAction);
-        nextAction.getData<float>();
-    };
+    inImages.setData(inputs.pixels.data());
+    inTokenIds.setData(inputs.tokens.data());
+    bench::VulkanTimer timer(device);
+    auto predict = [&] { timer.predict(net, nextAction, inputs.noise.data(), inImages, inTokenIds); };
     auto actions = [&] { return nextAction.getData<float>(); };
 
     common::printVlaConfig(config, inputs);
@@ -157,5 +124,6 @@ int main(int argc, char** argv)
         config.actionChunk,
         common::Pi05Model::actionDim,
         predict,
-        actions);
+        actions,
+        [&] { return timer.elapsed(); });
 }

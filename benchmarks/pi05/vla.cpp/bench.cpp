@@ -101,20 +101,19 @@ void usage(const char* argv0)
     fprintf(
         stderr,
         "  --model        GGUF checkpoint (default: VLA_MODEL_PATH or %s)\n",
-        (common::vlaConfigs::lerobotLibero.dataDir() / "model.gguf").string().c_str());
+        (common::openpiLibero.dataDir() / "model.gguf").string().c_str());
     fprintf(stderr, "  --config       runtime config (default: VLA_CONFIG_PATH or %s)\n", VLACPP_RUNTIME_CONFIG);
     fprintf(stderr, "  --showActions  print the first five actions after the table\n");
     fprintf(
         stderr,
         "  --atol/--rtol  tolerances against %s (default: 0.002 / 0.001)\n",
-        common::vlaConfigs::lerobotLibero.referencePath().string().c_str());
+        common::openpiLibero.referencePath().string().c_str());
 }
 
 
 int main(int argc, char** argv)
 {
-    // vla.cpp runs the LeRobot LIBERO policy.
-    const common::VlaConfig& vla = common::vlaConfigs::lerobotLibero;
+    const common::VlaConfig& vla = common::openpiLibero;
     VLABenchOptions options;
     const char* modelPath = std::getenv("VLA_MODEL_PATH");
     const char* configPath = std::getenv("VLA_CONFIG_PATH");
@@ -237,15 +236,6 @@ int main(int argc, char** argv)
     const uint32_t C = common::Pi05Model::imageChannels;
     const uint32_t S = common::Pi05Model::imageSize;
     const uint32_t nPrompt = (uint32_t)inputs.tokens.size();
-    if (nPrompt > common::Pi05Model::maxPromptTokens)
-    {
-        fprintf(
-            stderr,
-            "error: the prompt has %u tokens, the model allows %u\n",
-            nPrompt,
-            common::Pi05Model::maxPromptTokens);
-        return 1;
-    }
 
     std::vector<vla_image> images;
     images.reserve(B);
@@ -267,7 +257,6 @@ int main(int argc, char** argv)
     input.n_images = int32_t(B);
     input.lang_tokens = tokens.data();
     input.n_lang = int32_t(nPrompt);
-    input.state = inputs.state.data();
     input.noise = inputs.noise.data();
     input.timing_detail = VLA_TIMING_NONE;
     std::unique_ptr<float, decltype(&vla_free_actions)> nextAction(nullptr, &vla_free_actions);

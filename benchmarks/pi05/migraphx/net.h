@@ -16,11 +16,12 @@
 // are FP16 graphs (weights, activations, the K/V cache between them) with FP32 images,
 // timestep and x. Its config.txt names the camera views, steps and chunk it was exported with.
 
+#include "bench-utils.h"
+#include "hip-timer.h"
 #include <migraphx/migraphx.hpp>
 #include <hip/hip_runtime_api.h>
 #include <algorithm>
 #include <charconv>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -45,13 +46,6 @@
 #endif
 
 namespace bench::pi05 {
-
-inline void hipCheck(hipError_t status, const char* what)
-{
-    if (status != hipSuccess)
-        throw std::runtime_error(std::string(what) + ": " + hipGetErrorString(status));
-}
-
 
 struct DeviceBuffer
 {
@@ -91,13 +85,6 @@ private:
 
 
 namespace detail {
-
-inline double nowSec()
-{
-    using namespace std::chrono;
-    return duration<double>(steady_clock::now().time_since_epoch()).count();
-}
-
 
 inline void requireShape(const migraphx::shape& actual, const migraphx::shape& expected, const std::string& name)
 {
@@ -300,6 +287,8 @@ public:
     Pi05Runtime(const Pi05Runtime&) = delete;
     Pi05Runtime& operator=(const Pi05Runtime&) = delete;
 
+    VLAStageTimes gpuTimes() const { return timer_.elapsed(); }
+
     const Pi05Config& getConfig() const { return config_; }
 
     // The Euler schedule t = 1, 1 - 1/n, ..., 1/n, as the export traced it.
@@ -374,9 +363,12 @@ public:
                 xBuffers_[0]->data, noise_.data(), noise_.size() * sizeof(float), hipMemcpyHostToDevice, stream_),
             "hipMemcpyAsync(noise)");
 
+        timer_.start(stream_);
         lastPrefillOutputs_ = prefill_.run_async(prefillParameters_, stream_);
+        timer_.prefilled(stream_);
         for (int32_t index = 0; index < numSteps_; ++index)
             lastStepOutputs_[size_t(index)] = step_.run_async(stepParameters_[size_t(index)], stream_);
+        timer_.done(stream_);
 
         ActionChunk chunk;
         chunk.normalizedActions.resize(actionElements());
@@ -506,6 +498,7 @@ private:
     }
 
     hipStream_t stream_ = nullptr;
+    HipTimer timer_;
     detail::BundleConfig bundleConfig_;
     Pi05Config config_;
     migraphx::program prefill_;

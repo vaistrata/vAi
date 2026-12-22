@@ -2,6 +2,7 @@
 #include "common/trtUtils.h"
 #include "../common/vla-config.h"
 #include "bench-utils.h"
+#include "cuda-timer.h"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <cstdio>
@@ -16,17 +17,6 @@
 
 namespace pi05 = trt_edgellm::pi05;
 namespace common = bench::pi05;
-
-
-bool checkCuda(cudaError_t result, const char* operation)
-{
-    if (result != cudaSuccess)
-    {
-        fprintf(stderr, "error: %s: %s\n", operation, cudaGetErrorString(result));
-        return false;
-    }
-    return true;
-}
 
 
 struct CudaStream
@@ -49,21 +39,19 @@ void usage(const char* argv0)
     fprintf(
         stderr,
         "  --engineDir    prebuilt Edge-LLM engines (default: PI05_ENGINE_DIR or %s)\n",
-        (common::vlaConfigs::lerobotLibero.dataDir() / "engines").string().c_str());
+        (common::openpiLibero.dataDir() / "engines").string().c_str());
     fprintf(stderr, "  EDGELLM_PLUGIN_PATH overrides the Edge-LLM plugin library\n");
     fprintf(stderr, "  --showActions  print the first five actions after the table\n");
     fprintf(
         stderr,
         "  --atol/--rtol  tolerances against %s (default: 0.002 / 0.001)\n",
-        common::vlaConfigs::lerobotLibero.referencePath().string().c_str());
+        common::openpiLibero.referencePath().string().c_str());
 }
 
 
 int main(int argc, char** argv)
 {
-    // The checkpoint's own policy, as the other comparisons run it. Edge-LLM exports pi05_libero at
-    // 10 actions, so its engines must be exported at the checkpoint's 50.
-    const common::VlaConfig& config = common::vlaConfigs::lerobotLibero;
+    const common::VlaConfig& config = common::openpiLibero;
     VLABenchOptions options;
     const char* engineDir = std::getenv("PI05_ENGINE_DIR");
 
@@ -118,14 +106,14 @@ int main(int argc, char** argv)
         engineDir = defaultEngineDir.c_str();
 
     int nDevices = 0;
-    if (!checkCuda(cudaGetDeviceCount(&nDevices), "cudaGetDeviceCount"))
+    if (!bench::checkCuda(cudaGetDeviceCount(&nDevices), "cudaGetDeviceCount"))
         return 1;
 
     std::vector<std::string> gpuNames;
     for (int i = 0; i < nDevices; ++i)
     {
         cudaDeviceProp props{};
-        if (!checkCuda(cudaGetDeviceProperties(&props, i), "cudaGetDeviceProperties"))
+        if (!bench::checkCuda(cudaGetDeviceProperties(&props, i), "cudaGetDeviceProperties"))
             return 1;
         gpuNames.push_back(props.name);
     }
@@ -137,7 +125,7 @@ int main(int argc, char** argv)
     }
 
     const int device = pickGpu(gpuNames);
-    if (!checkCuda(cudaSetDevice(device), "cudaSetDevice"))
+    if (!bench::checkCuda(cudaSetDevice(device), "cudaSetDevice"))
         return 1;
 
     printf("device: CUDA %d, %s\n", device, gpuNames[device].c_str());
@@ -164,13 +152,13 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    // Load engines built beforehand with pi05_policy_build.
     printf("model: pi0.5 %s\n", config.size);
     printf("engines: %s\n", engineDir);
     fflush(stdout);
 
     CudaStream stream;
-    if (!checkCuda(cudaStreamCreateWithFlags(&stream.handle, cudaStreamNonBlocking), "cudaStreamCreateWithFlags"))
+    if (!bench::checkCuda(
+            cudaStreamCreateWithFlags(&stream.handle, cudaStreamNonBlocking), "cudaStreamCreateWithFlags"))
         return 1;
 
     // The runtime throws when the engines or their files are missing.
@@ -208,15 +196,6 @@ int main(int argc, char** argv)
 
     const common::Inputs inputs = common::prepareInputs(config, common::signedCHW);
     const uint32_t nPrompt = (uint32_t)inputs.tokens.size();
-    if (nPrompt > common::Pi05Model::maxPromptTokens)
-    {
-        fprintf(
-            stderr,
-            "error: the prompt has %u tokens, the model allows %u\n",
-            nPrompt,
-            common::Pi05Model::maxPromptTokens);
-        return 1;
-    }
 
     runtime.setInitialNoise(inputs.noise);
     // The engines take FP16 images.
@@ -229,37 +208,36 @@ int main(int argc, char** argv)
         trt_edgellm::rt::Coords{ int64_t(B), int64_t(C), int64_t(S), int64_t(S) },
         trt_edgellm::rt::DeviceType::kGPU,
         trt_edgellm::DataType::kHALF);
-    std::vector<float> nextAction;
+    if (!bench::checkCuda(
+            cudaMemcpyAsync(
+                inImages.rawPointer(),
+                halfPixels.data(),
+                halfPixels.size() * sizeof(__half),
+                cudaMemcpyHostToDevice,
+                stream.handle),
+            "cudaMemcpyAsync(pixels)"))
+        return 1;
 
-    // Each prediction includes H2D pixels, inference and the host action chunk.
-    // Edge-LLM uploads host tokens and resets the configured initial noise internally.
+    auto hasChunkSize = [&](const std::vector<float>& chunk) {
+        if (chunk.size() == config.actionCount())
+            return true;
+        fprintf(stderr, "error: TensorRT returned an unexpected action chunk size\n");
+        return false;
+    };
+    std::vector<float> nextAction = policy->inferTensors(inImages, inputs.tokens, 1).normalizedActions;
+    if (!hasChunkSize(nextAction))
+        return 1;
+
+    bench::CudaTimer timer;
     auto predict = [&]() -> bool {
-        if (!checkCuda(
-                cudaMemcpyAsync(
-                    inImages.rawPointer(),
-                    halfPixels.data(),
-                    halfPixels.size() * sizeof(__half),
-                    cudaMemcpyHostToDevice,
-                    stream.handle),
-                "cudaMemcpyAsync(pixels)"))
-            return false;
-
-        auto chunk = policy->inferTensors(inImages, inputs.tokens, 1);
-        if (!checkCuda(cudaStreamSynchronize(stream.handle), "cudaStreamSynchronize"))
-            return false;
-
-        nextAction = std::move(chunk.normalizedActions);
-        if (nextAction.size() != config.actionCount())
-        {
-            fprintf(stderr, "error: TensorRT returned an unexpected action chunk size\n");
-            return false;
-        }
-        return true;
+        timer.start(stream.handle);
+        runtime.prefillPrepared(inImages);
+        timer.prefilled(stream.handle);
+        nextAction = runtime.denoise(timer.denoiseStart(), timer.denoiseEnd());
+        return hasChunkSize(nextAction);
     };
 
     common::printVlaConfig(config, inputs);
-    // The first predictions also initialize and capture the runtime's CUDA graphs: the
-    // reference run and the warmup happen before any latency sample.
     options.referencePath = config.referencePath().string();
     options.denoiseSteps = config.denoiseSteps;
     auto actions = [&] { return (const float*)nextAction.data(); };
@@ -272,5 +250,6 @@ int main(int argc, char** argv)
         config.actionChunk,
         common::Pi05Model::actionDim,
         predict,
-        actions);
+        actions,
+        [&] { return timer.elapsed(); });
 }

@@ -5,11 +5,8 @@ Consumers run prefill once and the step once per denoise step. The graphs are
 FP16: parameters, activations, attention and the K/V cache passed from prefill to
 the step. The RoPE frequencies (buffers), the model code's own FP32 islands
 (RMSNorm variance, softmax), the images, the timestep, x and the Euler update stay
-FP32. The split is checked in FP32 before the conversion. A temporary CPU
-wrapper calls the repository utilities to preserve the vAi benchmark's exact
-JPEG processing and tokenization; no GPU runtime is needed here. The graphs are
-checked against LeRobot's own sample_actions on those inputs; the bench's
-accuracy reference is scripts/reference.py's, not written here.
+FP32. The split is checked against LeRobot's sample_actions using the same
+LIBERO inputs prepared by scripts/reference.py for the benchmarks.
 
 Torch folds the graphs' constant subgraphs by default, transposing the weights
 once at export: MIGraphX's MLIR GEMM path, the bench's default, runs that bundle
@@ -25,9 +22,7 @@ import inspect
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
-import subprocess
 import tempfile
 
 import onnx
@@ -39,12 +34,12 @@ from transformers.models.gemma import modeling_gemma
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-# The MIGraphX bench's configuration, vlaConfigs::lerobotLibero in common/vla-config.h: the LeRobot LIBERO
-# checkpoint (lerobot/pi05_libero_base, in the 3B folder) with its own policy (the discretized state in the prompt), two cameras, a
-# 50-action chunk and 10 denoise steps. The graphs keep these shapes.
+# The benches' configuration, openpiLibero in common/vla-config.h: the LIBERO checkpoint
+# (lerobot/pi05_libero_base, in the 3B folder) with the policy of openpi's pi05_libero (the task
+# alone in the prompt), two cameras, a 10-action chunk and 10 denoise steps. The graphs keep these shapes.
 SIZE = "3B"
 CAMERAS = 2
-CHUNK = 50
+CHUNK = 10
 STEPS = 10
 
 INPUT_NAMES = ["images", "image_masks", "tokens", "token_masks", "noise"]
@@ -56,59 +51,6 @@ ARTIFACTS = [
     "metadata.json",
     "config.txt",
 ]
-
-# Temporary CPU glue only: all preprocessing algorithms stay in the existing
-# repository utilities. This is not a second image/tokenizer implementation.
-FIXTURE_CPP = r"""
-#include "vai/utils/image-processor.h"
-#include "vai/utils/tokenizer.h"
-#include "models/production/pi05/processing.h"
-#include "bench-inputs.h"
-#include <bit>
-#include <cstdint>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
-#include <iterator>
-#include <stdexcept>
-#include <string>
-#include <vector>
-namespace pi05 = model::production::pi05;
-template<class T> void save(const std::filesystem::path& path, const std::vector<T>& values)
-{
-    std::ofstream file(path, std::ios::binary);
-    file.write(reinterpret_cast<const char*>(values.data()), values.size() * sizeof(T));
-    if (!file) throw std::runtime_error("cannot write " + path.string());
-}
-int main(int argc, char** argv) try
-{
-    static_assert(std::endian::native == std::endian::little);
-    if (argc != 5) throw std::runtime_error("usage: prepare-inputs DATA_ROOT OUTPUT_DIR CAMERAS CHUNK");
-    const std::filesystem::path data(argv[1]), output(argv[2]);
-    const int cameras = std::stoi(argv[3]), chunk = std::stoi(argv[4]);
-    if (cameras < 1 || cameras > int(std::size(vlaCameras)) || chunk < 1)
-        throw std::runtime_error("invalid camera count or chunk");
-    std::vector<float> pixels;
-    for (int i = 0; i < cameras; ++i) {
-        const std::vector<float> image = vai::utils::ImageProcessor((data / vlaCameras[i]).string())
-            .letterbox(224).normalize(-1.0f, 1.0f).chw();
-        pixels.insert(pixels.end(), image.begin(), image.end());
-    }
-    const auto prompt = pi05::makePrompt(vlaTask, makeVLAState(32));
-    vai::utils::Tokenizer tokenizer((data / "tokenizers/paligemma/tokenizer.json").string());
-    const auto ids = tokenizer.encode(prompt, true);
-    if (ids.empty() || ids.size() > 200) throw std::runtime_error("expected 1..200 prompt tokens");
-    save(output / "images.bin", pixels);
-    save(output / "tokens.bin", std::vector<int64_t>(ids.begin(), ids.end()));
-    save(output / "noise.bin", pi05::sampleNoise(size_t(chunk) * 32, vlaNoiseSeed));
-    std::ofstream file(output / "prompt.txt");
-    file << prompt;
-    if (!file) throw std::runtime_error("cannot write prompt.txt");
-    return 0;
-}
-catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
-"""
-
 
 _STANDARD_DOMAINS = {"", "ai.onnx"}
 _NONDETERMINISTIC_OPS = {"Bernoulli", "Dropout", "Multinomial"}
@@ -522,50 +464,14 @@ def parse_args():
         "the bundle the bench's default MLIR GEMM path runs fastest (default: on); "
         "--no-constant-folding keeps the checkpoint's tensors, for its hipBLASLt path",
     )
-    parser.add_argument(
-        "--cxx", default=os.environ.get("CXX", "c++"), help="C++23 input-helper compiler"
-    )
     return parser.parse_args()
 
 
-def check_cpp23_compiler(command):
-    guidance = "Set CXX or --cxx to a compiler with C++23 explicit object parameter support (for example, --cxx clang++)."
-    try:
-        compiler = shlex.split(command)
-    except ValueError as error:
-        raise RuntimeError(
-            f"invalid C++ compiler command {command!r}: {error}. {guidance}"
-        ) from error
-    if not compiler:
-        raise RuntimeError(f"empty C++ compiler command. {guidance}")
-    source = """struct Probe {
-    constexpr int value(this const Probe&) { return 0; }
-};
-static_assert(Probe{}.value() == 0);
-"""
-    try:
-        result = subprocess.run(
-            [*compiler, "-std=c++23", "-fsyntax-only", "-x", "c++", "-"],
-            input=source,
-            text=True,
-            capture_output=True,
-        )
-    except OSError as error:
-        raise RuntimeError(f"cannot run C++ compiler {command!r}: {error}. {guidance}") from error
-    if result.returncode:
-        details = (result.stderr or result.stdout).strip()
-        raise RuntimeError(
-            f"C++ compiler {command!r} failed the C++23 explicit object parameter probe. "
-            f"{guidance}\n{details}"
-        )
-    return compiler
-
-
 def export(args):
-    compiler = check_cpp23_compiler(args.cxx)
     data = args.data_root.resolve()
     checkpoint = args.checkpoint or str(data / "ckpts/pi05/lerobot" / SIZE)
-    output = (args.output or data / "benchmarks/pi05" / SIZE).resolve()
+    observation = data / "benchmarks/pi05" / SIZE
+    output = (args.output or observation).resolve()
     if any(
         (output / name).exists()
         for name in [
@@ -577,10 +483,12 @@ def export(args):
         ]
     ):
         raise FileExistsError(f"an ONNX bundle already exists under {output}; choose --output")
-    if not (data / "tokenizers/paligemma/tokenizer.json").is_file():
-        raise FileNotFoundError(
-            f"missing benchmark input: {data / 'tokenizers/paligemma/tokenizer.json'}"
-        )
+    suffix = f"{CAMERAS}_{CHUNK}_{STEPS}.bin"
+    for name in ("tokens.i32", "task.txt", "images_" + suffix, "noise_" + suffix):
+        if not (observation / name).is_file():
+            raise FileNotFoundError(
+                f"missing {observation / name}, run benchmarks/pi05/scripts/reference.py"
+            )
     versions = {
         name: importlib.metadata.version(name)
         for name in ("lerobot", "transformers", "torch", "onnx")
@@ -597,33 +505,6 @@ def export(args):
     staging = Path(tempfile.mkdtemp(prefix=output.name + ".onnx-", dir=output.parent))
     published = []
     try:
-        with tempfile.TemporaryDirectory(prefix="pi05-inputs-") as temporary:
-            source, helper = Path(temporary) / "inputs.cpp", Path(temporary) / "inputs"
-            source.write_text(FIXTURE_CPP)
-            subprocess.run(
-                [
-                    *compiler,
-                    "-std=c++23",
-                    "-O2",
-                    "-pthread",
-                    "-I",
-                    str(REPO_ROOT),
-                    "-I",
-                    str(REPO_ROOT / "vai/utils"),
-                    "-I",
-                    str(REPO_ROOT / "benchmarks/common"),
-                    str(source),
-                    str(REPO_ROOT / "vai/utils/image-processor.cpp"),
-                    str(REPO_ROOT / "vai/utils/tokenizer.cpp"),
-                    "-o",
-                    str(helper),
-                ],
-                check=True,
-            )
-            subprocess.run(
-                [str(helper), str(data), str(staging), str(CAMERAS), str(CHUNK)], check=True
-            )
-
         import numpy as np
         from huggingface_hub import hf_hub_download
         from lerobot.configs.policies import PreTrainedConfig
@@ -637,19 +518,16 @@ def export(args):
             raise RuntimeError(
                 f"expected a pi05 checkpoint configuration; found {type(config).__name__}"
             )
-        if (
-            config.chunk_size != CHUNK
-            or config.max_action_dim != 32
-            or tuple(config.image_resolution) != (224, 224)
-        ):
-            raise RuntimeError(f"expected a pi05 [{CHUNK},32], 224x224 configuration")
+        if config.max_action_dim != 32 or tuple(config.image_resolution) != (224, 224):
+            raise RuntimeError("expected a pi05 32-wide action, 224x224 configuration")
         if config.paligemma_variant != "gemma_2b" or config.action_expert_variant != "gemma_300m":
             raise RuntimeError("expected the pi05 gemma_2b/gemma_300m architecture")
         if getattr(config, "rtc_config", None) is not None or getattr(
             config, "use_proprioceptive_memory", False
         ):
             raise RuntimeError("RTC and memory extensions are outside this benchmark")
-        config.device, config.dtype, config.num_inference_steps = "cpu", "float32", STEPS
+        config.device, config.dtype = "cpu", "float32"
+        config.chunk_size, config.num_inference_steps = CHUNK, STEPS
         config.compile_model, config.gradient_checkpointing = False, False
         policy = PI05Policy(config)
         weights = (
@@ -673,12 +551,16 @@ def export(args):
         if any(parameter.dtype != torch.float32 for parameter in core.parameters()):
             raise RuntimeError("expected FP32 model parameters")
         arrays = {
-            "images": np.fromfile(staging / "images.bin", dtype="<f4").reshape(
+            "images": np.fromfile(observation / ("images_" + suffix), dtype="<f4").reshape(
                 1, CAMERAS, 3, 224, 224
             ),
             "image_masks": np.ones((1, CAMERAS), dtype=np.bool_),
-            "tokens": np.fromfile(staging / "tokens.bin", dtype="<i8").reshape(1, -1),
-            "noise": np.fromfile(staging / "noise.bin", dtype="<f4").reshape(1, CHUNK, 32),
+            "tokens": np.fromfile(observation / "tokens.i32", dtype="<i4")
+            .astype(np.int64)
+            .reshape(1, 17),
+            "noise": np.fromfile(observation / ("noise_" + suffix), dtype="<f4").reshape(
+                1, CHUNK, 32
+            ),
         }
         arrays["token_masks"] = np.ones(arrays["tokens"].shape, dtype=np.bool_)
         inputs = tuple(torch.from_numpy(arrays[name]) for name in INPUT_NAMES)
@@ -886,7 +768,7 @@ def export(args):
             "chunk": CHUNK,
             "steps": STEPS,
             "seed": 0,
-            "prompt": (staging / "prompt.txt").read_text(),
+            "prompt": (observation / "task.txt").read_text() + "\n",
             "bundle_version": 5,
             "precision": "FP16 parameters, activations and K/V cache; FP32 images, timestep, x and Euler update",
             "cpu_fp16_max_abs": fp16_error,

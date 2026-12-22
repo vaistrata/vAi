@@ -2,7 +2,6 @@
 #define BENCHMARKS_COMMON_BENCH_INPUTS_H
 
 #include <cstdint>
-#include <vector>
 
 // LLM benches: a prompt of N tokens is the first N tokens of this paragraph.
 // clang-format off
@@ -22,8 +21,6 @@ inline constexpr const char* llmParagraph =
 // clang-format on
 
 
-// VLA benches: one observation - three cameras under VAI_DATA_DIR, a task and the robot's
-// state - and the seed of the flow-matching noise, as models/production/pi05/demo.cpp uses them.
 inline constexpr const char* vlaCameras[] = {
     "images/cam_high.jpg",
     "images/cam_left_wrist.jpg",
@@ -33,15 +30,5 @@ inline constexpr const char* vlaCameras[] = {
 inline constexpr const char* vlaTask = "Take the shoe with patterned bottom from the table and place it on the mat";
 
 inline constexpr uint64_t vlaNoiseSeed = 0;
-
-
-// The state, already normalized: six joint positions 0.1 .. 0.6, zero-padded to width.
-inline std::vector<float> makeVLAState(uint32_t width)
-{
-    std::vector<float> state(width, 0.0f);
-    for (uint32_t i = 0; i < 6 && i < width; ++i)
-        state[i] = 0.1f * float(i + 1);
-    return state;
-}
 
 #endif   // BENCHMARKS_COMMON_BENCH_INPUTS_H
