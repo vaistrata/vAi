@@ -54,6 +54,8 @@ public:
     struct PipeParams
     {
         vai::Dtype iDtype = vai::Dtype::None;
+        uint32_t wgM = 64;
+        uint32_t wgK = 1;
 
         bool operator==(const PipeParams&) const = default;
     };
@@ -189,7 +191,8 @@ inline void CacheManager::prepare()
 
     if (config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE)
         VAI_ASSERT((*this)["positions"].isShapeOf(Tkv_, 3) && (*this)["positions"].dtype() == Dtype::Fp32);
-    if (config_.ropeCfg && config_.ropeCfg->posType == RopePosType::Grid2D)
+    const bool grid2D = config_.ropeCfg && config_.ropeCfg->posType == RopePosType::Grid2D;
+    if (grid2D)
     {
         VAI_ASSERT(gridWidth_ > 0 && "CacheManager: setGridWidth() was never called");
         VAI_ASSERT(
@@ -217,7 +220,12 @@ inline void CacheManager::prepare()
     if (borrowedStart_)
         *(uint32_t*)endPos_.map() = *(uint32_t*)startPos_.map();
 
-    const PipeParams p = { .iDtype = K.dtype() };
+    const uint32_t headsPerGroup = !caching && grid2D && Dh == 64 ? 2u : 1u;
+    const PipeParams p = {
+        .iDtype = K.dtype(),
+        .wgM = 64u / headsPerGroup,
+        .wgK = headsPerGroup,
+    };
     if (!pipe_ || p != pipeParams_)
     {
         pipeParams_ = p;
@@ -226,15 +234,17 @@ inline void CacheManager::prepare()
         const uint32_t tileSize = config_.ropeCfg ? config_.ropeCfg->tileSize : 1u;
         // clang-format off
         pipe_ = pipelinePool().request("cache-manager", {
+            eva::constant_id<0>(p.wgM),
+            eva::constant_id<1>(p.wgK),
+            eva::constant_id<2>(uint32_t(config_.kvCacheRing)),
+            eva::constant_id<3>(uint32_t(!caching)),
+            eva::constant_id<4>(uint32_t(config_.headFirst)),
             eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype),                                    // dtypeI (K / V)
             eva::constant_id<SPEC_ID_DTYPE_O>(caching ? config_.kvCacheDtype : p.iDtype),   // dtypeO (outK / outV)
             eva::constant_id<SPEC_ID_ROPE_POS_TYPE>(posType),
             eva::constant_id<SPEC_ID_ROPE_SECTION_H>(section[1]),
             eva::constant_id<SPEC_ID_ROPE_SECTION_W>(section[2]),
-            eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(tileSize),
-            eva::constant_id<0>(uint32_t(config_.kvCacheRing)),                          // ring
-            eva::constant_id<1>(uint32_t(!caching)),                                     // noCache
-            eva::constant_id<11>(uint32_t(config_.headFirst))                            // headFirst
+            eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(tileSize)
         });
         // clang-format on
         if (!descSet_)
@@ -258,7 +268,7 @@ inline void CacheManager::run(eva::CommandBuffer cmdBuff)
     const uint32_t Dh = config_.headDim;
     struct
     {
-        uint32_t Dh, Tkv, rows, zeroRows, gridW, heads, kStride, vStride, kOffset, vOffset;
+        uint32_t Dh, Tkv, rows, zeroRows, gridW, heads, kStride, vStride, kOffset, vOffset, totalHeads;
     } constants = {
         Dh,
         Tkv_,
@@ -269,14 +279,15 @@ inline void CacheManager::run(eva::CommandBuffer cmdBuff)
         kStride_,
         vStride_,
         config_.kHeadOffset * Dh,
-        config_.vHeadOffset * Dh
+        config_.vHeadOffset * Dh,
+        heads_
     };
 
     descSet_.write({ K, V, Kc, Vc, startPos_, endPos_, done_, freqs, positions });
     cmdBuff.bindPipeline(pipe_)
         .bindDescSets({ descSet_ })
         .setPushConstants(0, sizeof(constants), &constants)
-        .dispatch(CEIL_DIV(Dh / 2, 64u), Tkv_ + zeroRows, heads_)
+        .dispatch(CEIL_DIV(Dh / 2, pipeParams_.wgM), Tkv_ + zeroRows, CEIL_DIV(heads_, pipeParams_.wgK))
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / Kc / eva::SYNC_SCOPE::COMPUTE_READ)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / Vc / eva::SYNC_SCOPE::COMPUTE_READ);
     if (caching)

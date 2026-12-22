@@ -22,20 +22,21 @@
    one that sees all the others counted is the last reader too: no workgroup
    reads startPos after endPos is written, whatever order they run in. Nothing
    waits.
- - Dispatch (host): dispatch(Dh / 2 / 64, Tkv + zeroRows, B * heads), one thread per pair.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_16bit_storage : require
 #include "common/spec_constants.h"
 
-layout(local_size_x = 64) in;
+layout(local_size_x_id = 0, local_size_z_id = 1) in;
 
+layout(constant_id = 0) const uint wgM = 64u;
+layout(constant_id = 1) const uint wgK = 1u;
+layout(constant_id = 2) const uint ring = 0u;
+layout(constant_id = 3) const uint noCache = 0u;
+layout(constant_id = 4) const uint headFirst = 1u;
 layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;   // K / V dtype
 layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;   // Kc / Vc dtype
-layout(constant_id = 0) const uint ring = 0u;                  // 1: row(p) = p % rows
-layout(constant_id = 1) const uint noCache = 0u;               // 1: no cache, K / V only laid out (K turned)
-layout(constant_id = 11) const uint headFirst = 1u;            // Kc / Vc [B, heads, rows, Dh]; 0: [B, rows, heads, Dh]
 
 layout(set = 0, binding = 0) readonly buffer K_BUF_F32 { float bK_f32[]; };   // K [B, Tkv, ., Dh]
 layout(set = 0, binding = 0) readonly buffer K_BUF_F16 { float16_t bK_f16[]; };
@@ -62,6 +63,7 @@ layout(push_constant) uniform PushConstants {
     uint vStride;    // elements from one V token row to the next
     uint kOffset;    // elements to K's first head in a token row
     uint vOffset;    // elements to V's first head in a token row
+    uint totalHeads;
 };
 
 float readK(uint i)           { return (dtypeI == DTYPE_F32) ? bK_f32[i] : float(bK_f16[i]); }
@@ -79,6 +81,9 @@ void main()
     uint d = gl_GlobalInvocationID.x;   // pair index
     uint r = gl_GlobalInvocationID.y;   // K / V row, then the zeroed tail
     uint z = gl_GlobalInvocationID.z;   // b * heads + head
+    if (wgK > 1u && z >= totalHeads)
+        return;
+
     uint b = z / heads, h = z % heads;
     uint halfDh = Dh / 2u;
     uint c = startPos;
