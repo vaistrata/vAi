@@ -55,6 +55,7 @@ ROCM_VERSION=10.1.0
 ROCM_REPO=https://stable.repo.amd.com/rocm/core/tarball
 declare -A ROCM_SHA256=(
     [gfx1151]=50deb993035bc2f6a5aba5e3de8d476d8c512a2eec2cbfd5aa569d71e0b8b337
+    [gfx120X-all]=985b0f082698629a62bfd1759f4874b58b6163edfdeee14cf529719c9761ddaf
 )
 
 if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
@@ -143,6 +144,15 @@ detectArch() {
 }
 [ -n "$ARCH" ] || ARCH="$(detectArch)"
 [ -n "$ARCH" ] || { echo "no AMD GPU under /sys/class/kfd: name one with --arch, e.g. --arch gfx1151" >&2; exit 1; }
+# AMD names a tarball after the GPU family. The kernel packs inside keep the GPU's own target.
+case "$ARCH" in
+    gfx101?) ROCM_FAMILY=gfx101X-dgpu ;;
+    gfx103?) ROCM_FAMILY=gfx103X-all ;;
+    gfx110?) ROCM_FAMILY=gfx110X-all ;;
+    gfx120?) ROCM_FAMILY=gfx120X-all ;;
+    gfx125?) ROCM_FAMILY=gfx125X-dcgpu ;;
+    *)       ROCM_FAMILY=$ARCH ;;
+esac
 PIN="$VERSION-$REVISION rocm-$ROCM_VERSION $ARCH"
 
 #------------------------------------------------------------------------------
@@ -173,7 +183,7 @@ if [ -n "$missing" ]; then
     exit 1
 fi
 
-ROCM_TARBALL="therock-dist-linux-$ARCH-$ROCM_VERSION.tar.gz"
+ROCM_TARBALL="therock-dist-linux-$ROCM_FAMILY-$ROCM_VERSION.tar.gz"
 if [ ! -f "$DOWNLOAD/$ROCM_TARBALL" ] \
    && [ "$(curl -sIo /dev/null -w '%{http_code}' "$ROCM_REPO/$ROCM_TARBALL")" != 200 ]; then
     echo "AMD publishes no ROCm $ROCM_VERSION tarball for $ARCH ($ROCM_REPO/$ROCM_TARBALL)" >&2
@@ -257,7 +267,7 @@ ROCM_MEMBERS=(
 )
 
 echo "[2/3] ROCm $ROCM_VERSION runtime from $ROCM_TARBALL (2 GB)..."
-fetch "$ROCM_REPO/$ROCM_TARBALL" "$ROCM_TARBALL" "${ROCM_SHA256[$ARCH]:-}"
+fetch "$ROCM_REPO/$ROCM_TARBALL" "$ROCM_TARBALL" "${ROCM_SHA256[$ROCM_FAMILY]:-}"
 # Next to MIGraphX: its RUNPATH and the bench's both name this lib folder first.
 rocm="$staging/$PKG_ROOT"
 tar -xzf "$DOWNLOAD/$ROCM_TARBALL" -C "$rocm" --wildcards "${ROCM_MEMBERS[@]}"
