@@ -27,6 +27,7 @@ layout(constant_id = 6) const uint gluBlock = 0;       // columns per gate or up
 layout(constant_id = 7) const uint hasScale = 0;       // 1: scale[N] or scale[M, N]
 layout(constant_id = 8) const uint modScale = 0;       // 0 covers O; else the scale block repeats
 layout(constant_id = 9) const uint dtypeScale = 0;     // scale dtype
+layout(constant_id = 10) const uint specSplitCount = 0;
 layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O, P and shift dtype
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32  { float bO_f32[]; };
@@ -85,6 +86,7 @@ vec4 applyActivation4(vec4 v)
 void main()
 {
     const uint idx = gl_GlobalInvocationID.x * 4;
+    const uint parts = specSplitCount == 0u ? splitCount : specSplitCount;
 
     if (idx >= MN)
         return;
@@ -100,7 +102,7 @@ void main()
             const uint m = e / H, c = e % H;
             const uint g = m * N + 2u * G * (c / G) + c % G;   // P's gate column in row m; the up is G on
             float gate = readBias(m * N + c), up = readBias(m * N + H + c);
-            [[unroll]] for (uint i = 0; i < splitCount; i++)
+            [[unroll]] for (uint i = 0; i < parts; i++)
             {
                 gate += readP(i * M2N() + g);
                 up += readP(i * M2N() + g + G);
@@ -115,7 +117,7 @@ void main()
     {
         vec4 result = readBias4(idx);
 
-        [[unroll]] for (uint i = 0; i < splitCount; i++)
+        [[unroll]] for (uint i = 0; i < parts; i++)
             result += readP4((i * MN + idx) / 4);
 
         writeO4(idx / 4, readS4(idx) * applyActivation4(result) + readShift4(idx));
@@ -128,7 +130,7 @@ void main()
             {
                 float result = readBias(idx + j);
 
-                [[unroll]] for (uint i = 0; i < splitCount; i++)
+                [[unroll]] for (uint i = 0; i < parts; i++)
                     result += readP(i * MN + idx + j);
 
                 writeO(idx + j, readS(idx + j) * applyActivation(result) + readShift(idx + j));

@@ -77,9 +77,10 @@ layout(constant_id = 18) const uint hasShift      = 0;   // 1: shift at binding 
 layout(constant_id = 19) const uint modShift      = 0;   // 0: the shift covers O; else it repeats every modShift
 layout(constant_id = 20) const uint hasScale      = 0;   // 1: scale at binding 5 (dtypeScale)
 layout(constant_id = 21) const uint modScale      = 0;   // 0: the scale covers O; else it repeats every modScale
-layout(constant_id = 29) const uint dtypeScale    = DTYPE_NONE;   // scale dtype
-
 layout(constant_id = 22) const uint schedule      = 0;   // SCHEDULE_* bits below (Fragments weights, aligned == 1)
+layout(constant_id = 29) const uint dtypeScale    = DTYPE_NONE;   // scale dtype
+layout(constant_id = 30) const uint glu           = 0;
+
 
 // The lane schedule bakes M, N, K and the split span into the pipeline, the KN
 // schedule N and K. Everything else reads its shape from push constants.
@@ -744,7 +745,7 @@ void cooperativeGemm()
             const uint m = m0 + b * tM;
             const bool inBounds = n + tN <= matrixN() && m + tM <= M;
 
-            if (oAligned && inBounds && (fused == 0u || epiDirect))
+            if (oAligned && inBounds && glu == 0u && (fused == 0u || epiDirect))
             {
                 if (fused != 0u)
                 {
@@ -806,7 +807,18 @@ void cooperativeGemm()
 
                 controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
 
-                if (inBounds)
+                if (glu != 0u)
+                {
+                    if (storeR % 2u == 0u)
+                        [[unroll]] for (uint c = 0; c < tM; c += storeStride)
+                            if (m + c + storeC < M && n + storeR < matrixN())
+                            {
+                                const uint src = stageBase + (c + storeC) * tN + storeR;
+                                const uint dst = (m + c + storeC) * (matrixN() / 2u) + (n + storeR) / 2u;
+                                writeO(dst, applyActivation(cmStage[src]) * cmStage[src + 1u]);
+                            }
+                }
+                else if (inBounds)
                 {
                     [[unroll]] for (uint c = 0; c < tM; c += storeStride)
                     {

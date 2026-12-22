@@ -173,7 +173,6 @@ public:
         bool fused = false;   // bias / activation / shift / scale in the kernel: no reduce pass
         bool hasBias = false, hasShift = false, hasScale = false;
         uint32_t modBias = 0, modShift = 0, modScale = 0;
-        vai::Dtype accType = vai::Dtype::None;
         vai::Dtype biasDtype = vai::Dtype::None;
         vai::Dtype scaleDtype = vai::Dtype::None;
         vai::ActType actType = vai::ActType::None;
@@ -215,7 +214,7 @@ public:
         uint32_t groupM = 0;         // linear-cm-nv, N-first order: bands of this many M tiles
         vai::Dtype iDtype = vai::Dtype::None;
         vai::Dtype wDtype = vai::Dtype::None;
-        bool store = false;   // linear-tile / linear-cm: the epilogue in the store (storeInKernel_)
+        bool store = false;
         bool intDot = false;   // linear-tile-q in place of linear-tile
         // What such a store compiles into its pipeline besides the tile: the bias and scale dtypes (None:
         // absent) and the bias / scale / shift mods. Those follow M, so a new M can need a new
@@ -281,6 +280,7 @@ public:
         uint32_t modShift = 0;
         uint32_t gluBlock = 0;   // > 0: the GLU here (gluBlock_)
         uint32_t wgM = 256;
+        uint32_t specSplitCount = 0;
 
         bool operator==(const PipeParamsReduce&) const = default;
     };
@@ -1202,6 +1202,7 @@ struct NvPick
 {
     uint32_t wgSize, wgM, wgN, wgK, sgM, sgN, prefetch, rowMajor, groupM, splits;
     bool singleKBlock = false;
+    bool storeEpilogue = false;
 };
 
 // A measured configuration: the fastest one found for a Linear of this shape and these dtypes. W is fp16.
@@ -1273,6 +1274,7 @@ inline bool nvRowTile(
     d.prefetch = p.prefetch;
     d.rowMajor = p.rowMajor;
     d.groupM = p.groupM;
+    d.store = p.storeEpilogue;
     // Load code 1 needs the most rows per loader pass, so it covers every code prepare() may pick.
     if (!coopmatTileUsable(d, device) || !tileLoadersFit(d, 1u))
         return false;
@@ -2083,20 +2085,22 @@ inline void amdApplyStrixPick(Linear::PipeParamsTile& t, const AmdStrixPick& pic
 
 using AmdNavi48Pick = std::variant<Linear::RadvPick, AmdStrixPick>;
 
-inline const AmdNavi48Pick* amdNavi48Pick(const LinearShape& shape, bool biasShift)
+inline const AmdNavi48Pick* amdNavi48Pick(const LinearShape& shape, bool shift, Dtype acc)
 {
     constexpr auto prefetchVec = Linear::SchedulePrefetch | Linear::ScheduleVectorInput;
+    constexpr auto stream = Linear::ScheduleInputStream;
     struct Row
     {
         LinearShape shape;
         AmdNavi48Pick cfg;
-        bool biasShift = false;
+        bool shift = false;
+        Dtype acc = Dtype::Fp32;
     };
     static constexpr Row rows[] = {
 #include "linear-rdna4-table.inc"
     };
     for (const auto& row : rows)
-        if (row.shape == shape && row.biasShift == biasShift)
+        if (row.shape == shape && row.shift == shift && row.acc == acc)
             return &row.cfg;
     return nullptr;
 }
@@ -2383,7 +2387,7 @@ inline Linear::PipeParamsTile amdStrixLinearTile(
     const uint32_t cores = device.computeBlockCount();
     const bool io16 = iDtype == Dtype::Fp16 && oDtype == Dtype::Fp16;
     const bool coop = t.tK == 16u && t.tN == 16u && t.tM == 16u && t.sgSize == 64u;
-    if (coop && !isQuantized(wDtype) && (halo ? K % 8u == 0u : !accF16))
+    if (coop && !isQuantized(wDtype) && (!halo || K % 8u == 0u))
     {
         const auto* row = amdStrixTuneRow(
             chip, { M, K, N }, iDtype, wDtype, oDtype, accF16 ? Dtype::Fp16 : Dtype::Fp32, fusedGlu, device, batches);
@@ -3612,16 +3616,18 @@ inline void Linear::prepare()
                 amd && device().deviceID() == amdNavi48DeviceId && device().driverID() == eva::DRIVER_ID::MESA_RADV &&
                 device().computeBlockCount() == 64u;
             const bool laneShape = amd && fp16Io && !config_.splitSize && t.tM == 16u && t.tN == 16u && t.tK == 16u;
-            if (navi48 && laneShape && cmAccDtype == Dtype::Fp32 && splitCount == 1u &&
-                device().minSubgroupSize() <= 32u && device().maxSubgroupSize() >= 64u)
+            if (navi48 && laneShape && splitCount == 1u && device().minSubgroupSize() <= 32u &&
+                device().maxSubgroupSize() >= 64u)
             {
-                const bool biasShift = hasBias() && hasShift() && config_.actType == ActType::None;
-                const auto* pick = amdNavi48Pick({ M, K, N }, biasShift);
-                if (const auto* lane = std::get_if<RadvPick>(pick); lane && (fuseGlu || biasShift))
+                const bool shift = hasShift() && config_.actType == ActType::None;
+                const auto* pick = amdNavi48Pick({ M, K, N }, shift, cmAccDtype);
+                if (const auto* lane = std::get_if<RadvPick>(pick); lane && (fuseGlu || (hasBias() && shift)))
                     radv = *lane;
-                else if (const auto* cm = std::get_if<AmdStrixPick>(pick);
-                         cm && hasBias() && !hasShift() && !config_.glu && config_.actType == ActType::GeluTanh &&
-                         (weightLayoutAmd() == WeightLayout::Fragments || packableAmd()))
+                else if (
+                    const auto* cm = std::get_if<AmdStrixPick>(pick);
+                    cm && !config_.glu &&
+                    (shift || (hasBias() && !hasShift() && config_.actType == ActType::GeluTanh)) &&
+                    (weightLayoutAmd() == WeightLayout::Fragments || packableAmd()))
                     amdApplyStrixPick(t, *cm, K, wDtype);
             }
 
@@ -3635,7 +3641,6 @@ inline void Linear::prepare()
             if (t.strix)
             {
                 StrixTile& a = *t.strix;
-                a.accType = cmAccDtype;
                 const bool plainF16 = plainOutput() && fp16Io && cmAccDtype == Dtype::Fp32 && !config_.splitSize;
                 const bool knOk = weightLayoutAmd() == WeightLayout::Kn || packableAmd();
                 if (chip == AmdLinearDevice::StrixHalo && plainF16 && splitCount == 1)
@@ -3669,9 +3674,7 @@ inline void Linear::prepare()
                     }
                 }
 
-                // An unsplit cooperative tile applies the activation itself.
-                a.fused =
-                    !radv && splitCount == 1 && !plainOutput() && !config_.glu;   // the GLU goes to the reduce pass
+                a.fused = !radv && splitCount == 1 && !plainOutput() && !config_.glu;
                 a.hasBias = hasBias();
                 a.hasShift = hasShift();
                 a.hasScale = hasScale();
@@ -3690,7 +3693,7 @@ inline void Linear::prepare()
                 VAI_ASSERT(weightLayoutAmd() == WeightLayout::Rows);   // ggml's scalar tile: no packed reader
 
             // The locked cooperative matrix shape may only support FP32 accumulation.
-            const Dtype acc = (t.tK && amd) || t.accF32 ? Dtype::Fp32 : cmAccDtype;
+            const Dtype acc = amd || t.accF32 ? Dtype::Fp32 : cmAccDtype;
             const bool fullShift =
                 splitCount == 1 && hasShift() && modShift == 0 && !hasBias() && !hasScale() &&
                 config_.actType == vai::ActType::None;
@@ -3728,15 +3731,19 @@ inline void Linear::prepare()
             // The single-k-block row was measured with 64-row reduce workgroups.
             if (t.singleKBlock)
                 r.wgM = 64u;
+            if (t.kTailMasked && !config_.splitSize && fp16Io && nvTunedSmVersion(device()) == 120u)
+                r.specSplitCount = splitCount;
 
             // The GLU store needs one subgroup per output tile, with both gate and up accumulators in that subgroup.
             const bool nvGlu =
                 fuseGlu && t.kTailMasked && gluBlock_ == t.tN && t.sgN % (2u * t.tN) == 0u &&
                 (t.wgM / t.sgM) * (t.wgN / t.sgN) == t.wgSize / t.sgSize;
+            const bool nvStore = nvEpilogue || (t.store && !plainOutput());
             const bool epilogue =
-                t.kTailMasked ? (config_.glu ? nvGlu : nvEpilogue) : (config_.glu ? gluBlock_ == 1u : !plainOutput());
-            // linear-tile-q leaves the epilogue to the reduce pass.
-            t.store = storeAllowed_ && splitCount == 1u && !t.lane && !t.strix && !intDot_ && epilogue;
+                t.kTailMasked ? (config_.glu ? nvGlu : nvStore) : (config_.glu ? gluBlock_ == 1u : !plainOutput());
+            const bool amdGlu =
+                fuseGlu && gluBlock_ == 1u && !quant && t.strix && t.strix->weights == WeightLayout::Fragments;
+            t.store = storeAllowed_ && splitCount == 1u && !t.lane && !intDot_ && (t.strix ? amdGlu : epilogue);
             storeInKernel_ = t.store;
             t.wDtype = wDtype;
             t.intDot = intDot_;
@@ -3811,7 +3818,7 @@ inline void Linear::prepare()
                     {
                         const StrixTile& a = *t.strix;
                         spec.addConstant(eva::constant_id<10>(a.biasDtype));                 // dtypeBias
-                        spec.addConstant(eva::constant_id<11>(a.accType));                   // accType
+                        spec.addConstant(eva::constant_id<11>(acc));                         // accType
                         spec.addConstant(eva::constant_id<13>(a.groupM));                    // groupM
                         spec.addConstant(eva::constant_id<15>(uint32_t(a.fused)));           // fused
                         spec.addConstant(eva::constant_id<16>(uint32_t(a.hasBias)));         // hasBias
@@ -3822,6 +3829,7 @@ inline void Linear::prepare()
                         spec.addConstant(eva::constant_id<21>(a.modScale));                  // modScale
                         spec.addConstant(eva::constant_id<29>(a.scaleDtype));                // dtypeScale
                         spec.addConstant(eva::constant_id<22>(a.schedule));                  // schedule
+                        spec.addConstant(eva::constant_id<30>(uint32_t(t.store)));
                         // The KN schedule bakes N and K.
                         if (a.weights == WeightLayout::Kn)
                         {
@@ -3933,7 +3941,7 @@ inline void Linear::prepare()
                         eva::constant_id<8>(t.tN),                                 // tN
                         eva::constant_id<9>(t.sgpMIter),                           // sgpMIter
                         eva::constant_id<10>(t.sgpNIter),                          // sgpNIter
-                        eva::constant_id<11>(stageF32 ? Dtype::Fp32 : accDtype),   // accType (fp32 over fp32 staging)
+                        eva::constant_id<11>(amd || stageF32 ? Dtype::Fp32 : accDtype),
                         eva::constant_id<12>(robust ? 1u : 0u),                    // robustBufferAccess
                         eva::constant_id<13>(t.store && config_.glu ? 1u : 0u),    // glu
                         eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                 // dtypeO
@@ -3972,6 +3980,7 @@ inline void Linear::prepare()
                 eva::constant_id<7>(hasScale() ? 1u : 0u),               // hasScale
                 eva::constant_id<8>(modScale),                           // modScale (0: covers O)
                 eva::constant_id<9>(sDtype),                             // dtypeScale
+                eva::constant_id<10>(r.specSplitCount),
                 eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),               // dtypeO (O, P & shift)
                 eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)
             });
