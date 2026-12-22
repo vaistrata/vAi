@@ -1,11 +1,13 @@
 #ifndef BENCHMARKS_COMMON_BENCH_UTILS_H
 #define BENCHMARKS_COMMON_BENCH_UTILS_H
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -125,35 +127,16 @@ inline Stats stats(const std::vector<double>& v)
 inline constexpr double spreadLimit = 0.10;
 
 
-// Runs fn nWarm times untimed, then nReps times timed, into latencyMs (milliseconds per call).
-// fn returns void, or bool where false stops the measurement and makes this return false.
 template <typename Fn>
-bool measureLatency(int nWarm, int nReps, Fn&& fn, std::vector<double>& latencyMs)
+bool invokeBench(Fn& fn)
 {
-    auto call = [&] {
-        if constexpr (std::is_void_v<std::invoke_result_t<Fn&>>)
-        {
-            fn();
-            return true;
-        }
-        else
-            return bool(fn());
-    };
-
-    for (int i = 0; i < nWarm; ++i)
-        if (!call())
-            return false;
-
-    latencyMs.clear();
-    latencyMs.reserve(nReps);
-    for (int rep = 0; rep < nReps; ++rep)
+    if constexpr (std::is_void_v<std::invoke_result_t<Fn&>>)
     {
-        const double t0 = nowSec();
-        if (!call())
-            return false;
-        latencyMs.push_back((nowSec() - t0) * 1000.0);
+        fn();
+        return true;
     }
-    return true;
+    else
+        return bool(fn());
 }
 
 
@@ -186,46 +169,12 @@ inline std::vector<float> readReference(const std::string& path, size_t count)
 }
 
 
-// What a reference check found. compared stays false when there was no reference to check.
 struct ReferenceCheck
 {
-    bool compared = false;
     double maxAbs = 0.0;
-    size_t mismatches = 0;
-    size_t checked = 0;
+    size_t maxMismatches = 0;
+    size_t checkedPerPrediction = 0;
 };
-
-
-// numpy.allclose: |out - ref| <= atol + rtol * |ref| for every value. Prints one line either way.
-// With rows of dim values, only the first checkedDims of each row are compared (0: all).
-inline ReferenceCheck checkReference(
-    const float* out, const std::vector<float>& ref, double atol, double rtol, size_t dim = 0, size_t checkedDims = 0)
-{
-    double maxAbs = 0.0;
-    size_t mismatches = 0;
-    size_t checked = 0;
-    for (size_t i = 0; i < ref.size(); ++i)
-    {
-        if (dim && checkedDims && i % dim >= checkedDims)
-            continue;
-        ++checked;
-        const double diff = std::fabs(double(out[i]) - double(ref[i]));
-        if (!(diff <= atol + rtol * std::fabs(double(ref[i]))))   // NaN fails too
-            ++mismatches;
-        if (!(diff <= maxAbs))
-            maxAbs = diff;
-    }
-    printf(
-        "accuracy: %s, max abs error %.3g, %zu of %zu values outside atol %g + rtol %g\n",
-        mismatches ? "FAIL" : "pass",
-        maxAbs,
-        mismatches,
-        checked,
-        atol,
-        rtol);
-    fflush(stdout);
-    return { true, maxAbs, mismatches, checked };
-}
 
 
 inline bool allFinite(const float* values, size_t count)
@@ -278,7 +227,7 @@ inline void printLLMRow(
 /////////////////////////////////////////////////////////////////////////////////////////
 // VLA: one row per prompt, its image and text tokens apart ("512 + 18"), in milliseconds per
 // prediction (one action chunk of actionChunk actions, after denoiseSteps steps).
-inline void printVLAHeader(int nWarm, int nReps, unsigned denoiseSteps, unsigned actionChunk)
+inline void printVLAHeader(int nWarm, int nReps, unsigned denoiseSteps, unsigned actionChunk, bool gpu = false)
 {
     printf(
         "\n %d warmup, %d reps, %u denoise steps, action chunk %u, ms per prediction, mean ± SD\n",
@@ -290,16 +239,15 @@ inline void printVLAHeader(int nWarm, int nReps, unsigned denoiseSteps, unsigned
         " %12s  %-18s  %18s  %9s  %9s  %s\n",
         "image + text",
         "framework",
-        "latency (ms)",
+        gpu ? "GPU inference (ms)" : "latency (ms)",
         "min (ms)",
         "max error",
-        "outside tolerance");
+        "max outside tolerance per prediction");
     printf("──────────────────────────────────────────────────────────────────────────────────────────\n");
     fflush(stdout);
 }
 
 
-// A row outside the tolerances keeps its latency and is marked FAIL; the bench then exits with 1.
 inline void printVLARow(
     const char* framework, int nImage, int nText, const std::vector<double>& latencyMs, const ReferenceCheck& check)
 {
@@ -312,11 +260,10 @@ inline void printVLARow(
     snprintf(prompt, sizeof(prompt), "%d + %d", nImage, nText);
     char error[32] = "-";
     char outside[48] = "unverified";
-    if (check.compared)
+    if (check.checkedPerPrediction)
     {
         snprintf(error, sizeof(error), "%.3g", check.maxAbs);
-        snprintf(
-            outside, sizeof(outside), "%zu of %zu%s", check.mismatches, check.checked, check.mismatches ? " FAIL" : "");
+        snprintf(outside, sizeof(outside), "%zu of %zu", check.maxMismatches, check.checkedPerPrediction);
     }
     printf(" %12s  %-18s  %9.2f ± %-6.2f  %9.2f  %9s  %s\n", prompt, framework, s.mean, s.sd, minMs, error, outside);
     if (s.sd > spreadLimit * s.mean)
@@ -354,87 +301,113 @@ struct VLABenchOptions
     unsigned checkedSteps = 0;   // leading actions compared with the reference (0: all)
 };
 
-
-// The callables the VLA helpers below take, the same for every framework:
-//   predict  one prediction, from host inputs to the host action chunk (void, or bool for success)
-//   actions  the chunk the last prediction left, [horizon, dim] FP32
-
-// One untimed prediction checked against options.referencePath, its result left in check.
-// False only when the prediction itself fails; a mismatch is reported, not fatal.
-template <typename Predict, typename Actions>
-bool checkVLAReference(
-    const VLABenchOptions& options, unsigned horizon, unsigned dim, Predict&& predict, Actions&& actions,
-    ReferenceCheck& check)
+struct VLAStageTimes
 {
-    std::vector<float> reference = readReference(options.referencePath, size_t(horizon) * dim);
-    if (reference.empty())
-    {
-        printf("accuracy: unverified, no %s\n", options.referencePath.c_str());
-        fflush(stdout);
-        return true;
-    }
-
-    printf("reference: %s\n", options.referencePath.c_str());
-    if (options.checkedDims && options.checkedDims < dim)
-        printf("compared: the first %u of %u action dims\n", options.checkedDims, dim);
-    if (options.checkedSteps && options.checkedSteps < horizon)
-    {
-        printf("compared: the first %u of %u actions\n", options.checkedSteps, horizon);
-        reference.resize(size_t(options.checkedSteps) * dim);
-    }
-
-    std::vector<double> once;
-    if (!measureLatency(0, 1, predict, once))
-        return false;
-
-    check = checkReference(actions(), reference, options.atol, options.rtol, dim, options.checkedDims);
-    return true;
-}
+    double prefillMs;
+    double denoiseMs;
+};
 
 
-// Warmup, timed reps and one table row for a prompt of nImage image and nText text tokens.
-template <typename Predict, typename Actions>
-bool runVLARow(
-    const char* framework, int nImage, int nText, const VLABenchOptions& options, unsigned horizon, unsigned dim,
-    Predict&& predict, Actions&& actions, const ReferenceCheck& check)
-{
-    std::vector<double> latencyMs;
-    if (!measureLatency(options.nWarm, options.nReps, predict, latencyMs))
-        return false;
-    if (!allFinite(actions(), size_t(horizon) * dim))
-    {
-        fprintf(stderr, "error: the action chunk contains non-finite values\n");
-        return false;
-    }
-    printVLARow(framework, nImage, nText, latencyMs, check);
-    return true;
-}
-
-
-// A bench of one prompt: the reference check, the table of one row and optionally the
-// actions. Returns the process exit code: 1 when the actions failed the reference check too.
-template <typename Predict, typename Actions>
+template <typename Predict, typename Actions, typename ReadTimes = std::nullptr_t>
 int runVLABench(
     const char* framework, int nImage, int nText, const VLABenchOptions& options, unsigned horizon, unsigned dim,
-    Predict&& predict, Actions&& actions)
+    Predict&& predict, Actions&& actions, ReadTimes readTimes = nullptr)
 {
+    const size_t count = size_t(horizon) * dim;
+    const auto reference = readReference(options.referencePath, count);
+    const unsigned rows = options.checkedSteps && options.checkedSteps < horizon ? options.checkedSteps : horizon;
+    const unsigned cols = options.checkedDims && options.checkedDims < dim ? options.checkedDims : dim;
     ReferenceCheck check;
-    if (!checkVLAReference(options, horizon, dim, predict, actions, check))
-        return 1;
+    auto validate = [&](int rep) {
+        const float* output = actions();
+        if (!allFinite(output, count))
+        {
+            fprintf(stderr, "error: non-finite action chunk at prediction %d\n", rep);
+            return false;
+        }
+        if (reference.empty())
+            return true;
 
-    printVLAHeader(options.nWarm, options.nReps, options.denoiseSteps, horizon);
+        size_t mismatches = 0;
+        for (unsigned row = 0; row < rows; ++row)
+            for (unsigned col = 0; col < cols; ++col)
+            {
+                const size_t i = size_t(row) * dim + col;
+                const double expected = reference[i];
+                const double diff = std::fabs(output[i] - expected);
+                if (diff > options.atol + options.rtol * std::fabs(expected))
+                    ++mismatches;
+                check.maxAbs = std::fmax(check.maxAbs, diff);
+            }
+        check.maxMismatches = std::max(check.maxMismatches, mismatches);
+        return true;
+    };
 
-    if (!runVLARow(framework, nImage, nText, options, horizon, dim, predict, actions, check))
-        return 1;
+    if (reference.empty())
+        printf("accuracy: unverified, no %s\n", options.referencePath.c_str());
+    else
+    {
+        if (!allFinite(reference.data(), count))
+        {
+            fprintf(stderr, "error: non-finite reference in %s\n", options.referencePath.c_str());
+            return 1;
+        }
+        printf("reference: %s\n", options.referencePath.c_str());
+        printf("accuracy checks: 1 before warmup and 1 after each measured prediction\n");
+        printf("compared: first %u rows and %u columns per prediction\n", rows, cols);
+        printf("tolerance: %g + %g * abs(reference)\n", options.atol, options.rtol);
+        check.checkedPerPrediction = size_t(rows) * cols;
+        if (!invokeBench(predict) || !validate(0))
+            return 1;
+    }
 
+    constexpr bool gpu = !std::is_same_v<ReadTimes, std::nullptr_t>;
+    printVLAHeader(options.nWarm, options.nReps, options.denoiseSteps, horizon, gpu);
+    for (int i = 0; i < options.nWarm; ++i)
+        if (!invokeBench(predict))
+            return 1;
+
+    std::vector<double> latencyMs, prefill, denoise;
+    for (int rep = 0; rep < options.nReps; ++rep)
+    {
+        const double start = gpu ? 0.0 : nowSec();
+        if (!invokeBench(predict))
+            return 1;
+        if constexpr (gpu)
+        {
+            const VLAStageTimes sample = readTimes();
+            const double total = sample.prefillMs + sample.denoiseMs;
+            if (!std::isfinite(total) || sample.prefillMs <= 0 || sample.denoiseMs <= 0)
+            {
+                fprintf(stderr, "error: invalid GPU stage times at repetition %d\n", rep + 1);
+                return 1;
+            }
+            prefill.push_back(sample.prefillMs);
+            denoise.push_back(sample.denoiseMs);
+            latencyMs.push_back(total);
+        }
+        else
+            latencyMs.push_back((nowSec() - start) * 1000.0);
+
+        if (!validate(rep + 1))
+            return 1;
+    }
+    printVLARow(framework, nImage, nText, latencyMs, check);
+    if (!prefill.empty())
+    {
+        const auto p = stats(prefill);
+        const auto d = stats(denoise);
+        printf(
+            "  GPU (ms): prefill %.3f ± %.3f, denoise x%u %.3f ± %.3f\n",
+            p.mean,
+            p.sd,
+            options.denoiseSteps,
+            d.mean,
+            d.sd);
+    }
     if (options.showActions)
         printActionChunk(actions(), horizon, dim);
 
-    if (check.mismatches)
-    {
-        fprintf(stderr, "error: the actions are outside the reference tolerances; see the table\n");
-        return 1;
-    }
     return 0;
 }
 
