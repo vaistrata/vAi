@@ -1,0 +1,119 @@
+--- a/experimental_models/pi05/cpp/action/pi05ActionRunner.h
++++ b/experimental_models/pi05/cpp/action/pi05ActionRunner.h
+@@ -89,5 +89,6 @@
+     //! \return Row-major [B, actionHorizon, actionDim], normalized and padded --
+     //!         the policy layer converts it to robot-native units. Empty on error.
+-    std::vector<float> generate(std::vector<rt::Tensor>& kvCache, int32_t batch, int32_t prefixLen);
++    std::vector<float> generate(std::vector<rt::Tensor>& kvCache, int32_t batch, int32_t prefixLen,
++        cudaEvent_t loopStart = nullptr, cudaEvent_t loopEnd = nullptr);
+
+     //! \brief Stream time of the last generate(), in ms.
+--- a/experimental_models/pi05/cpp/action/pi05ActionRunner.cpp
++++ b/experimental_models/pi05/cpp/action/pi05ActionRunner.cpp
+@@ -349,5 +349,6 @@
+ }
+
+-std::vector<float> Pi05ActionRunner::generate(std::vector<rt::Tensor>& kvCache, int32_t batch, int32_t prefixLen)
++std::vector<float> Pi05ActionRunner::generate(std::vector<rt::Tensor>& kvCache, int32_t batch, int32_t prefixLen,
++    cudaEvent_t loopStart, cudaEvent_t loopEnd)
+ {
+     // The buffers below are sized from the export's profile, and the first of them is
+@@ -606,7 +607,13 @@
+         if (mGraphReady)
+         {
++            if (loopStart)
++                CUDA_CHECK(cudaEventRecord(loopStart, mStream));
+             CUDA_CHECK(cudaGraphLaunch(mGraphExec, mStream));
+-        }
+-    }
++            if (loopEnd)
++                CUDA_CHECK(cudaEventRecord(loopEnd, mStream));
++        }
++    }
++    if (loopStart && !mGraphReady)
++        throw std::runtime_error("GPU timing requires a captured denoise graph");
+     if (!mUseCudaGraph && !enqueueLoop())
+     {
+--- a/experimental_models/pi05/cpp/runtime/pi05Runtime.h
++++ b/experimental_models/pi05/cpp/runtime/pi05Runtime.h
+@@ -127,5 +127,9 @@
+     std::vector<float> generate(rt::Tensor const& pixelValues, std::vector<int32_t> const& tokenIds, int32_t batch);
+
++    void prefillPrepared(rt::Tensor const& pixelValues);
++    std::vector<float> denoise(cudaEvent_t start, cudaEvent_t end);
++
+ private:
++    void assembleDevicePrefix(rt::Tensor const& features, int32_t imageTokens, int32_t numTokens, int32_t batch);
+     //! Size one user-managed scratch pool at the largest component requirement and bind it
+     //! to every context. Must run before the first enqueue and before any graph capture.
+--- a/experimental_models/pi05/cpp/runtime/pi05Runtime.cpp
++++ b/experimental_models/pi05/cpp/runtime/pi05Runtime.cpp
+@@ -183,5 +183,4 @@
+     auto const prefixLen = imageTokens + numTokens;
+     int64_t const vocabSize = mEmbedTable.getShape()[0];
+-    size_t const rowBytes = static_cast<size_t>(mConfig.hiddenSize) * sizeof(half);
+
+     for (int32_t i = 0; i < numTokens; ++i)
+@@ -210,17 +209,27 @@
+     }
+
++    if (numTokens > 0)
++    {
++        std::copy(tokenIds.begin(), tokenIds.end(), mTokenIdsHost.dataPointer<int32_t>());
++        if (!mTokenIds.reshape({1, numTokens}))
++        {
++            throw std::runtime_error("pi0.5 token-id staging does not fit the prompt");
++        }
++        CUDA_CHECK(cudaMemcpyAsync(mTokenIds.rawPointer(), mTokenIdsHost.rawPointer(),
++            static_cast<size_t>(numTokens) * sizeof(int32_t), cudaMemcpyHostToDevice, mStream));
++    }
++    assembleDevicePrefix(imageFeatures, imageTokens, numTokens, batch);
++    return mInputsEmbeds;
++}
++
++void Pi05Runtime::assembleDevicePrefix(
++    rt::Tensor const& imageFeatures, int32_t imageTokens, int32_t numTokens, int32_t batch)
++{
++    size_t const rowBytes = static_cast<size_t>(mConfig.hiddenSize) * sizeof(half);
++    int32_t const prefixLen = imageTokens + numTokens;
+     CUDA_CHECK(cudaMemcpyAsync(mInputsEmbeds.rawPointer(), imageFeatures.rawPointer(),
+         static_cast<size_t>(imageTokens) * rowBytes, cudaMemcpyDeviceToDevice, mStream));
+-
+     if (numTokens > 0)
+     {
+-        std::copy(tokenIds.begin(), tokenIds.end(), mTokenIdsHost.dataPointer<int32_t>());
+-        if (!mTokenIds.reshape({1, numTokens}))
+-        {
+-            throw std::runtime_error("pi0.5 token-id staging does not fit the prompt");
+-        }
+-        CUDA_CHECK(cudaMemcpyAsync(mTokenIds.rawPointer(), mTokenIdsHost.rawPointer(),
+-            static_cast<size_t>(numTokens) * sizeof(int32_t), cudaMemcpyHostToDevice, mStream));
+-
+         // A view of the language rows of the prefix, so the gather writes its final home.
+         rt::Tensor langEmbeds(static_cast<std::byte*>(mInputsEmbeds.rawPointer()) + imageTokens * rowBytes,
+@@ -240,6 +249,24 @@
+             mInputsEmbeds.rawPointer(), prefixBytes, cudaMemcpyDeviceToDevice, mStream));
+     }
+-    return mInputsEmbeds;
++}
++
++void Pi05Runtime::prefillPrepared(rt::Tensor const& pixelValues)
++{
++    if (mActiveBatch != 1 || mPrefixLen <= 0)
++        throw std::runtime_error("pi0.5 requires a prepared batch of one");
++    auto const& features = mVisualRunner->encode(pixelValues);
++    auto const shape = features.getShape();
++    auto const imageTokens = static_cast<int32_t>(shape[0] * shape[1]);
++    if (imageTokens + mTokenIds.getShape()[1] != mPrefixLen)
++        throw std::runtime_error("pi0.5 prepared prefix shape changed");
++    assembleDevicePrefix(features, imageTokens, mPrefixLen - imageTokens, 1);
++    if (!mPrefix.context->enqueueV3(mStream))
++        throw std::runtime_error("pi0.5 prepared prefix inference failed");
++}
++
++std::vector<float> Pi05Runtime::denoise(cudaEvent_t start, cudaEvent_t end)
++{
++    return mActionRunner->generate(mKVCache, mActiveBatch, mPrefixLen, start, end);
+ }
+
+ void Pi05Runtime::parseConfigs(std::string const& engineDir)

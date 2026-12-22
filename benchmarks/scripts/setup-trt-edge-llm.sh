@@ -4,8 +4,7 @@
 # The shared install contains the C++ runtimes, plugin and policy tools.
 # Build the engines separately as described in benchmarks/SETUP.md.
 #
-# Patches the Python builder for pi05_libero's 50-action chunk and GR00T's
-# decoder output and causal attention. The C++ libraries and tools stay upstream.
+# Patches the GR00T builder for XDOF and both C++ runtimes for GPU timing.
 #
 # Needs Linux, git, cmake, a CUDA-compatible C++17 compiler, Python 3 with venv
 # (Ubuntu: python3-venv), CUDA 12 or 13 (nvcc; CUDA_HOME if it is not on PATH),
@@ -28,7 +27,7 @@
 set -euo pipefail
 
 TAG=v0.12.1
-TOOLS=(pi05_policy_build pi05_policy_inference gr00t_policy_build gr00t_policy_inference)
+TOOLS=(pi05_policy_inference gr00t_policy_inference)
 
 [ "$(uname -s)" = Linux ] || { echo "this Edge-LLM build is set up for Linux only" >&2; exit 1; }
 [ -n "${HOME:-}" ] || { echo "HOME is not set: the install lives under \$HOME/.cache; set it and re-run" >&2; exit 2; }
@@ -124,71 +123,24 @@ link_install() {
     ln -sfnT "$PREFIX" "$LINK"
 }
 
-# pi05_libero's action horizon in the exporter: the checkpoint's 50-action chunk.
-# Upstream has no option for it, and refuses a horizon that differs from the
-# checkpoint's n_action_steps (10) unless it matches its chunk_size (50).
-HORIZON_PATCH=$(cat <<'PATCH'
-diff --git a/tensorrt_edgellm/models/pi05/policy_assets.py b/tensorrt_edgellm/models/pi05/policy_assets.py
---- a/tensorrt_edgellm/models/pi05/policy_assets.py
-+++ b/tensorrt_edgellm/models/pi05/policy_assets.py
-@@ -82,7 +82,8 @@ OPENPI_POLICY_CONTRACTS = {
-         "adapter": "libero",
-         "state_dim": 8,
-         "action_dim": 7,
--        "action_horizon": 10,
-+        # vAi benches: the checkpoint's 50-action chunk (LeRobot chunk_size), not openpi's 10.
-+        "action_horizon": 50,
-         "discrete_state_input": False,
-         "cameras":
-         (("observation/image", True), ("observation/wrist_image", True)),
-@@ -302,7 +303,8 @@ def _check_horizon(checkpoint: str, config: dict, name: str) -> None:
-     if declared is None:
-         return
-     expected = OPENPI_POLICY_CONTRACTS[name]["action_horizon"]
--    if int(declared) != expected:
-+    # vAi benches: also accept the checkpoint's chunk_size, 50 on pi05_libero_base.
-+    if int(declared) != expected and int(config.get("chunk_size", -1)) != expected:
-         raise ValueError(
-             f"{checkpoint} declares an action horizon of {int(declared)}, but "
-             f"{name} is a {expected}-step configuration; the checkpoint and the "
-PATCH
-)
-GR00T_PATCH=$(cat "$(dirname "${BASH_SOURCE[0]}")/../gr00t17/scripts/trt-vl-backbone.patch")
+BENCHMARKS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GR00T_PATCH="$BENCHMARKS/gr00t17/scripts/trt-vl-backbone.patch"
+XDOF_PATCH="$BENCHMARKS/gr00t17/scripts/trt-xdof.patch"
+SDK_PATCH=$(cat "$GR00T_PATCH" "$XDOF_PATCH" \
+    "$BENCHMARKS/pi05/scripts/trt-gpu-timing.patch" "$BENCHMARKS/gr00t17/scripts/trt-gpu-timing.patch")
+INSTALLED_PATCH=""
+if [ -f "$PREFIX/.vai.patch" ]; then
+    INSTALLED_PATCH=$(cat "$PREFIX/.vai.patch")
+fi
 
-patch_exporter() {
+unpatch_sdk() {
     local patch
-    for patch in "$HORIZON_PATCH" "$GR00T_PATCH"; do
-        git -C "$SRC" apply --reverse --check - <<<"$patch" 2>/dev/null && continue
-        git -C "$SRC" apply - <<<"$patch"
-    done
-}
-unpatch_exporter() {
-    local patch
-    for patch in "$HORIZON_PATCH" "$GR00T_PATCH"; do
+    for patch in "$SDK_PATCH" "$INSTALLED_PATCH" "$(cat "$XDOF_PATCH")" "$(cat "$GR00T_PATCH")"; do
+        [ -n "$patch" ] || continue
         git -C "$SRC" apply --reverse --check - <<<"$patch" 2>/dev/null || continue
         git -C "$SRC" apply --reverse - <<<"$patch"
     done
 }
-
-#------------------------------------------------------------------------------
-# Already installed?
-#
-# The prefix is named after the tag; it is rebuilt unless built for the same SM.
-#------------------------------------------------------------------------------
-if [ -f "$PREFIX/.installed" ]; then
-    installedArch="$(cat "$PREFIX/.cuda-arch" 2>/dev/null || true)"
-    if [ $FORCE -eq 0 ] && [ "$installedArch" = "$CUDA_ARCH" ] &&
-        [ -f "$PREFIX/lib/libpi05Experimental.a" ] && [ -f "$PREFIX/lib/libgr00tExperimental.a" ] &&
-        [ -f "$PREFIX/lib/libcutedsl_$(uname -m).a" ]; then
-        link_install    # restore the link if it was removed by hand
-        # An install made before the patch existed gets it here, without a rebuild.
-        if [ -d "$SRC/.git" ]; then patch_exporter; fi
-        echo "TensorRT Edge-LLM $TAG (SM $CUDA_ARCH) is already installed at $PREFIX ($(cat "$PREFIX/.installed"))"
-        echo "(re-run with --force to rebuild it)"
-        exit 0
-    fi
-    echo "replacing TensorRT Edge-LLM $TAG (SM ${installedArch:-unknown}) at $PREFIX"
-fi
 
 #------------------------------------------------------------------------------
 # Prerequisites, checked before anything is cloned or built
@@ -202,15 +154,41 @@ python3 -c 'import ensurepip, venv' 2>/dev/null || {
 NVCC="${CUDA_HOME:-/usr/local/cuda}/bin/nvcc"
 [ -x "$NVCC" ] || NVCC="$(command -v nvcc || true)"
 [ -n "$NVCC" ] || { echo "nvcc not found: install CUDA or set CUDA_HOME" >&2; exit 1; }
-CUDA_DIR="$(dirname "$(dirname "$(readlink -f "$NVCC")")")"
+NVCC="$(readlink -f "$NVCC")"
+CUDA_DIR="$(dirname "$(dirname "$NVCC")")"
 export PATH="$CUDA_DIR/bin:$PATH"
-CUDA_VERSION="$("$NVCC" --version | sed -n 's/.*release \([0-9]*\.[0-9]*\).*/\1/p')"
+NVCC_VERSION=$("$NVCC" --version | sed -n 's/.*release .* V//p')
+CUDA_VERSION="${NVCC_VERSION%.*}"
 CUDA_MAJOR="${CUDA_VERSION%%.*}"
 [[ "$CUDA_MAJOR" == 12 || "$CUDA_MAJOR" == 13 ]] || { echo "CUDA 12 or 13 required" >&2; exit 1; }
 TRT_PACKAGE_DIR="$(realpath -e "${TRT_PACKAGE_DIR:-/usr}")"
-[ -n "$(find "$TRT_PACKAGE_DIR/include" -name NvInfer.h -print -quit)" ] || {
+TRT_HEADER=$(find "$TRT_PACKAGE_DIR/include" -name NvInferVersion.h -print -quit)
+[ -n "$TRT_HEADER" ] && [ -f "$(dirname "$TRT_HEADER")/NvInfer.h" ] || {
     echo "TensorRT headers missing: set TRT_PACKAGE_DIR to the TensorRT C++ SDK" >&2; exit 1;
 }
+TRT_VERSION=$(awk '/^#define TRT_(MAJOR|MINOR|PATCH|BUILD)_ENTERPRISE / {print $3}' "$TRT_HEADER" | paste -sd.)
+[[ "$TRT_VERSION" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo "cannot read the TensorRT SDK version" >&2; exit 1; }
+TOOLCHAIN="$NVCC_VERSION $TRT_VERSION"
+
+#------------------------------------------------------------------------------
+# Already installed?
+#
+# The installed headers and static libraries must come from the same patched sources.
+#------------------------------------------------------------------------------
+if [ -f "$PREFIX/.installed" ]; then
+    installedArch="$(cat "$PREFIX/.cuda-arch" 2>/dev/null || true)"
+    if [ "$TOOLCHAIN" = "$(cat "$PREFIX/.toolchain" 2>/dev/null || true)" ] &&
+        [ $FORCE -eq 0 ] && [ "$installedArch" = "$CUDA_ARCH" ] && [ "$INSTALLED_PATCH" = "$SDK_PATCH" ] &&
+        [ -f "$PREFIX/lib/libpi05Experimental.a" ] && [ -f "$PREFIX/lib/libgr00tExperimental.a" ] &&
+        [ -f "$PREFIX/lib/libcutedsl_$(uname -m).a" ]; then
+        link_install    # restore the link if it was removed by hand
+        echo "TensorRT Edge-LLM $TAG (SM $CUDA_ARCH) is already installed at $PREFIX ($(cat "$PREFIX/.installed"))"
+        echo "(re-run with --force to rebuild it)"
+        exit 0
+    fi
+    echo "replacing TensorRT Edge-LLM $TAG (SM ${installedArch:-unknown}) at $PREFIX"
+fi
+
 GENERATOR=()
 command -v ninja >/dev/null 2>&1 && GENERATOR=(-G Ninja)
 
@@ -227,7 +205,7 @@ run_logged() {
 echo "=============================================================="
 echo " TensorRT Edge-LLM $TAG -> $PREFIX"
 echo " CUDA $CUDA_VERSION | SM $CUDA_ARCH | $JOBS jobs"
-echo " TensorRT SDK: $TRT_PACKAGE_DIR"
+echo " TensorRT $TRT_VERSION: $TRT_PACKAGE_DIR"
 echo "=============================================================="
 
 #------------------------------------------------------------------------------
@@ -243,8 +221,7 @@ if [ -d "$SRC/.git" ]; then
     [ "$(git -C "$SRC" remote get-url origin)" = "https://github.com/NVIDIA/TensorRT-Edge-LLM.git" ] || {
         echo "unexpected origin in $SRC" >&2; exit 1;
     }
-    # The patch is this script's own change, so it does not count as a local change.
-    unpatch_exporter
+    unpatch_sdk
     git -C "$SRC" diff --quiet && git -C "$SRC" diff --cached --quiet || {
         echo "tracked source changes in $SRC; commit or stash them before updating" >&2; exit 1;
     }
@@ -255,7 +232,7 @@ if [ -d "$SRC/.git" ]; then
     git -C "$SRC" checkout --quiet --detach "$TAG"
     # Old archives must not leak into a build of another commit.
     if [ "$PREVIOUS_COMMIT" != "$(git -C "$SRC" rev-parse HEAD)" ]; then
-        rm -rf "$SRC/build" "$SRC/.venv"
+        rm -rf "$SRC/build" "$SRC/.venv-cu$CUDA_MAJOR"
     fi
 else
     [ ! -e "$SRC" ] || { echo "not a Git checkout: $SRC" >&2; exit 1; }
@@ -269,30 +246,30 @@ COMMIT="$(git -C "$SRC" rev-parse HEAD)"
 echo "      $TAG commit: $COMMIT"
 
 git -C "$SRC" submodule update --init --recursive --depth 1
-patch_exporter
+git -C "$SRC" apply - <<<"$SDK_PATCH"
 
 #------------------------------------------------------------------------------
 # Build: the CuTe DSL kernels, in an isolated build-only Python environment,
 # then the libraries and policy tools
 #------------------------------------------------------------------------------
 echo "[2/3] building the CuTe DSL kernels, then the libraries..."
-python3 -m venv "$SRC/.venv"
-PYTHON="$SRC/.venv/bin/python"
+python3 -m venv "$SRC/.venv-cu$CUDA_MAJOR"
+PYTHON="$SRC/.venv-cu$CUDA_MAJOR/bin/python"
 if [ "$CUDA_MAJOR" = 13 ]; then CUPY=cupy-cuda13x==13.6.0; else CUPY=cupy-cuda12x==12.3.0; fi
 run_logged "$SRC/python.log" "$PYTHON" -m pip install 'nvidia-cutlass-dsl[cu'"$CUDA_MAJOR"']==4.8.0' "$CUPY"
 (
     cd "$SRC"
     run_logged "$SRC/kernels.log" "$PYTHON" kernelSrcs/build_cutedsl.py \
-        --kernels fmha --gpu_arch "sm_$CUDA_ARCH" --arch "$(uname -m)" \
+        --clean --kernels fmha --gpu_arch "sm_$CUDA_ARCH" --arch "$(uname -m)" \
         --cuda-version "$CUDA_MAJOR" -j "$JOBS"
 )
 
 run_logged "$SRC/configure.log" cmake -S "$SRC" -B "$SRC/build" "${GENERATOR[@]}" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_CUDA_COMPILER="$NVCC" \
+    -DCMAKE_CUDA_COMPILER="$NVCC" -DCUDAToolkit_ROOT="$CUDA_DIR" \
     -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCH" \
     -DCUDA_DIR="$CUDA_DIR" -DCUDA_CTK_VERSION="$CUDA_VERSION" \
-    -DTRT_PACKAGE_DIR="$TRT_PACKAGE_DIR" \
+    -U 'TensorRT_*' -DTRT_PACKAGE_DIR="$TRT_PACKAGE_DIR" \
     -DENABLE_CUTE_DSL=fmha -DCUTE_DSL_ARTIFACT_TAG="sm_$CUDA_ARCH" \
     -DBUILD_EXPERIMENTAL_MODELS=ON -DBUILD_UNIT_TESTS=OFF
 run_logged "$SRC/build.log" cmake --build "$SRC/build" -j "$JOBS" --target \
@@ -328,6 +305,8 @@ done
 cp "$SRC/LICENSE" "$STAGE/"
 printf '%s\n' "$CUDA_ARCH" > "$STAGE/.cuda-arch"
 printf '%s\n' "$COMMIT" > "$STAGE/.installed"
+printf '%s\n' "$TOOLCHAIN" > "$STAGE/.toolchain"
+printf '%s\n' "$SDK_PATCH" > "$STAGE/.vai.patch"
 trap '' INT TERM
 rm -rf "$PREFIX"
 mv "$STAGE" "$PREFIX"

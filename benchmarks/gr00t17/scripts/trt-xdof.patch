@@ -1,0 +1,68 @@
+--- a/tensorrt_edgellm/builder/models/gr00t_n1d7/artifacts.py
++++ b/tensorrt_edgellm/builder/models/gr00t_n1d7/artifacts.py
+@@ -51,6 +51,15 @@
+     policy = bundle.root.get("_policy") or bundle.root
+     visual = bundle.component_dict(contracts.Component.VISUAL)
+-    contract = policy_contract.build_policy_contract(bundle.model_dir, policy,
+-                                                     visual, geometry)
++    if geometry.embodiment_id == 27 and os.environ.get("VAI_GR00T_XDOF") == "1":
++        # Modified by vAi. The upstream policy accepts absolute actions only.
++        tag = "xdof_relative_eef_relative_joint"
++        with open(os.path.join(bundle.model_dir, "embodiment_id.json")) as f:
++            if json.load(f).get(tag) != geometry.embodiment_id:
++                raise ValueError("XDOF projector mismatch")
++        contract = {"embodiment_tag": tag, "embodiment_id": geometry.embodiment_id,
++                    "external_policy": "vai_xdof", "frames": 6, "tokens_per_view": 88}
++    else:
++        contract = policy_contract.build_policy_contract(bundle.model_dir, policy,
++                                                         visual, geometry)
+     policy_contract.write_policy_contract(
+         output_dir, identity.stamp_contract(contract, bundle_id))
+--- a/cpp/multimodal/common/multimodalRunner.h
++++ b/cpp/multimodal/common/multimodalRunner.h
+@@ -226,4 +226,17 @@
+     void loadExternalWeights(std::string const& engineDir, std::string const& checkpointDir, cudaStream_t stream);
+
++    // Modified by vAi to replay the same input layout without running preprocessing twice.
++    void uploadVisionPatches(half const* patches, size_t elements, cudaStream_t stream)
++    {
++        auto const dims = mVisualContext->getTensorShape("input");
++        auto* data = const_cast<void*>(mVisualContext->getTensorAddress("input"));
++        if (!data || dims.nbDims != 2 || dims.d[0] <= 0 || dims.d[1] != 1536
++            || size_t(dims.d[0]) * dims.d[1] != elements
++            || mVisualEngine->getTensorDataType("input") != nvinfer1::DataType::kHALF)
++            throw std::runtime_error("GR00T vision input mismatch");
++        if (cudaMemcpyAsync(data, patches, elements * sizeof(half), cudaMemcpyHostToDevice, stream) != cudaSuccess)
++            throw std::runtime_error("GR00T vision upload failed");
++    }
++
+ protected:
+     void prepareEngineWeights(std::string const& engineDir, std::string const& checkpointDir, cudaStream_t stream,
+--- a/experimental_models/gr00t_n1d7/cpp/multimodal/gr00tVisualRunner.h
++++ b/experimental_models/gr00t_n1d7/cpp/multimodal/gr00tVisualRunner.h
+@@ -105,4 +105,17 @@
+         std::vector<Gr00tFrame> const& frames, std::string const& instruction, cudaStream_t stream);
+
++    // Modified by vAi. The first encode establishes the image grids and position tables.
++    Gr00tVlInputs const& encodePatches(half const* patches, size_t elements,
++        std::vector<int32_t> const& tokens, cudaStream_t stream)
++    {
++        if (tokens != mInputs.inputIds)
++            throw std::runtime_error("GR00T prompt differs from the initialized observation");
++        mViT->uploadVisionPatches(patches, elements, stream);
++        if (!mViT->infer(stream))
++            throw std::runtime_error("GR00T vision encoder execution failed");
++        buildEmbeddings(mInputs, stream);
++        return mInputs;
++    }
++
+ private:
+     //! Gather token embeddings, then overwrite the placeholder rows with the tower's output.
+--- a/tensorrt_edgellm/builder/models/gr00t_n1d7/runtime_config.py
++++ b/tensorrt_edgellm/builder/models/gr00t_n1d7/runtime_config.py
+@@ -63,4 +63,4 @@
+                   root.get("_gr00t_embodiment_id", DEFAULT_EMBODIMENT_ID))),
+         max_vl_len=int(value("max_input_len", DEFAULT_MAX_VL_LEN)),
+-        max_image_len=int(value("gr00t_max_image_len", DEFAULT_MAX_IMAGE_LEN)),
++        max_image_len=int(value("gr00t_max_image_len", 528 if value("gr00t_embodiment_id", None) == 27 else DEFAULT_MAX_IMAGE_LEN)),
+     )

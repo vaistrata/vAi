@@ -1,0 +1,83 @@
+--- a/experimental_models/gr00t_n1d7/cpp/multimodal/gr00tVisualRunner.h
++++ b/experimental_models/gr00t_n1d7/cpp/multimodal/gr00tVisualRunner.h
+@@ -105,20 +105,15 @@
+         std::vector<Gr00tFrame> const& frames, std::string const& instruction, cudaStream_t stream);
+
+-    // Modified by vAi. The first encode establishes the image grids and position tables.
+-    Gr00tVlInputs const& encodePatches(half const* patches, size_t elements,
+-        std::vector<int32_t> const& tokens, cudaStream_t stream)
++    void uploadPatches(half const* patches, size_t elements, cudaStream_t stream)
+     {
+-        if (tokens != mInputs.inputIds)
+-            throw std::runtime_error("GR00T prompt differs from the initialized observation");
+         mViT->uploadVisionPatches(patches, elements, stream);
+-        if (!mViT->infer(stream))
+-            throw std::runtime_error("GR00T vision encoder execution failed");
+-        buildEmbeddings(mInputs, stream);
+-        return mInputs;
+     }
++
++    Gr00tVlInputs const& inferPrepared(cudaStream_t stream);
+
+ private:
+     //! Gather token embeddings, then overwrite the placeholder rows with the tower's output.
+     void buildEmbeddings(Gr00tVlInputs& io, cudaStream_t stream);
++    void assembleEmbeddings(Gr00tVlInputs& io, cudaStream_t stream);
+
+     //! GR00T's eval transform into \p view: shortest-edge resize, fractional centre
+--- a/experimental_models/gr00t_n1d7/cpp/multimodal/gr00tVisualRunner.cpp
++++ b/experimental_models/gr00t_n1d7/cpp/multimodal/gr00tVisualRunner.cpp
+@@ -385,4 +385,19 @@
+         static_cast<size_t>(seqLen) * sizeof(int32_t), cudaMemcpyHostToDevice, stream));
+
++    assembleEmbeddings(io, stream);
++}
++
++Gr00tVlInputs const& Gr00tVisualRunner::inferPrepared(cudaStream_t stream)
++{
++    if (mInputs.inputIds.empty() || !mViT->infer(stream))
++    {
++        throw std::runtime_error("GR00T prepared vision inference failed");
++    }
++    assembleEmbeddings(mInputs, stream);
++    return mInputs;
++}
++
++void Gr00tVisualRunner::assembleEmbeddings(Gr00tVlInputs& io, cudaStream_t stream)
++{
+     kernel::generateMultimodalIndices(mInputIds, mMultimodalIndices, mImageTokenId, std::nullopt, stream);
+     kernel::embeddingLookup(mInputIds, mEmbeddingTable, std::nullopt, io.inputsEmbeds, stream, mMultimodalIndices,
+--- a/experimental_models/gr00t_n1d7/cpp/action/gr00tPolicyRunner.h
++++ b/experimental_models/gr00t_n1d7/cpp/action/gr00tPolicyRunner.h
+@@ -118,5 +118,6 @@
+     //! \return Row-major [B, actionHorizon, actionDim] in the model's normalized, zero-padded space.
+     //! \throws std::runtime_error If prefill() has not run or an enqueue fails.
+-    std::vector<float> generate(cudaStream_t stream);
++    std::vector<float> generate(cudaStream_t stream,
++        cudaEvent_t loopStart = nullptr, cudaEvent_t loopEnd = nullptr);
+
+ private:
+--- a/experimental_models/gr00t_n1d7/cpp/action/gr00tPolicyRunner.cpp
++++ b/experimental_models/gr00t_n1d7/cpp/action/gr00tPolicyRunner.cpp
+@@ -345,5 +345,6 @@
+ }
+
+-std::vector<float> Gr00tPolicyRunner::generate(cudaStream_t stream)
++std::vector<float> Gr00tPolicyRunner::generate(cudaStream_t stream,
++    cudaEvent_t loopStart, cudaEvent_t loopEnd)
+ {
+     if (mVlLen == 0)
+@@ -449,7 +450,13 @@
+         if (mGraphReady)
+         {
++            if (loopStart)
++                CUDA_CHECK(cudaEventRecord(loopStart, stream));
+             CUDA_CHECK(cudaGraphLaunch(mGraphExec, stream));
++            if (loopEnd)
++                CUDA_CHECK(cudaEventRecord(loopEnd, stream));
+         }
+     }
++    if (loopStart && !mGraphReady)
++        throw std::runtime_error("GPU timing requires a captured denoise graph");
+     if (!mUseCudaGraph && !enqueueLoop(stream))
+     {
