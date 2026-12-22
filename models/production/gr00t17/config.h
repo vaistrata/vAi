@@ -1,6 +1,6 @@
 /*=============================================================================
   Written by   oneway@vaistrata.com
-  Embodiments of the GR00T N1.7 checkpoints, transcribed from their
+  Embodiments of the GR00T N1.7 base checkpoint, transcribed from its
   processor_config.json (modality_configs) and statistics.json (key widths).
 =============================================================================*/
 
@@ -444,34 +444,6 @@ inline constexpr Embodiment oxeDroid = {
 };
 
 
-namespace embodiment_tables::libero {
-
-inline constexpr int32_t frames[] = { 0 };
-inline constexpr const char* cameras[] = { "image", "wrist_image" };
-inline constexpr StateKey state[] = {
-    { "x", 1 }, { "y", 1 }, { "z", 1 }, { "roll", 1 }, { "pitch", 1 }, { "yaw", 1 }, { "gripper", 2 },
-};
-inline constexpr ActionKey action[] = {
-    { "x", 1, Absolute, NonEef, Default, nullptr },       { "y", 1, Absolute, NonEef, Default, nullptr },
-    { "z", 1, Absolute, NonEef, Default, nullptr },       { "roll", 1, Absolute, NonEef, Default, nullptr },
-    { "pitch", 1, Absolute, NonEef, Default, nullptr },   { "yaw", 1, Absolute, NonEef, Default, nullptr },
-    { "gripper", 1, Absolute, NonEef, Default, nullptr },
-};
-
-}   // namespace embodiment_tables::libero
-
-inline constexpr Embodiment liberoSim = {
-    .name = "libero_sim",
-    .id = 2,
-    .frameDeltas = embodiment_tables::libero::frames,
-    .cameras = embodiment_tables::libero::cameras,
-    .frameSize = { 256, 256 },
-    .state = embodiment_tables::libero::state,
-    .action = embodiment_tables::libero::action,
-    .actionSteps = 16,
-};
-
-
 // clang-format off
 inline constexpr const Embodiment* embodiments[] = {
     &g1,
@@ -482,7 +454,6 @@ inline constexpr const Embodiment* embodiments[] = {
     &r1ProSharpaMaxinsights,
     &xdofSubtask,
     &oxeDroid,
-    &liberoSim,
 };
 // clang-format on
 

@@ -2,17 +2,25 @@
 #define BENCHMARKS_GR00T17_COMMON_VLA_CONFIG_H
 
 #include "models/production/gr00t17/processing.h"
+#include "bench-inputs.h"
 #include "bench-utils.h"
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <stdexcept>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace bench::gr00t17 {
+namespace processing = model::production::gr00t17;
+
+[[noreturn]] inline void fail(const std::string& message)
+{
+    fprintf(stderr, "error: %s\n", message.c_str());
+    exit(1);
+}
+
 
 struct Gr00tModel
 {
@@ -27,15 +35,14 @@ struct Gr00tModel
 };
 
 
-inline constexpr uint64_t vlaNoiseSeed = 42;
-
-
 struct VlaConfig
 {
-    const char* checkpoint;   // folder under data/ckpts/gr00t17/nvidia/ and data/benchmarks/gr00t17/
-    const char* embodiment;
-    uint32_t cameras;
-    uint32_t imageSize;
+    const char* checkpoint;
+    const processing::Embodiment& embodiment;
+    uint64_t noiseSeed;
+    uint32_t frames;
+    uint32_t imageWidth;
+    uint32_t imageHeight;
     uint32_t tokensPerImage;
     uint32_t actionChunk;
     uint32_t denoiseSteps;
@@ -44,101 +51,51 @@ struct VlaConfig
     uint32_t actionWidth;   // leading dims of an action the embodiment uses
 
     constexpr size_t actionCount() const { return size_t(actionChunk) * Gr00tModel::actionDim; }
-    constexpr size_t pixelCount() const { return size_t(cameras) * Gr00tModel::imageChannels * imageSize * imageSize; }
-    constexpr uint32_t imageTokens() const { return cameras * tokensPerImage; }
+    constexpr size_t pixelCount() const
+    {
+        return size_t(frames) * Gr00tModel::imageChannels * imageWidth * imageHeight;
+    }
+    constexpr uint32_t imageTokens() const { return frames * tokensPerImage; }
 
     std::filesystem::path dataDir() const
     {
         return std::filesystem::path(VAI_DATA_DIR) / "benchmarks/gr00t17" / checkpoint;
     }
 
-    std::filesystem::path observationPath() const { return dataDir() / "observation.json"; }
     std::filesystem::path referencePath() const { return dataDir() / ("reference_" + suffix()); }
     std::filesystem::path noisePath() const { return dataDir() / ("noise_" + suffix()); }
-    std::filesystem::path imagesPath() const { return dataDir() / ("images_" + suffix()); }
     std::filesystem::path tokensPath() const { return dataDir() / ("tokens_" + suffix()); }
     std::filesystem::path statePath() const { return dataDir() / ("state_" + suffix()); }
 
     std::string suffix() const
     {
-        return std::to_string(cameras) + "_" + std::to_string(actionChunk) + "_" + std::to_string(denoiseSteps) +
-               ".bin";
+        return std::to_string(frames) + "_" + std::to_string(actionChunk) + "_" + std::to_string(denoiseSteps) + ".bin";
     }
 };
 
 
-namespace vlaConfigs {
-// clang-format off
-// nvidia/GR00T-N1.7-LIBERO, folder libero_10.
-inline constexpr VlaConfig libero10 { .checkpoint = "libero_10", .embodiment = "libero_sim", .cameras = 2, .imageSize = 256, .tokensPerImage = 64, .actionChunk = 40, .denoiseSteps = 4, .stateWidth = 8, .actionSteps = 16, .actionWidth = 7 };
-// clang-format on
-}   // namespace vlaConfigs
-
-
-inline constexpr auto vlaCameras = model::production::gr00t17::liberoSim.cameras;
-
-
-inline bool parseBenchOptions(
-    int argc, char** argv, const VlaConfig& config, VLABenchOptions& options,
-    std::filesystem::path* engineDir = nullptr)
-{
-    options.referencePath = config.referencePath().string();
-    options.denoiseSteps = config.denoiseSteps;
-    options.checkedSteps = config.actionSteps;
-    options.checkedDims = config.actionWidth;
-
-    for (int i = 1; i < argc; ++i)
-    {
-        const std::string_view arg = argv[i];
-        if (arg == "--help")
-        {
-            printf(
-                "usage: %s%s [--showActions] [--atol N] [--rtol N] [--warmup N] [--reps N]\n",
-                argv[0],
-                engineDir ? " [--engineDir PATH]" : "");
-            if (engineDir)
-                printf(
-                    "  --engineDir    prebuilt Edge-LLM engines (default: %s)\n"
-                    "  EDGELLM_PLUGIN_PATH overrides the Edge-LLM plugin library\n",
-                    engineDir->string().c_str());
-            printf(
-                "  --showActions  print the first five actions after the table\n"
-                "  --atol/--rtol  tolerances against %s (default: 0.002 / 0.001)\n"
-                "  --warmup/--reps  untimed and timed predictions (default: 3 / 20)\n",
-                options.referencePath.c_str());
-            return false;
-        }
-        if (arg == "--showActions")
-        {
-            options.showActions = true;
-            continue;
-        }
-        if (++i == argc || !*argv[i] || std::string_view(argv[i]).starts_with("--"))
-            throw std::invalid_argument("missing value for " + std::string(arg));
-        if (engineDir && arg == "--engineDir")
-            *engineDir = argv[i];
-        else if (arg == "--warmup" || arg == "--reps")
-        {
-            int& count = arg == "--warmup" ? options.nWarm : options.nReps;
-            if (!parseInt(argv[i], count) || count < 1)
-                throw std::invalid_argument("expected a positive count for " + std::string(arg));
-        }
-        else if (arg == "--atol" || arg == "--rtol")
-        {
-            double& tolerance = arg == "--atol" ? options.atol : options.rtol;
-            if (!parseNumber(argv[i], tolerance) || tolerance < 0)
-                throw std::invalid_argument("expected a nonnegative tolerance for " + std::string(arg));
-        }
-        else
-            throw std::invalid_argument("unknown option " + std::string(arg));
-    }
-    return true;
-}
+inline constexpr auto xdofImageSize = processing::xdof.visionInputSize();
+inline constexpr VlaConfig xdofConfig = {
+    .checkpoint = "3B",
+    .embodiment = processing::xdof,
+    .noiseSeed = vlaNoiseSeed,
+    .frames = processing::xdof.frameCount(),
+    .imageWidth = xdofImageSize.width,
+    .imageHeight = xdofImageSize.height,
+    .tokensPerImage =
+        (xdofImageSize.width / processing::visionPixelsPerToken) *
+        (xdofImageSize.height / processing::visionPixelsPerToken),
+    .actionChunk = 40,
+    .denoiseSteps = 4,
+    .stateWidth = processing::xdof.stateWidth(),
+    .actionSteps = processing::xdof.actionSteps,
+    .actionWidth = processing::xdof.actionWidth(),
+};
 
 
 struct Inputs
 {
-    std::vector<float> pixels;   // [cameras, C, S, S] in [-1, 1]
+    std::vector<float> pixels;
     std::vector<int32_t> tokens;
     std::vector<float> state;   // normalized, stateDim wide
     std::vector<float> noise;   // [actionChunk, actionDim]
@@ -153,57 +110,65 @@ inline std::vector<int32_t> readTokens(const VlaConfig& config)
     const auto bytes = file.tellg();
     if (!file || bytes <= 0 || bytes > std::streamoff(Gr00tModel::maxPromptTokens * sizeof(int32_t)) ||
         size_t(bytes) % sizeof(int32_t))
-        throw std::runtime_error(
-            "expected up to " + std::to_string(Gr00tModel::maxPromptTokens) + " INT32 tokens in " + path +
-            ", run gr00t17/scripts/reference.py");
+        fail("expected up to " + std::to_string(Gr00tModel::maxPromptTokens) + " INT32 tokens in " + path +
+             ", run benchmarks/gr00t17/scripts/reference.py");
 
     std::vector<int32_t> tokens(size_t(bytes) / sizeof(int32_t));
     file.seekg(0);
     if (!file.read(reinterpret_cast<char*>(tokens.data()), bytes))
-        throw std::runtime_error("cannot read " + path);
+        fail("cannot read " + path);
+    if (tokens.size() != 561)
+        fail("expected 561 XDOF tokens in " + path);
 
     const size_t imageSpan = config.tokensPerImage + Gr00tModel::imageWrapTokens;
-    if (tokens.size() <= Gr00tModel::promptHeadTokens + config.cameras * imageSpan)
-        throw std::runtime_error("incomplete prompt in " + path);
+    if (tokens.size() <= Gr00tModel::promptHeadTokens + config.frames * imageSpan)
+        fail("incomplete prompt in " + path);
 
     const size_t firstImage = Gr00tModel::promptHeadTokens + 1;
     for (size_t i = 0; i < tokens.size(); ++i)
     {
         const bool image =
-            i >= firstImage && (i - firstImage) / imageSpan < config.cameras &&
+            i >= firstImage && (i - firstImage) / imageSpan < config.frames &&
             (i - firstImage) % imageSpan < config.tokensPerImage;
         if (tokens[i] < 0 || tokens[i] >= Gr00tModel::vocabSize || (tokens[i] == Gr00tModel::imageTokenId) != image)
-            throw std::runtime_error("invalid token or image position in " + path);
+            fail("invalid token or image position in " + path);
     }
     return tokens;
 }
 
 
+inline void loadImagesAndNoise(const VlaConfig& config, Inputs& inputs)
+{
+    static_assert(std::size(vlaCameras) == processing::xdof.cameras.size());
+    std::vector<std::string> paths;
+    for (size_t t = 0; t < config.embodiment.frameDeltas.size(); ++t)
+        for (const char* camera : vlaCameras)
+            paths.emplace_back(std::string(VAI_DATA_DIR "/") + camera);
+    inputs.pixels = processing::loadFrames(paths, config.embodiment).pixels;
+
+    inputs.noise = readReference(config.noisePath().string(), config.actionCount());
+    inputs.noiseFromFile = !inputs.noise.empty();
+    if (!inputs.noiseFromFile)
+        inputs.noise = processing::sampleNoise(config.actionCount(), config.noiseSeed);
+    if (!allFinite(inputs.noise.data(), inputs.noise.size()))
+        fail("non-finite noise in " + config.noisePath().string());
+}
+
+
 inline Inputs prepareInputs(const VlaConfig& config)
 {
-    const auto readFloats = [](const std::filesystem::path& path, size_t count) {
+    const auto readFloats = [&](const std::filesystem::path& path, size_t count) {
         std::vector<float> values = readReference(path.string(), count);
         if (values.empty() || !allFinite(values.data(), count))
-            throw std::runtime_error(
-                "expected " + std::to_string(count) + " finite FP32 values in " + path.string() +
-                ", run gr00t17/scripts/reference.py");
+            fail("expected " + std::to_string(count) + " finite FP32 values in " + path.string() +
+                 ", run benchmarks/gr00t17/scripts/reference.py");
         return values;
     };
 
     Inputs inputs;
-    inputs.pixels = readFloats(config.imagesPath(), config.pixelCount());
     inputs.tokens = readTokens(config);
     inputs.state = readFloats(config.statePath(), Gr00tModel::stateDim);
-
-    // The reference run draws its noise from torch's RNG, which sampleNoise does not reproduce:
-    // only its own noise can match its reference.
-    inputs.noise = readReference(config.noisePath().string(), config.actionCount());
-    inputs.noiseFromFile = !inputs.noise.empty();
-    if (!inputs.noiseFromFile)
-        inputs.noise = model::production::gr00t17::sampleNoise(config.actionCount(), vlaNoiseSeed);
-    if (!allFinite(inputs.noise.data(), inputs.noise.size()))
-        throw std::runtime_error("non-finite noise in " + config.noisePath().string());
-
+    loadImagesAndNoise(config, inputs);
     return inputs;
 }
 
@@ -212,24 +177,23 @@ inline void printVlaConfig(const VlaConfig& config, const Inputs& inputs)
 {
     printf(
         "config: GR00T N1.7 %s, %s embodiment\n"
-        "input: %u cameras x %ux%u, %zu prompt tokens, action chunk %ux%u, %u denoise steps\n"
-        "images: %s\n",
+        "input: %u frames x %ux%u, %zu prompt tokens, action chunk %ux%u, %u denoise steps\n"
+        "images: demo cameras at both time steps\n",
         config.checkpoint,
-        config.embodiment,
-        config.cameras,
-        config.imageSize,
-        config.imageSize,
+        config.embodiment.name,
+        config.frames,
+        config.imageWidth,
+        config.imageHeight,
         inputs.tokens.size(),
         config.actionChunk,
         Gr00tModel::actionDim,
-        config.denoiseSteps,
-        config.imagesPath().string().c_str());
+        config.denoiseSteps);
     if (inputs.noiseFromFile)
         printf("noise: %s\n", config.noisePath().string().c_str());
     else
         printf(
             "noise: sampled, seed %llu (no %s)\n",
-            (unsigned long long)vlaNoiseSeed,
+            (unsigned long long)config.noiseSeed,
             config.noisePath().string().c_str());
     fflush(stdout);
 }

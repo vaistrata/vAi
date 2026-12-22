@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Export GR00T N1.7 LIBERO prefill and one reusable denoising step for MIGraphX.
+"""Export GR00T N1.7 XDOF prefill and one reusable denoising step for MIGraphX.
 
 Writes the FP16 bundle the bench reads next to reference.py's files, in
-data/benchmarks/gr00t17/libero_10: prefill.fp16.onnx and step.fp16.onnx, each with its
+data/benchmarks/gr00t17/3B: prefill.fp16.onnx and step.fp16.onnx, each with its
 .weights.bin and the .weights.txt index of the rows in it.
 
 The graphs are built for the prompt scripts/reference.py writes: run it first.
@@ -20,20 +20,21 @@ from onnx import TensorProto, helper, numpy_helper
 from safetensors import safe_open
 
 DATA = Path(__file__).resolve().parents[3] / "data"
-CHECKPOINT = DATA / "ckpts/gr00t17/nvidia/libero_10"
-INPUT = DATA / "benchmarks/gr00t17/libero_10"
+CHECKPOINT = DATA / "ckpts/gr00t17/nvidia/3B"
+INPUT = DATA / "benchmarks/gr00t17" / CHECKPOINT.name
 GRAPHS = ("prefill", "step")
 BUNDLE = [
     f"{name}.fp16{kind}" for kind in (".weights.bin", ".weights.txt", ".onnx") for name in GRAPHS
 ]
 IMAGE_TOKEN = 151655
-EMBODIMENT = 2
 FP16 = TensorProto.FLOAT16
 FP32 = TensorProto.FLOAT
 
 
 class Graph:
     def __init__(self, name, checkpoint, ids, binary, index):
+        self.embodiment = 27
+        self.frames, self.grid_w = 6, 22
         self.name = name
         self.checkpoint = checkpoint
         self.ids = ids
@@ -138,8 +139,8 @@ class Graph:
 
     def embodiment_linear(self, x, key):
         prefix = "action_head." + key
-        w = self.weight(self.read(prefix + ".W", EMBODIMENT))
-        return self.add(self.matmul(x, w), self.constant(self.read(prefix + ".b", EMBODIMENT)))
+        w = self.weight(self.read(prefix + ".W", self.embodiment))
+        return self.add(self.matmul(x, w), self.constant(self.read(prefix + ".b", self.embodiment)))
 
     def layer_norm(self, x, key=None, eps=1e-5):
         scale, bias = (
@@ -193,35 +194,42 @@ class Graph:
 
     def vision(self, images):
         prefix = "backbone.model.model.visual."
-        pixels = self.reshape(images, 2, 3, 8, 2, 16, 8, 2, 16)
-        patches = self.reshape(self.permute(pixels, 0, 2, 5, 3, 6, 1, 4, 7), 512, 768)
+        n, w = self.frames, self.grid_w
+        rows = 16 * w
+        patches_total = n * rows
+        tokens = patches_total // 4
+        pixels = self.reshape(images, n, 3, 8, 2, 16, w // 2, 2, 16)
+        patches = self.reshape(self.permute(pixels, 0, 2, 5, 3, 6, 1, 4, 7), patches_total, 768)
         kernel = self.read(prefix + "patch_embed.proj.weight").sum(2).reshape(1024, 768)
         x = self.add(
             self.matmul(self.cast(patches, FP16), self.weight(kernel.T)),
             self.constant(self.read(prefix + "patch_embed.proj.bias")),
         )
         row, col = (
-            np.indices((16, 16)).reshape(2, 8, 2, 8, 2).transpose(0, 1, 3, 2, 4).reshape(2, 256)
+            np.indices((16, w))
+            .reshape(2, 8, 2, w // 2, 2)
+            .transpose(0, 1, 3, 2, 4)
+            .reshape(2, rows)
         )
         table = self.read(prefix + "pos_embed.weight").reshape(48, 48, 1024)
 
-        def taps(index):
-            u = index * 47 / 15
+        def taps(index, size):
+            u = index * 47 / (size - 1)
             return [(u.astype(int), 1 - u % 1), (np.ceil(u).astype(int), u % 1)]
 
-        pos = sum(table[i, j] * (a * b)[:, None] for i, a in taps(row) for j, b in taps(col))
-        x = self.add(x, self.constant(np.tile(pos, (2, 1))))
+        pos = sum(table[i, j] * (a * b)[:, None] for i, a in taps(row, 16) for j, b in taps(col, w))
+        x = self.add(x, self.constant(np.tile(pos, (n, 1))))
         theta = np.stack([row, col], 1)[:, :, None] * 10000.0 ** (-np.arange(16) / 16)
-        theta = np.tile(theta.reshape(256, 1, 32), (2, 1, 1))
+        theta = np.tile(theta.reshape(rows, 1, 32), (n, 1, 1))
 
         def rotate(z):
-            return self.rotary(self.reshape(z, 512, 16, 64), theta)
+            return self.rotary(self.reshape(z, patches_total, 16, 64), theta)
 
         def merge(z, key, deep):
             if deep:
-                z = self.layer_norm(self.reshape(z, 128, 4096), key + "norm", 1e-6)
+                z = self.layer_norm(self.reshape(z, tokens, 4096), key + "norm", 1e-6)
             else:
-                z = self.reshape(self.layer_norm(z, key + "norm", 1e-6), 128, 4096)
+                z = self.reshape(self.layer_norm(z, key + "norm", 1e-6), tokens, 4096)
             return self.linear(
                 self.gelu(self.linear(z, key + "linear_fc1"), exact=True), key + "linear_fc2"
             )
@@ -231,7 +239,7 @@ class Graph:
             key = prefix + f"blocks.{i}."
             qkv = self.linear(self.layer_norm(x, key + "norm1", 1e-6), key + "attn.qkv")
             q, k, v = self.split_qkv(qkv, 1024)
-            att = self.attention(rotate(q), rotate(k), v, 256, 16, 64, batch=2)
+            att = self.attention(rotate(q), rotate(k), v, rows, 16, 64, batch=n)
             x = self.add(x, self.linear(att, key + "attn.proj"))
             y = self.linear(self.layer_norm(x, key + "norm2", 1e-6), key + "mlp.linear_fc1")
             x = self.add(x, self.linear(self.gelu(y), key + "mlp.linear_fc2"))
@@ -244,8 +252,9 @@ class Graph:
         t = 0
         while len(positions) < len(self.ids):
             if self.ids[len(positions)] == IMAGE_TOKEN:
-                positions.extend((t, t + j // 8, t + j % 8) for j in range(64))
-                t += 8
+                width = self.grid_w // 2
+                positions.extend((t, t + j // width, t + j % width) for j in range(8 * width))
+                t += max(8, width)
             else:
                 positions.append((t, t, t))
                 t += 1
@@ -311,7 +320,7 @@ class Graph:
         return x
 
     def prefill(self):
-        images = self.input("images", [2, 3, 256, 256], FP32)
+        images = self.input("images", [self.frames, 3, 256, 16 * self.grid_w], FP32)
         tokens = self.input("tokens", [len(self.ids)], TensorProto.INT32)
         state = self.input("state", [1, 132], FP32)
         context = self.language(tokens, *self.vision(images))
@@ -332,7 +341,7 @@ class Graph:
         x = self.input("noise", [40, 132], FP32)
         caches = [
             self.input("text", [len(self.text_rows), 24576]),
-            self.input("image", [128, 24576]),
+            self.input("image", [len(self.image_rows), 24576]),
         ]
         state = self.input("encoded", [1, 1536])
         step = self.input("t", [1], TensorProto.INT32)
@@ -400,8 +409,9 @@ def export(checkpoint, tokens_file, output):
             raise FileExistsError(
                 f"a bundle already exists in {output} ({name}): remove its files to export again"
             )
-    if json.loads((checkpoint / "embodiment_id.json").read_text())["libero_sim"] != EMBODIMENT:
-        raise ValueError("expected libero_sim embodiment 2")
+    tag, idx = "xdof_relative_eef_relative_joint", 27
+    if json.loads((checkpoint / "embodiment_id.json").read_text())[tag] != idx:
+        raise ValueError(f"expected {tag} embodiment {idx}")
     config = json.loads((checkpoint / "config.json").read_text())
     settings = dict(
         action_horizon=40,
@@ -418,6 +428,10 @@ def export(checkpoint, tokens_file, output):
     if not tokens_file.is_file():
         raise FileNotFoundError(f"missing {tokens_file}, run gr00t17/scripts/reference.py")
     ids = np.fromfile(tokens_file, dtype="<i4")
+    frames, per_image = 6, 88
+    positions = np.arange(frames)[:, None] * (per_image + 2) + np.arange(per_image) + 4
+    if len(ids) != 561 or not np.array_equal(np.flatnonzero(ids == IMAGE_TOKEN), positions.ravel()):
+        raise ValueError("prompt length or image positions do not match the requested graph")
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".onnx-", dir=output) as work, ExitStack() as stack:
         root = Path(work)
@@ -448,7 +462,7 @@ def main():
     parser.add_argument("--checkpoint", type=Path, default=CHECKPOINT)
     parser.add_argument("--output", type=Path, default=INPUT, help="bundle directory")
     args = parser.parse_args()
-    export(args.checkpoint, INPUT / "tokens_2_40_4.bin", args.output)
+    export(args.checkpoint, INPUT / "tokens_6_40_4.bin", args.output)
 
 
 if __name__ == "__main__":

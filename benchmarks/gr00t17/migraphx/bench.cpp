@@ -6,7 +6,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <exception>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -17,18 +16,15 @@ namespace gr00t17 = bench::gr00t17;
 
 void usage(const char* argv0)
 {
-    const gr00t17::VlaConfig& config = gr00t17::vlaConfigs::libero10;
+    fprintf(stderr, "usage: %s [bundle-dir] [--showActions] [--atol N] [--rtol N] [--warmup N] [--reps N]\n", argv0);
+    fprintf(
+        stderr, "  bundle-dir     the bundle to read, instead of %s\n", gr00t17::xdofConfig.dataDir().string().c_str());
+    fprintf(stderr, "  --showActions  print the first five actions after the table\n");
     fprintf(
         stderr,
-        "usage: %s [bundle-dir] [--showActions] [--atol N] [--rtol N] [--warmup N] [--reps N] [--profile]\n"
-        "  bundle-dir     the bundle to read, instead of %s\n"
-        "  --showActions  print the first five actions after the table\n"
-        "  --atol/--rtol  tolerances against %s (default: 0.002 / 0.001)\n"
-        "  --warmup/--reps  untimed and timed predictions (default: 3 / 20)\n"
-        "  --profile      repeat the predictions with HIP events for GPU phase times\n",
-        argv0,
-        config.dataDir().c_str(),
-        config.referencePath().c_str());
+        "  --atol/--rtol  tolerances against %s (default: 0.002 / 0.001)\n",
+        gr00t17::xdofConfig.referencePath().string().c_str());
+    fprintf(stderr, "  --warmup/--reps  untimed and timed predictions (default: 3 / 20)\n");
 }
 
 
@@ -59,27 +55,21 @@ struct HipStream
 
 int main(int argc, char** argv)
 {
-    const gr00t17::VlaConfig& config = gr00t17::vlaConfigs::libero10;
+    constexpr auto& config = gr00t17::xdofConfig;
     VLABenchOptions options;
     std::filesystem::path bundle;
-    bool profile = false;
 
     for (int i = 1; i < argc; ++i)
     {
-        if (!strcmp(argv[i], "--help"))
-        {
-            usage(argv[0]);
-            return 0;
-        }
-        if (!strcmp(argv[i], "--profile"))
-        {
-            profile = true;
-            continue;
-        }
         if (!strcmp(argv[i], "--showActions"))
         {
             options.showActions = true;
             continue;
+        }
+        if (!strcmp(argv[i], "--help"))
+        {
+            usage(argv[0]);
+            return 0;
         }
         if (argv[i][0] != '-')
         {
@@ -92,40 +82,47 @@ int main(int argc, char** argv)
             bundle = argv[i];
             continue;
         }
-        const char* key = argv[i];
-        const bool isCount = !strcmp(key, "--warmup") || !strcmp(key, "--reps");
-        if (!isCount && strcmp(key, "--atol") && strcmp(key, "--rtol"))
+        if (!strcmp(argv[i], "--atol") || !strcmp(argv[i], "--rtol"))
         {
-            fprintf(stderr, "error: unknown option: %s\n", argv[i]);
-            usage(argv[0]);
-            return 1;
-        }
-        if (++i == argc || !*argv[i] || !strncmp(argv[i], "--", 2))
-        {
-            fprintf(stderr, "error: %s needs a value\n", key);
-            usage(argv[0]);
-            return 1;
-        }
-        if (isCount)
-        {
-            int& count = !strcmp(key, "--warmup") ? options.nWarm : options.nReps;
-            if (!parseInt(argv[i], count) || count < 1)
+            const char* key = argv[i];
+            if (++i == argc)
             {
-                fprintf(stderr, "error: expected a positive count for %s\n", key);
+                fprintf(stderr, "error: %s needs a value\n", key);
                 usage(argv[0]);
                 return 1;
             }
-        }
-        else
-        {
-            double& tolerance = !strcmp(key, "--atol") ? options.atol : options.rtol;
+            double tolerance = 0.0;
             if (!parseNumber(argv[i], tolerance) || tolerance < 0)
             {
                 fprintf(stderr, "error: invalid tolerance for %s\n", key);
                 usage(argv[0]);
                 return 1;
             }
+            (!strcmp(key, "--atol") ? options.atol : options.rtol) = tolerance;
+            continue;
         }
+        if (!strcmp(argv[i], "--warmup") || !strcmp(argv[i], "--reps"))
+        {
+            const char* key = argv[i];
+            if (++i == argc)
+            {
+                fprintf(stderr, "error: %s needs a value\n", key);
+                usage(argv[0]);
+                return 1;
+            }
+            int count = 0;
+            if (!parseInt(argv[i], count) || count < 1)
+            {
+                fprintf(stderr, "error: invalid count for %s\n", key);
+                usage(argv[0]);
+                return 1;
+            }
+            (!strcmp(key, "--warmup") ? options.nWarm : options.nReps) = count;
+            continue;
+        }
+        fprintf(stderr, "error: unknown option: %s\n", argv[i]);
+        usage(argv[0]);
+        return 1;
     }
     if (bundle.empty())
         bundle = config.dataDir();
@@ -185,81 +182,39 @@ int main(int argc, char** argv)
     printf("bundle: %s\n", bundle.c_str());
     fflush(stdout);
 
-    try
-    {
-        const gr00t17::Inputs inputs = gr00t17::prepareInputs(config);
+    const gr00t17::Inputs inputs = gr00t17::prepareInputs(config);
 
-        HipStream stream;
-        if (!checkHip(hipStreamCreateWithFlags(&stream.handle, hipStreamNonBlocking), "hipStreamCreateWithFlags"))
-            return 1;
-        gr00t17::Runtime runtime(bundle, inputs.tokens.size(), stream.handle);
-        const char* noMlir = std::getenv("MIGRAPHX_DISABLE_MLIR");
-        const char* gemmProvider = std::getenv("MIGRAPHX_SET_GEMM_PROVIDER");
-        printf(
-            "gemm: MIGRAPHX_DISABLE_MLIR=%s, MIGRAPHX_SET_GEMM_PROVIDER=%s\n",
-            noMlir ? noMlir : "unset",
-            gemmProvider ? gemmProvider : "unset");
-
-        std::vector<float> nextAction(config.actionCount());
-        auto predict = [&](gr00t17::StageEvents* events = nullptr) {
-            runtime.predict(
-                inputs.pixels.data(),
-                inputs.tokens.data(),
-                inputs.state.data(),
-                inputs.noise.data(),
-                nextAction.data(),
-                events);
-        };
-        predict();
-        runtime.checkBindings();
-
-        gr00t17::printVlaConfig(config, inputs);
-        options.referencePath = config.referencePath().string();
-        options.denoiseSteps = config.denoiseSteps;
-        options.checkedSteps = config.actionSteps;
-        options.checkedDims = config.actionWidth;
-        auto actions = [&] { return (const float*)nextAction.data(); };
-
-        const int status = runVLABench(
-            "MIGraphX",
-            int(config.imageTokens()),
-            int(inputs.tokens.size() - config.imageTokens()),
-            options,
-            config.actionChunk,
-            gr00t17::Gr00tModel::actionDim,
-            predict,
-            actions);
-
-        if (status == 0 && profile)
-        {
-            gr00t17::StageEvents events;
-            std::vector<double> prefill, denoise;
-            for (int i = 0; i < options.nReps; ++i)
-            {
-                predict(&events);
-                if (!allFinite(nextAction.data(), nextAction.size()))
-                {
-                    fprintf(stderr, "error: non-finite action chunk during profiling\n");
-                    return 1;
-                }
-                prefill.push_back(gr00t17::StageEvents::elapsed(events.start, events.prefilled));
-                denoise.push_back(gr00t17::StageEvents::elapsed(events.prefilled, events.done));
-            }
-            const auto prefillStats = stats(prefill);
-            const auto denoiseStats = stats(denoise);
-            printf(
-                "GPU (ms, separate pass): prefill %.3f ± %.3f, denoise x%u %.3f ± %.3f\n",
-                prefillStats.mean,
-                prefillStats.sd,
-                config.denoiseSteps,
-                denoiseStats.mean,
-                denoiseStats.sd);
-        }
-        return status;
-    }
-    catch (const std::exception& e)
-    {
-        fprintf(stderr, "error: %s\n", e.what());
+    HipStream stream;
+    if (!checkHip(hipStreamCreateWithFlags(&stream.handle, hipStreamNonBlocking), "hipStreamCreateWithFlags"))
         return 1;
-    }
+    gr00t17::Runtime runtime(bundle, config, inputs, stream.handle);
+    const char* noMlir = std::getenv("MIGRAPHX_DISABLE_MLIR");
+    const char* gemmProvider = std::getenv("MIGRAPHX_SET_GEMM_PROVIDER");
+    printf(
+        "gemm: MIGRAPHX_DISABLE_MLIR=%s, MIGRAPHX_SET_GEMM_PROVIDER=%s\n",
+        noMlir ? noMlir : "unset",
+        gemmProvider ? gemmProvider : "unset");
+
+    std::vector<float> nextAction(config.actionCount());
+    auto predict = [&] { runtime.predict(inputs.noise.data(), nextAction.data()); };
+    predict();
+    runtime.checkBindings();
+
+    gr00t17::printVlaConfig(config, inputs);
+    options.referencePath = config.referencePath().string();
+    options.denoiseSteps = config.denoiseSteps;
+    options.checkedSteps = config.actionSteps;
+    options.checkedDims = config.actionWidth;
+    auto actions = [&] { return (const float*)nextAction.data(); };
+
+    return runVLABench(
+        "MIGraphX",
+        int(config.imageTokens()),
+        int(inputs.tokens.size() - config.imageTokens()),
+        options,
+        config.actionChunk,
+        gr00t17::Gr00tModel::actionDim,
+        predict,
+        actions,
+        [&] { return runtime.gpuTimes(); });
 }

@@ -3,6 +3,7 @@
 
 #include "../common/vla-config.h"
 #include "bench-utils.h"
+#include "hip-timer.h"
 #include <migraphx/migraphx.hpp>
 #include <hip/hip_runtime_api.h>
 #include <algorithm>
@@ -28,13 +29,6 @@
 #endif
 
 namespace bench::gr00t17 {
-
-inline void hipCheck(hipError_t status, const char* what)
-{
-    if (status != hipSuccess)
-        throw std::runtime_error(std::string(what) + ": " + hipGetErrorString(status));
-}
-
 
 struct DeviceBuffer
 {
@@ -150,13 +144,11 @@ inline migraphx::program compileGraph(const std::filesystem::path& path, const c
 
 }   // namespace detail
 
-inline constexpr size_t imageTokens = vlaConfigs::libero10.imageTokens();
-inline constexpr size_t imageElements = vlaConfigs::libero10.pixelCount();
 inline constexpr size_t stateDim = Gr00tModel::stateDim;
-inline constexpr size_t horizon = vlaConfigs::libero10.actionChunk;
+inline constexpr size_t horizon = xdofConfig.actionChunk;
 inline constexpr size_t actionDim = Gr00tModel::actionDim;
-inline constexpr size_t chunkSize = vlaConfigs::libero10.actionCount();
-inline constexpr size_t steps = vlaConfigs::libero10.denoiseSteps;
+inline constexpr size_t chunkSize = xdofConfig.actionCount();
+inline constexpr size_t steps = xdofConfig.denoiseSteps;
 inline constexpr size_t hidden = 1536;
 inline constexpr size_t kvWidth = 8 * 2 * hidden;
 
@@ -236,31 +228,13 @@ public:
     }
 };
 
-struct StageEvents
-{
-    struct Event
-    {
-        hipEvent_t value{};
-        Event() { hipCheck(hipEventCreate(&value), "hipEventCreate"); }
-        ~Event() { (void)hipEventDestroy(value); }
-        Event(const Event&) = delete;
-        Event& operator=(const Event&) = delete;
-    };
-    Event start, prefilled, done;
-
-    static double elapsed(const Event& first, const Event& last)
-    {
-        float ms;
-        hipCheck(hipEventElapsedTime(&ms, first.value, last.value), "hipEventElapsedTime");
-        return ms;
-    }
-};
-
 class Runtime
 {
     hipStream_t stream_;
-    DeviceBuffer images_{ imageElements * sizeof(float) }, tokens_, state_{ stateDim * sizeof(float) };
-    DeviceBuffer textKv_, imageKv_{ imageTokens * kvWidth * 2 }, encoded_{ hidden * 2 };
+    HipTimer timer_;
+    const size_t imageTokens_;
+    DeviceBuffer images_, tokens_, state_{ stateDim * sizeof(float) };
+    DeviceBuffer textKv_, imageKv_{ imageTokens_ * kvWidth * 2 }, encoded_{ hidden * 2 };
     DeviceBuffer action_{ chunkSize * sizeof(float) }, scratch_{ chunkSize * sizeof(float) };
     DeviceBuffer timesteps_{ steps * sizeof(int32_t) };
     Graph prefill_, step_;
@@ -268,38 +242,45 @@ class Runtime
     std::array<migraphx::program_parameters, steps> stepArgs_;
     std::optional<migraphx::arguments> prefillResult_;
     std::array<std::optional<migraphx::arguments>, steps> stepResults_;
-    size_t tokenCount_;
 
     void* actions(size_t i) const { return i % 2 ? scratch_.data : action_.data; }
 
 public:
-    Runtime(const std::filesystem::path& bundle, size_t count, hipStream_t stream)
+    Runtime(const std::filesystem::path& bundle, const VlaConfig& config, const Inputs& inputs, hipStream_t stream)
     : stream_(stream)
-    , tokens_(count * sizeof(int32_t))
-    , textKv_((count - imageTokens) * kvWidth * 2)
+    , imageTokens_(config.imageTokens())
+    , images_(config.pixelCount() * sizeof(float))
+    , tokens_(inputs.tokens.size() * sizeof(int32_t))
+    , textKv_((inputs.tokens.size() - imageTokens_) * kvWidth * 2)
     , prefill_(
           bundle, "prefill",
           { { "images",
               { migraphx_shape_float_type,
-                { vlaConfigs::libero10.cameras,
-                  Gr00tModel::imageChannels,
-                  vlaConfigs::libero10.imageSize,
-                  vlaConfigs::libero10.imageSize } } },
-            { "tokens", { migraphx_shape_int32_type, { count } } },
+                { config.frames, Gr00tModel::imageChannels, config.imageHeight, config.imageWidth } } },
+            { "tokens", { migraphx_shape_int32_type, { inputs.tokens.size() } } },
             { "state", { migraphx_shape_float_type, { 1, stateDim } } } },
-          { { migraphx_shape_half_type, { count - imageTokens, kvWidth } },
-            { migraphx_shape_half_type, { imageTokens, kvWidth } },
+          { { migraphx_shape_half_type, { inputs.tokens.size() - imageTokens_, kvWidth } },
+            { migraphx_shape_half_type, { imageTokens_, kvWidth } },
             { migraphx_shape_half_type, { 1, hidden } } })
     , step_(
           bundle, "step",
           { { "noise", { migraphx_shape_float_type, { horizon, actionDim } } },
-            { "text", { migraphx_shape_half_type, { count - imageTokens, kvWidth } } },
-            { "image", { migraphx_shape_half_type, { imageTokens, kvWidth } } },
+            { "text", { migraphx_shape_half_type, { inputs.tokens.size() - imageTokens_, kvWidth } } },
+            { "image", { migraphx_shape_half_type, { imageTokens_, kvWidth } } },
             { "encoded", { migraphx_shape_half_type, { 1, hidden } } },
             { "t", { migraphx_shape_int32_type, { 1 } } } },
           { { migraphx_shape_float_type, { horizon, actionDim } } })
-    , tokenCount_(count)
     {
+        hipCheck(
+            hipMemcpy(images_.data, inputs.pixels.data(), config.pixelCount() * sizeof(float), hipMemcpyHostToDevice),
+            "upload images");
+        hipCheck(
+            hipMemcpy(
+                tokens_.data, inputs.tokens.data(), inputs.tokens.size() * sizeof(int32_t), hipMemcpyHostToDevice),
+            "upload tokens");
+        hipCheck(
+            hipMemcpy(state_.data, inputs.state.data(), stateDim * sizeof(float), hipMemcpyHostToDevice),
+            "upload state");
         prefillArgs_ = prefill_.bind(
             { { "images", images_.data }, { "tokens", tokens_.data }, { "state", state_.data } },
             { textKv_.data, imageKv_.data, encoded_.data });
@@ -319,26 +300,19 @@ public:
 
     ~Runtime() { (void)hipStreamSynchronize(stream_); }
 
-    void predict(
-        const float* images, const int32_t* tokens, const float* state, const float* noise, float* out,
-        StageEvents* events = nullptr)
+    VLAStageTimes gpuTimes() const { return timer_.elapsed(); }
+
+    void predict(const float* noise, float* out)
     {
-        auto upload = [&](DeviceBuffer& dst, const void* src, size_t bytes) {
-            hipCheck(hipMemcpyAsync(dst.data, src, bytes, hipMemcpyHostToDevice, stream_), "upload input");
-        };
-        upload(images_, images, imageElements * sizeof(float));
-        upload(tokens_, tokens, tokenCount_ * sizeof(int32_t));
-        upload(state_, state, stateDim * sizeof(float));
-        upload(action_, noise, chunkSize * sizeof(float));
-        if (events)
-            hipCheck(hipEventRecord(events->start.value, stream_), "record prefill start");
+        hipCheck(
+            hipMemcpyAsync(action_.data, noise, chunkSize * sizeof(float), hipMemcpyHostToDevice, stream_),
+            "upload noise");
+        timer_.start(stream_);
         prefillResult_ = prefill_.run(prefillArgs_, stream_);
-        if (events)
-            hipCheck(hipEventRecord(events->prefilled.value, stream_), "record prefill end");
+        timer_.prefilled(stream_);
         for (size_t i = 0; i < steps; ++i)
             stepResults_[i] = step_.run(stepArgs_[i], stream_);
-        if (events)
-            hipCheck(hipEventRecord(events->done.value, stream_), "record denoise end");
+        timer_.done(stream_);
         hipCheck(
             hipMemcpyAsync(out, actions(steps), chunkSize * sizeof(float), hipMemcpyDeviceToHost, stream_),
             "download actions");
@@ -359,4 +333,4 @@ public:
 
 }   // namespace bench::gr00t17
 
-#endif
+#endif   // BENCHMARKS_GR00T17_MIGRAPHX_NET_H

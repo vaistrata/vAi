@@ -2,14 +2,30 @@ cmake_minimum_required(VERSION 3.21)
 
 project(bench-gr00t17)
 
-add_executable(bench-gr00t17-vai vai/bench.cpp)
-target_include_directories(bench-gr00t17-vai PRIVATE ${CMAKE_SOURCE_DIR}/benchmarks/common)
-target_link_libraries(bench-gr00t17-vai PRIVATE vAi)
+set(MODEL_DIR ${CMAKE_SOURCE_DIR}/models/experimental/gr00t17)
+
+add_executable(bench-gr00t17-vai
+    vai/bench.cpp
+)
+target_include_directories(bench-gr00t17-vai PRIVATE
+    ${MODEL_DIR}
+    ${CMAKE_SOURCE_DIR}/benchmarks/common
+)
+target_link_libraries(bench-gr00t17-vai PRIVATE
+    vAi
+)
 add_dependencies(bench-gr00t17-vai production-gr00t17-shaders)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     return()
 endif()
+
+function(bench_gr00t17_configure_target target_name)
+    target_sources(${target_name} PRIVATE ${CMAKE_SOURCE_DIR}/vai/utils/image-processor.cpp)
+    target_include_directories(${target_name} PRIVATE
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/benchmarks/common)
+endfunction()
 
 if(DEFINED ENV{XDG_CACHE_HOME} AND NOT "$ENV{XDG_CACHE_HOME}" STREQUAL "")
     set(_benchCache "$ENV{XDG_CACHE_HOME}/vai")
@@ -49,6 +65,9 @@ if(_edgellmVersion AND NOT _edgellmVersion STREQUAL "0.12.1")
     message(WARNING "[vAi-bench] TensorRT Edge-LLM ${_edgellmVersion} at ${TensorRTEdgeLLM_ROOT} != pinned 0.12.1: "
                     "skipping bench-gr00t17-trt. Run benchmarks/scripts/setup-trt-edge-llm.sh, "
                     "or point TensorRTEdgeLLM_ROOT at the v0.12.1 install it makes.")
+elseif(_edgellmVersion AND NOT EXISTS "${TensorRTEdgeLLM_ROOT}/.vai.patch")
+    message(WARNING "[vAi-bench] Edge-LLM lacks GPU timing support. Run benchmarks/scripts/setup-trt-edge-llm.sh "
+                    "and reconfigure to build bench-gr00t17-trt.")
 elseif(_edgellmVersion AND NOT (CUDAToolkit_FOUND AND TensorRT_INCLUDE_DIR AND TensorRT_LIBRARY))
     message(STATUS "[vAi-bench] TensorRT Edge-LLM found at ${TensorRTEdgeLLM_ROOT}, but not the CUDA toolkit "
                    "or the TensorRT SDK it was built with: skipping bench-gr00t17-trt. "
@@ -73,18 +92,18 @@ elseif(_edgellmVersion)
         trt/bench.cpp
         ${CMAKE_CURRENT_BINARY_DIR}/edgellm-device-link.cu
     )
+    bench_gr00t17_configure_target(bench-gr00t17-trt)
     set_target_properties(bench-gr00t17-trt PROPERTIES
         CUDA_ARCHITECTURES "${_edgellmArch}"
         CUDA_RESOLVE_DEVICE_SYMBOLS ON
         CUDA_RUNTIME_LIBRARY Shared
         CUDA_STANDARD 17)
     target_include_directories(bench-gr00t17-trt PRIVATE
-        ${CMAKE_SOURCE_DIR}
-        ${CMAKE_SOURCE_DIR}/benchmarks/common
         ${TensorRTEdgeLLM_ROOT}/include
         ${TensorRTEdgeLLM_ROOT}/include/tensorrt_edgellm
         ${TensorRT_INCLUDE_DIR})
     target_compile_definitions(bench-gr00t17-trt PRIVATE
+        STB_IMAGE_STATIC
         VAI_EDGELLM_PLUGIN_PATH="${TensorRTEdgeLLM_ROOT}/lib/libNvInfer_edgellm_plugin.so"
     )
     target_link_libraries(bench-gr00t17-trt PRIVATE
@@ -165,8 +184,10 @@ endif()
 
 message(STATUS "[vAi-bench] MIGraphX found: ${migraphx_DIR} (${_migraphxVersion}), GEMM through ${MIGRAPHX_GEMM_PROVIDER}")
 
-add_executable(bench-gr00t17-migraphx migraphx/bench.cpp)
-target_include_directories(bench-gr00t17-migraphx PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/benchmarks/common")
+add_executable(bench-gr00t17-migraphx
+    migraphx/bench.cpp
+)
+bench_gr00t17_configure_target(bench-gr00t17-migraphx)
 target_link_libraries(bench-gr00t17-migraphx PRIVATE migraphx::c)
 get_filename_component(_migraphxLibDir "${migraphx_DIR}/../.." ABSOLUTE)
 if(EXISTS "${_migraphxLibDir}/libamdhip64.so.7" AND TARGET hip::amdhip64)
