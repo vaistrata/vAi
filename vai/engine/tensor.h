@@ -471,6 +471,7 @@ inline auto Tensor::split(Ts... offsets) const
     static_assert((std::conjunction_v<std::is_integral<Ts>...>), "All offsets must be integral types");
     VAI_ASSERT(data_ && !data_->hostData_.empty());
     VAI_ASSERT(!shape_.empty());
+    VAI_ASSERT(scaleOffset_ == 0);   // a view's host data is its parent's
 
     constexpr size_t count = sizeof...(Ts) + 1;
     const uint32_t bounds[count] = { static_cast<uint32_t>(offsets)..., shape_[0] };
@@ -493,8 +494,8 @@ inline auto Tensor::split(Ts... offsets) const
             HostBuffer& piece = parts[i].data_->hostData_;
             const size_t n = parts[i].numElements(), first = begin * (numElements() / shape_[0]);
             const uint32_t bits = quantBits(dtype());
-            const char* quants = data_->hostData_.data() + byteOffset() + first * bits / 8;
-            const char* scales = data_->hostData_.data() + scaleByteOffset() + first / quantizeBlock * 2;
+            const char* quants = data_->hostData_.data() + first * bits / 8;
+            const char* scales = data_->hostData_.data() + numElements() * bits / 8 + first / quantizeBlock * 2;
             piece.resize(parts[i].numBytes());
             copyQuantized(bits, quants, scales, piece.data(), piece.data() + parts[i].scaleByteOffset(), n);
         }
@@ -522,6 +523,7 @@ inline Tensor Tensor::concat(const Ts&... others) const
     for (const Tensor* p : parts)
     {
         VAI_ASSERT(p->data_ && !p->data_->hostData_.empty());
+        VAI_ASSERT(p->scaleOffset_ == 0);   // a view's host data is its parent's
         VAI_ASSERT(p->data_->dtype_ == data_->dtype_);
         VAI_ASSERT(p->shape_.size() == shape_.size());
         for (size_t d = 1; d < shape_.size(); ++d)   // only the leading axis adds up
@@ -543,7 +545,7 @@ inline Tensor Tensor::concat(const Ts&... others) const
         {
             const size_t n = p->numElements();
             const char* host = p->data_->hostData_.data();
-            copyQuantized(bits, host + p->byteOffset(), host + p->scaleByteOffset(), quants, scales, n);
+            copyQuantized(bits, host, host + n * bits / 8, quants, scales, n);
             quants += n * bits / 8;
             scales += n / quantizeBlock * 2;
         }
