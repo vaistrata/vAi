@@ -24,18 +24,21 @@ namespace model::production::llama3::meta {
 inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 {
     // Weights load at the net's wDefaultDtype, norm coefficients at Fp32.
-    const vai::Dtype wDt = net.config().wDefaultDtype;
     const vai::Dtype normDt = vai::Dtype::Fp32;
+    // A weight the checkpoint stores quantized loads as the dtype it is stored as.
+    auto wDt = [&](const std::string& wKey) {
+        return ckpt[wKey].storedQuantized() ? vai::dtypeFromRef(ckpt[wKey]) : net.config().wDefaultDtype;
+    };
 
     // Each tensor is loaded at the dtype declared by its owning node.
     auto loadLin = [&](auto& lin, const std::string& wKey) {
         // Llama3 linear layers carry no bias: the "bias" slot stays empty.
-        lin["weight"] = vai::Tensor(ckpt[wKey], wDt);
+        lin["weight"] = vai::Tensor(ckpt[wKey], wDt(wKey));
     };
     auto loadRMSNorm = [&](auto& rn, const std::string& wKey) { rn["scale"] = vai::Tensor(ckpt[wKey], normDt); };
 
     // Token embedding
-    net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], wDt);
+    net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], wDt("model.embed_tokens.weight"));
 
     // Transformer blocks
     for (uint32_t i = 0; i < net.modelCfg.trf.nBlocks; ++i)
@@ -49,18 +52,16 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
         // Self attention projections (no bias in Llama3). Q, K and V are one
         // projection here, their rows stacked in that order.
+        const std::string q = prefix + "self_attn.q_proj.weight";
         block.mhAttn.projQKV["weight"] = vai::concat(
-            { ckpt[prefix + "self_attn.q_proj.weight"],
-              ckpt[prefix + "self_attn.k_proj.weight"],
-              ckpt[prefix + "self_attn.v_proj.weight"] },
-            wDt);
+            { ckpt[q], ckpt[prefix + "self_attn.k_proj.weight"], ckpt[prefix + "self_attn.v_proj.weight"] }, wDt(q));
         loadLin(block.mhAttn.projOut, prefix + "self_attn.o_proj.weight");
 
         // FFN projections (SwiGLU). gate and value are one projection here, so
         // their rows are stacked — gate first, the half GatedMul activates.
         {
-            block.ffn.gateValue["weight"] =
-                vai::concat({ ckpt[prefix + "mlp.gate_proj.weight"], ckpt[prefix + "mlp.up_proj.weight"] }, wDt);
+            const std::string gate = prefix + "mlp.gate_proj.weight";
+            block.ffn.gateValue["weight"] = vai::concat({ ckpt[gate], ckpt[prefix + "mlp.up_proj.weight"] }, wDt(gate));
         }
         loadLin(block.ffn.out, prefix + "mlp.down_proj.weight");
     }

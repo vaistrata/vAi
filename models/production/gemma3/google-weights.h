@@ -32,8 +32,11 @@ namespace model::production::gemma3::google {
 inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 {
     // Weights load at the net's wDefaultDtype, norm coefficients at Fp32.
-    const vai::Dtype wDt = net.config().wDefaultDtype;
     const vai::Dtype normDt = vai::Dtype::Fp32;
+    // A weight the checkpoint stores quantized loads as the dtype it is stored as.
+    auto wDt = [&](const std::string& wKey) {
+        return ckpt[wKey].storedQuantized() ? vai::dtypeFromRef(ckpt[wKey]) : net.config().wDefaultDtype;
+    };
 
     const bool hasVision = net.modelCfg.vision.has_value();
 
@@ -46,12 +49,12 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
     // Each tensor is loaded at the dtype declared by its owning node.
     auto loadLin = [&](auto& lin, const std::string& prefix) {
-        lin["weight"] = vai::Tensor(ckpt[prefix + ".weight"], wDt);
-        lin["bias"] = vai::Tensor(ckpt[prefix + ".bias"], wDt);
+        lin["weight"] = vai::Tensor(ckpt[prefix + ".weight"], wDt(prefix + ".weight"));
+        lin["bias"] = vai::Tensor(ckpt[prefix + ".bias"], wDt(prefix + ".bias"));
     };
     // Gemma's projections carry no bias: the "bias" slot stays empty.
     auto loadLinNoBias = [&](auto& lin, const std::string& prefix) {
-        lin["weight"] = vai::Tensor(ckpt[prefix + ".weight"], wDt);
+        lin["weight"] = vai::Tensor(ckpt[prefix + ".weight"], wDt(prefix + ".weight"));
     };
     auto loadLayerNorm = [&](auto& ln, const std::string& prefix) {
         ln["scale"] = vai::Tensor(ckpt[prefix + ".weight"], normDt);
@@ -85,14 +88,12 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         {
             auto& patch = vision.patchEmbed;
 
-            patch.project["weight"] =
-                vai::Tensor(ckpt[visionRoot + "embeddings.patch_embedding.weight"], wDt)
-                    .reshape({ cfg.embedDim, patch.K });
+            const std::string patchKey = visionRoot + "embeddings.patch_embedding.weight";
+            patch.project["weight"] = vai::Tensor(ckpt[patchKey], wDt(patchKey)).reshape({ cfg.embedDim, patch.K });
 
-            patch.project["bias"] = vai::sum(
-                ckpt[visionRoot + "embeddings.position_embedding.weight"],
-                ckpt[visionRoot + "embeddings.patch_embedding.bias"],
-                wDt);
+            const std::string positionKey = visionRoot + "embeddings.position_embedding.weight";
+            patch.project["bias"] =
+                vai::sum(ckpt[positionKey], ckpt[visionRoot + "embeddings.patch_embedding.bias"], wDt(positionKey));
         }
 
         // Vision encoder blocks
@@ -105,11 +106,12 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             loadLayerNorm(block.norm1, prefix + "layer_norm1");
             loadLayerNorm(block.norm2, prefix + "layer_norm2");
             for (const char* param : { "weight", "bias" })
+            {
+                const std::string q = prefix + "self_attn.q_proj." + param;
                 block.mhAttn.projQKV[param] = vai::concat(
-                    { ckpt[prefix + "self_attn.q_proj." + param],
-                      ckpt[prefix + "self_attn.k_proj." + param],
-                      ckpt[prefix + "self_attn.v_proj." + param] },
-                    wDt);
+                    { ckpt[q], ckpt[prefix + "self_attn.k_proj." + param], ckpt[prefix + "self_attn.v_proj." + param] },
+                    wDt(q));
+            }
             loadLin(block.mhAttn.projOut, prefix + "self_attn.out_proj");
             loadLin(block.ffn.fc1, prefix + "mlp.fc1");
             loadLin(block.ffn.fc2, prefix + "mlp.fc2");
@@ -123,14 +125,15 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         loadRMSNorm(vision.connector.tokenNorm, "multi_modal_projector.mm_soft_emb_norm.weight");
         // Multimodal projector
         {
-            vision.connector.projector["weight"] =
-                vai::Tensor(ckpt["multi_modal_projector.mm_input_projection_weight"], wDt).permute(1, 0);
+            const std::string wKey = "multi_modal_projector.mm_input_projection_weight";
+            vision.connector.projector["weight"] = vai::Tensor(ckpt[wKey], wDt(wKey)).permute(1, 0);
         }
     }
 
     // Token embedding
     {
-        net.embedding["weight"] = vai::Tensor(ckpt[textRoot + "embed_tokens.weight"], wDt);
+        const std::string wKey = textRoot + "embed_tokens.weight";
+        net.embedding["weight"] = vai::Tensor(ckpt[wKey], wDt(wKey));
     }
 
     // Decoder blocks
@@ -147,11 +150,9 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
         // Self attention projections. Q, K and V are one projection here, their
         // rows stacked in that order.
+        const std::string q = prefix + "self_attn.q_proj.weight";
         block.mhAttn.projQKV["weight"] = vai::concat(
-            { ckpt[prefix + "self_attn.q_proj.weight"],
-              ckpt[prefix + "self_attn.k_proj.weight"],
-              ckpt[prefix + "self_attn.v_proj.weight"] },
-            wDt);
+            { ckpt[q], ckpt[prefix + "self_attn.k_proj.weight"], ckpt[prefix + "self_attn.v_proj.weight"] }, wDt(q));
         loadLinNoBias(block.mhAttn.projOut, prefix + "self_attn.o_proj");
 
         // One QK norm over Q's heads then K's, a scale row for each head: q_norm's
@@ -174,8 +175,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         // gate and value are represented as one projection internally, so the
         // checkpoint tensors are stacked row-wise: gate first, then up/value.
         {
-            block.ffn.gateValue["weight"] =
-                vai::concat({ ckpt[prefix + "mlp.gate_proj.weight"], ckpt[prefix + "mlp.up_proj.weight"] }, wDt);
+            const std::string gate = prefix + "mlp.gate_proj.weight";
+            block.ffn.gateValue["weight"] = vai::concat({ ckpt[gate], ckpt[prefix + "mlp.up_proj.weight"] }, wDt(gate));
         }
         loadLinNoBias(block.ffn.out, prefix + "mlp.down_proj");
     }
