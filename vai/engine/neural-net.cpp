@@ -183,8 +183,8 @@ NeuralNet::NeuralNet(const NeuralNetConfig& config)
 
     timeline_ = device_.createTimelineSemaphore();
 
-    VAI_ASSERT(config_.wDefaultDtype != Dtype::None && !isQuantized(config_.wDefaultDtype));
-    VAI_ASSERT(config_.oDefaultDtype != Dtype::None && !isQuantized(config_.oDefaultDtype));
+    VAI_ASSERT(config_.wDefaultDtype != Dtype::None && !isQuantDtype(config_.wDefaultDtype));
+    VAI_ASSERT(config_.oDefaultDtype != Dtype::None && !isQuantDtype(config_.oDefaultDtype));
 }
 
 const std::string& NeuralNet::profileTagOf(const Node* node) const
@@ -465,7 +465,7 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
                     Tensor* dst = (dstIt == destinations.end()) ? nullptr : dstIt->second;
 
                     if (dst && dst->gpuBufferBound() && dst->dtype() == tensor.dtype() &&
-                        (dst->baseOffset() == 0 || !isQuantized(dst->dtype())) &&
+                        (dst->baseOffset() == 0 || !isQuantDtype(dst->dtype())) &&
                         dst->byteOffset() % device_.minStorageBufferOffsetAlignment() == 0 &&
                         dst->byteOffset() + byteSize <= dst->buffer().buffer.size())
                     {

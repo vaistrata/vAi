@@ -90,7 +90,7 @@ nb::dlpack::dtype npDtypeOf(vai::Dtype dt)
 // the operations that reorder its elements or read them as values.
 void refuseQuantized(const vai::Tensor& t, const char* where, const char* why)
 {
-    if (vai::isQuantized(t.dtype()))
+    if (vai::isQuantDtype(t.dtype()))
         throw nb::value_error((std::string(where) + ": a " + vaiName(t.dtype()) + " tensor " + why).c_str());
 }
 
@@ -159,7 +159,7 @@ void ingestFloats(vai::Tensor& dst, const NpAny& array, const char* where)
     }
     catch (const std::runtime_error&)
     {
-        if (!vai::isQuantized(dst.dtype()))
+        if (!vai::isQuantDtype(dst.dtype()))
             throw;
         throw nb::value_error(
             (std::string(where) + ": the array has a NaN or an infinity, which a quantized dtype cannot hold").c_str());

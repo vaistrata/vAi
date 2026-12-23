@@ -18,7 +18,7 @@
 
  - O [M, N] (dtypeO), I [M, K] (dtypeI), W [N, K] (dtypeW) and bias (dtypeBias) are
    fp32 or fp16 via same-binding buffer aliases; accumulation is fp32.
- - A quantized W (IS_QUANTIZED(quantize)): a K_PER_ITER chunk takes its block's
+ - A quantized W (IS_QUANT_DTYPE(quantize)): a K_PER_ITER chunk takes its block's
    scale (quantize_io.h). Always aligned (K % 32 == 0); the host picks wgN.
  - bias (dtypeBias) and scale (dtypeScale) are [N] or [M, N]; shift (dtypeO) is
    [M, N]. A [M, N] operand may be shorter rows that repeat over M
@@ -65,7 +65,7 @@ layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 1;  // 1: K % K_PER_I
 layout(constant_id = SPEC_ID_QUANTIZE) const uint quantize = DTYPE_NONE;  // W's quantized dtype (DTYPE_NONE: float)
 
 const uint LAYOUT_ROWS = 0u, LAYOUT_FRAGMENTS = 1u, LAYOUT_PERMUTE_N = 2u;
-const uint K_PER_ITER = IS_QUANTIZED(quantize) ? 8u : 4u;   // k elements per thread per iteration: four floats or eight quants
+const uint K_PER_ITER = IS_QUANT_DTYPE(quantize) ? 8u : 4u;   // k elements per thread per iteration: four floats or eight quants
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32  { float bO_f32[]; };
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F16  { float16_t bO_f16[]; };
@@ -97,7 +97,7 @@ layout(push_constant) uniform PushConstants {
 
 float readI(uint i)    { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
 vec4  readI4(uint i4)  { return (dtypeI == DTYPE_F32) ? bI_4f32[i4] : vec4(bI_4f16[i4]); }
-float readWScale(uint e) { return IS_QUANTIZED(quantize) ? float(bW_f16[SCALE_INDEX(bW_f16, N, K, e)]) : 1.0; }
+float readWScale(uint e) { return IS_QUANT_DTYPE(quantize) ? float(bW_f16[SCALE_INDEX(bW_f16, N, K, e)]) : 1.0; }
 
 float readW(uint i)    { return (dtypeW == DTYPE_F32) ? bW_f32[i] : float(bW_f16[i]); }
 vec4  readW4(uint i4)  { return (dtypeW == DTYPE_F32) ? bW_4f32[i4] : vec4(bW_4f16[i4]); }

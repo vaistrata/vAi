@@ -50,7 +50,7 @@ void main()
     // What a row holds, one invocation each: K elements, or a quantized W's words of
     // quants and then its scales.
     const uint rowWords = K / (dtypeW == DTYPE_Q4 ? 8u : 4u), rowScales = K / QUANTIZE_BLOCK;
-    const uint rowLen = IS_QUANTIZED(dtypeW) ? rowWords + rowScales : K;
+    const uint rowLen = IS_QUANT_DTYPE(dtypeW) ? rowWords + rowScales : K;
     if (e >= N * rowLen) return;
 
     const uint n = e / rowLen, k = e % rowLen, H = N / 2u, G = gluBlock;

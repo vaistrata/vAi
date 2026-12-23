@@ -435,8 +435,8 @@ private:
     // An AMD slot packed as Kn has no slab reader: its small batches run the KN tile.
     bool useSlabPath(uint32_t M) const
     {
-        return M <= 8u && !intel_ && (!xe3_ || (isQuantized(quantDtype_) && M == 1u)) && (!config_.glu || gluSlabOk_) &&
-               !(amd_ && weightLayoutAmd() == WeightLayout::Kn);
+        return M <= 8u && !intel_ && (!xe3_ || (isQuantDtype(quantDtype_) && M == 1u)) &&
+               (!config_.glu || gluSlabOk_) && !(amd_ && weightLayoutAmd() == WeightLayout::Kn);
     }
 
     // The epilogue: O = scale * activation(C + bias) + shift (or the GLU, with
@@ -2406,7 +2406,7 @@ inline Linear::PipeParamsTile amdHaloLinearTile(
     const uint32_t cores = device.computeBlockCount();
     const bool io16 = iDtype == Dtype::Fp16 && oDtype == Dtype::Fp16;
     const AmdHaloPick pick = amdHaloPick(M, N, K, accF16, io16, t, device);
-    if (pick.wgM != 0u && !isQuantized(wDtype))
+    if (pick.wgM != 0u && !isQuantDtype(wDtype))
     {
         t.wgM = pick.wgM;
         t.wgN = pick.wgN;
@@ -2805,7 +2805,7 @@ inline bool intelBlock2dDriver()
 // A quantized W needs K in whole 128s (4 scales a load).
 inline bool useXe3Cm(eva::Device device, Dtype iDtype, Dtype wDtype, uint32_t K)
 {
-    const bool weightOk = isQuantized(wDtype) ? K % 128u == 0u : wDtype == Dtype::Fp16 && K % 16u == 0u;
+    const bool weightOk = isQuantDtype(wDtype) ? K % 128u == 0u : wDtype == Dtype::Fp16 && K % 16u == 0u;
     return device.vendorID() == eva::VENDOR_ID::INTEL && device.architectureID() == eva::Architecture::INTEL_XE3 &&
            ggmlCoopmatShape(device).valid() && intelBlock2dDriver() &&
            (iDtype == Dtype::Fp16 || iDtype == Dtype::Fp32) && weightOk;
@@ -3109,7 +3109,7 @@ inline uint32_t otherLinearSlabWgSize(uint32_t K, uint32_t N, uint32_t sgSize, e
 // subgroups); under it the float kernels take a quantized W.
 inline bool useIntegerDot(eva::Device device, Dtype quantDtype, uint32_t M, uint32_t K)
 {
-    VAI_ASSERT(isQuantized(quantDtype));
+    VAI_ASSERT(isQuantDtype(quantDtype));
 
     if (!device.supportsDot4x8PackedSignedAccelerated() || device.subgroupSize() < 8u)
         return false;
@@ -3134,7 +3134,7 @@ inline bool useIntegerDot(eva::Device device, Dtype quantDtype, uint32_t M, uint
 // wgN when the float slab (linear-slab) reads a quantized W: twice the rows for a Qint4 one.
 inline uint32_t quantSlabWgN(eva::Device device, Dtype quantDtype)
 {
-    VAI_ASSERT(isQuantized(quantDtype));
+    VAI_ASSERT(isQuantDtype(quantDtype));
 
     const uint32_t rows = quantDtype == Dtype::Qint8 ? 1u : 2u;
     if (device.vendorID() == eva::VENDOR_ID::INTEL)
@@ -3225,7 +3225,7 @@ inline uint32_t Linear::slabWgN(uint32_t M)
     // Under the GLU a workgroup takes gate rows with their up rows: an even count.
     if (intDot_)
         return config_.glu ? std::max(2u, intDotSlabWgN(device(), M)) : intDotSlabWgN(device(), M);
-    if (isQuantized(quantDtype_))
+    if (isQuantDtype(quantDtype_))
         return config_.glu ? 2u : quantSlabWgN(device(), quantDtype_);
     return ((*this)["weight"].dtype() == Dtype::Fp16) ? 2u : 1u;   // fp16 W pairs N positions
 }
@@ -3429,7 +3429,7 @@ inline void Linear::permuteGluRows(uint32_t G)
     VAI_ASSERT(weight.isShapeOf(N, K) && (N / 2u) % G == 0u);
     // AMD stores a gate row and its up row together. The shape distinguishes them from new checkpoint rows;
     // a quantized W stays [N, K].
-    const bool pairShape = amd_ && !isQuantized(weight.dtype());
+    const bool pairShape = amd_ && !isQuantDtype(weight.dtype());
     Tensor permuted(pairShape ? std::vector{ N / 2u, 2u, K } : weight.shape(), weight.dtype());
     permuted.bindBuffer(bufferPool().requestBuffer(
         eva::BUFFER_USAGE::STORAGE_BUFFER | eva::BUFFER_USAGE::TRANSFER_DST,
@@ -3443,7 +3443,7 @@ inline void Linear::permuteGluRows(uint32_t G)
     // One invocation per element; for a quantized W, per word of quants and per scale.
     const Dtype wDtype = weight.dtype();
     const uint32_t units =
-        isQuantized(wDtype) ? N * K / (wDtype == Dtype::Qint8 ? 4u : 8u) + N * K / quantizeBlock : N * K;
+        isQuantDtype(wDtype) ? N * K / (wDtype == Dtype::Qint8 ? 4u : 8u) + N * K / quantizeBlock : N * K;
     const uint32_t groups = CEIL_DIV(units, 256u), maxX = device().maxComputeWorkGroupCount()[0];
     const uint32_t gy = CEIL_DIV(groups, maxX), gx = CEIL_DIV(groups, gy);
     const uint32_t constants[] = { N, K, G };
@@ -3487,7 +3487,7 @@ inline void Linear::prepare()
     const Dtype wDtype = wTen.dtype();   // packing keeps it (only fp16 is packed)
     const Dtype accDtype = accDtype_;
 
-    const bool quant = isQuantized(wDtype);
+    const bool quant = isQuantDtype(wDtype);
     quantDtype_ = quant ? wDtype : Dtype::None;
     intDot_ = false;
 

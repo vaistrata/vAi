@@ -237,7 +237,7 @@ void convertDtype(const void* src, Dtype srcDtype,
         return;
     }
 
-    if (isQuantized(dstDtype))
+    if (isQuantDtype(dstDtype))
     {
         VAI_ASSERT(srcDtype == Dtype::Fp32 || srcDtype == Dtype::Fp16);
         if (srcDtype == Dtype::Fp32)
@@ -252,7 +252,7 @@ void convertDtype(const void* src, Dtype srcDtype,
     auto dF = static_cast<float*>(dst);
     auto dU = static_cast<uint16_t*>(dst);
 
-    VAI_ASSERT(!isQuantized(srcDtype) && "convertDtype: a quantized dtype does not convert back");
+    VAI_ASSERT(!isQuantDtype(srcDtype) && "convertDtype: a quantized dtype does not convert back");
     constexpr auto K = [](Dtype s, Dtype d) { return (unsigned(s) << 2) | unsigned(d); };
     using D = Dtype;
     switch (K(srcDtype, dstDtype))
@@ -281,49 +281,23 @@ static void convertStored(const char* src, const std::string& storedType, char* 
 }
 
 
-// The 16-bit formats are widened to fp32 a piece at a time, so the piece stays
-// in cache. Returns false if a value is not finite.
-static bool quantizeStored(
-    const char* src, const std::string& storedType, char* dst, Dtype dstDtype, size_t total, size_t first, size_t count)
-{
-    const uint32_t bits = quantBits(dstDtype);
-    if (storedType == "F32")
-        return quantizeBlocks(bits, reinterpret_cast<const float*>(src), count, dst, total, first);
-
-    constexpr size_t piece = 8192;
-    float wide[piece];
-    bool finite = true;
-    for (size_t e = 0; e < count; e += piece)
-    {
-        const size_t m = std::min(piece, count - e);
-        convertStored(src + e * sizeof(uint16_t), storedType, reinterpret_cast<char*>(wide), Dtype::Fp32, m);
-        finite &= quantizeBlocks(bits, wide, m, dst, total, first + e);
-    }
-    return finite;
-}
-
-
 // Reads srcBytes of ref from byteOffset into dst as dstDtype. Worker threads take
 // parts of it in turn and each converts the part it just read, so the drive keeps
 // several reads in flight and conversion runs while other parts are being read.
 // The per-worker staging buffers belong to the calling thread and are reused
 // across loads, so their pages fault in once.
-// dst holds `total` elements (0: this load's); the load fills them from `first`.
 static void loadInto(
     const SafetensorRef& ref, size_t byteOffset, size_t srcBytes, const std::string& storedType, char* dst,
-    Dtype dstDtype, size_t total = 0, size_t first = 0)
+    Dtype dstDtype)
 {
     constexpr size_t kPartBytes = size_t(8) << 20;
     constexpr unsigned kWorkers = 8;
 
-    const bool quant = isQuantized(dstDtype);
-    const bool same = !quant && storedType != "BF16" && dtypeFromString(storedType) == dstDtype;
+    VAI_ASSERT(!isQuantDtype(dstDtype));   // a load does not quantize
+
+    const bool same = storedType != "BF16" && dtypeFromString(storedType) == dstDtype;
     const size_t srcElem = (storedType == "BF16") ? 2 : bytesPerElement(dtypeFromString(storedType));
     const size_t dstElem = bytesPerElement(dstDtype);
-    if (total == 0)
-        total = srcBytes / srcElem;
-    if (!quant)
-        dst += first * dstElem;   // a float load starts here; a quantized one is placed by `first`
     const size_t parts = (srcBytes + kPartBytes - 1) / kPartBytes;
     const unsigned workers = unsigned(std::min<size_t>(kWorkers, parts));
 
@@ -337,7 +311,6 @@ static void loadInto(
     }
 
     std::atomic<size_t> next{0};
-    std::atomic<bool> finite{ true };
     auto work = [&](unsigned w)
     {
         for (size_t i; (i = next++) < parts;)
@@ -349,13 +322,7 @@ static void loadInto(
             else
             {
                 ref.readInto(buf[w], byteOffset + pos, n);
-                if (quant)
-                {
-                    if (!quantizeStored(buf[w], storedType, dst, dstDtype, total, first + pos / srcElem, n / srcElem))
-                        finite = false;
-                }
-                else
-                    convertStored(buf[w], storedType, dst + pos / srcElem * dstElem, dstDtype, n / srcElem);
+                convertStored(buf[w], storedType, dst + pos / srcElem * dstElem, dstDtype, n / srcElem);
             }
         }
     };
@@ -366,9 +333,6 @@ static void loadInto(
     work(0);
     for (std::thread& t : threads)
         t.join();
-
-    if (!finite)
-        throw std::runtime_error(ref.key + ": a weight is not finite");
 }
 
 
@@ -376,8 +340,6 @@ Tensor::Tensor(const SafetensorRef& ref, Dtype targetDtype)
 : data_(std::make_shared<TensorData>(targetDtype==Dtype::None ? dtypeFromString(ref.getDataType()) : targetDtype))
 {
     shape_ = ref.getShape();
-    if (isQuantized(dtype()) && (shape_.size() != 2 || shape_[1] % quantizeBlock != 0))
-        data_ = std::make_shared<TensorData>(Dtype::Fp16);   // what a quantized dtype cannot hold
 
     const std::string storedType = ref.getDataType();
     const size_t count    = numElements();
@@ -425,21 +387,17 @@ Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype)
         sizes.push_back(ref.byteSize());
     }
 
-    if (isQuantized(targetDtype) && (shape.size() != 2 || shape[1] % quantizeBlock != 0))
-        targetDtype = Dtype::Fp16;   // what a quantized dtype cannot hold
-
     Tensor out(shape, targetDtype);
     HostBuffer& host = out.data_->hostData_;
     host.resize(out.numBytes());
 
     // Each part lands at its own offset of the one buffer.
     const size_t srcElem = (storedType == "BF16") ? 2 : bytesPerElement(dtypeFromString(storedType));
-    const size_t total = out.numElements();
     size_t first = 0;
     size_t i = 0;
     for (const SafetensorRef& ref : refs)
     {
-        loadInto(ref, 0, sizes[i], storedType, host.data(), targetDtype, total, first);
+        loadInto(ref, 0, sizes[i], storedType, host.data() + first * bytesPerElement(targetDtype), targetDtype);
         first += sizes[i++] / srcElem;
     }
 
@@ -462,8 +420,6 @@ Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targe
     const size_t srcBytes  = size_t(end - begin) * rowBytes;
 
     shape[0] = end - begin;
-    if (isQuantized(targetDtype) && (shape.size() != 2 || shape[1] % quantizeBlock != 0))
-        targetDtype = Dtype::Fp16;   // what a quantized dtype cannot hold
 
     Tensor out(shape, targetDtype);
     HostBuffer& host = out.data_->hostData_;
@@ -476,7 +432,7 @@ Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targe
 
 Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype)
 {
-    VAI_ASSERT(targetDtype != Dtype::None);
+    VAI_ASSERT(targetDtype != Dtype::None && !isQuantDtype(targetDtype));
 
     Tensor ta(a, Dtype::Fp32);
     Tensor tb(b, Dtype::Fp32);
@@ -545,9 +501,6 @@ Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype)
     if (out == pa && targetDtype == Dtype::Fp32)
         return ta.reshape(shape);
 
-    if (isQuantized(targetDtype) && (shape.size() != 2 || shape[1] % quantizeBlock != 0))
-        targetDtype = Dtype::Fp16;   // what a quantized dtype cannot hold
-
     Tensor result(shape, targetDtype);
     result.data_->hostData_.resize(result.numBytes());
     convertDtype(out, Dtype::Fp32, result.data_->hostData_.data(), targetDtype, count);
@@ -558,8 +511,8 @@ Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype)
 Tensor convert(const Tensor& src, Dtype dtype)
 {
     VAI_ASSERT(src.hasHostData());   // an uploaded tensor's host data is gone
-    VAI_ASSERT(src.baseOffset_ == 0 && src.scaleOffset_ == 0 && !isQuantized(src.dtype()));
-    if (isQuantized(dtype) && (src.shape_.size() != 2 || src.shape_[1] % quantizeBlock != 0))
+    VAI_ASSERT(src.baseOffset_ == 0 && src.scaleOffset_ == 0 && !isQuantDtype(src.dtype()));
+    if (isQuantDtype(dtype) && (src.shape_.size() != 2 || src.shape_[1] % quantizeBlock != 0))
         dtype = Dtype::Fp16;   // what a quantized dtype cannot hold
     if (src.dtype() == dtype)
         return src;
@@ -588,7 +541,7 @@ Tensor& Tensor::setFloats(std::vector<float>&& inData)
 Tensor& Tensor::setFloats(const float* inData)
 {
     VAI_ASSERT(validShape() && baseOffset_ == 0 && scaleOffset_ == 0);
-    VAI_ASSERT(!isQuantized(data_->dtype_) || (shape_.size() == 2 && shape_[1] % quantizeBlock == 0));
+    VAI_ASSERT(!isQuantDtype(data_->dtype_) || (shape_.size() == 2 && shape_[1] % quantizeBlock == 0));
     const size_t count = numElements();
 
     data_->lastSubmission_ = {nullptr, 0};

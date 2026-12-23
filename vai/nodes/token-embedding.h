@@ -77,12 +77,12 @@ inline void TokenEmbedding::prepare()
     VAI_ASSERT(inTen.validShape());
     VAI_ASSERT(wTen.isShapeOf(config_.vocabSize, config_.embedDim));
 
-    const bool quant = isQuantized(wTen.dtype());
+    const bool quant = isQuantDtype(wTen.dtype());
     Dtype wDtype = wTen.dtype();   // a quantized W alone leaves dtypeW unread
     if (config_.posTableSize)
     {
         const Tensor& posWTen = (*this)["posWeight"];
-        VAI_ASSERT(!isQuantized(posWTen.dtype()));
+        VAI_ASSERT(!isQuantDtype(posWTen.dtype()));
         VAI_ASSERT(quant || posWTen.dtype() == wTen.dtype());
         VAI_ASSERT(posWTen.isShapeOf(config_.posTableSize, config_.embedDim));
         wDtype = posWTen.dtype();

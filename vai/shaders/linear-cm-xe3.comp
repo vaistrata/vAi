@@ -205,7 +205,7 @@ void main()
     // Element r of accumulator tile t, as float.
     #define ACC(t, r) ((accF16 == 0u) ? acc[t][r] : MAT_C(acc16[t])[r])
 
-    if (IS_QUANTIZED(quantize))
+    if (IS_QUANT_DTYPE(quantize))
         [[unroll]] for (uint j = 0; j < uN; j++)
             quantScalesAt[j] = 0xFFFFFFFFu;
 
@@ -214,7 +214,7 @@ void main()
     {                                                                                               \
         MAT_B b[uN];                                                                                \
         [[unroll]] for (uint j = 0; j < uN; j++)                                                    \
-            if (IS_QUANTIZED(quantize))                                                             \
+            if (IS_QUANT_DTYPE(quantize))                                                             \
                 loadQuantB(b[j], j, n0 + j * TN + lane, kb);                                        \
             else if (wNk == 0u)                                                                     \
                 coopMatLoad(b[j], bW, (wRow0 + (kb)) * ldnW + (n0 + j * TN), ldnW, gl_CooperativeMatrixLayoutRowMajor); \
@@ -242,7 +242,7 @@ void main()
     // (k) x the workgroup's outputs.
     const uint PF_K = (CHUNK + 31u) / 32u, PF_RM = (SG_TILE_M + 31u) / 32u;
     const uint PF_A = (skew == 0u ? (WG_TILE_M + 31u) / 32u : wgSgM * PF_RM) * PF_K;
-    const uint PF_B = IS_QUANTIZED(quantize) ? 0u : ((WG_TILE_N + 31u) / 32u) * PF_K;
+    const uint PF_B = IS_QUANT_DTYPE(quantize) ? 0u : ((WG_TILE_N + 31u) / 32u) * PF_K;
     const uint NSG = wgSgM * wgSgN, PF_TRIPS = (PF_A + PF_B + NSG - 1u) / NSG;
 
     if (bar == 1u)
