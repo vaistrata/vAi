@@ -199,6 +199,8 @@ public:
         vai::Dtype iDtype = vai::Dtype::None;    // Q
         vai::Dtype kvDtype = vai::Dtype::None;   // K / V
         bool hasKeyCount = false;                // the keys are K / V's first keyCount rows (spec 15)
+        uint32_t kvStride = 0;                   // token-major K / V: elements from one row to the next, 0 head-first (spec 26)
+        uint32_t kOffset = 0, vOffset = 0;       // token-major K / V: elements to K's and V's first heads (spec 22 / 23)
 
         bool valid() const { return wgSize != 0; }
         bool operator==(const PipeParamsFA&) const = default;
@@ -297,6 +299,7 @@ private:
     uint32_t xe3PerChunk_ = 0;   // tokens (one group) or groups a chunk of S / P holds
     bool xe3CopyQ_ = false;      // the products read Q's packed, padded copy (xe3Q)
     bool xe3CopyK_ = false;      // ... and K's (xe3Kt)
+    bool xe3KInPlaceTm_ = false; // Q K^T reads token-major K in place (no copy), product g = (sequence, KV head)
     // One pass (attention-cm-xe3) in place of the three, where the rows fill the GPU.
     bool xe3OnePass_ = false;
     uint32_t xe3Subgroups_ = 0, xe3KeyTiles_ = 0;   // subgroups a workgroup, 16-key tiles a block
@@ -1145,7 +1148,9 @@ inline void Attention::prepare()
         // The products read Q's rows in place where one group's lie packed, (token, head), and Dh is whole
         // 16s; K's where a group's rows lie [key, Dh], whole 16s too. Else prep copies them so.
         xe3CopyQ_ = padQ || groups > 1u || !qPacked;
-        xe3CopyK_ = padQ || !(config_.kvHeadFirst || (groups == 1u && kvStride_ == Dh && config_.kHeadOffset == 0u));
+        xe3CopyK_ = padQ;
+        // Token-major K, read in place: each product's group is a sequence's KV head, its rows kvStride apart.
+        xe3KInPlaceTm_ = !xe3CopyK_ && !config_.kvHeadFirst;
         const uint32_t ldv = xe3WeightPitch(Dh);
         // Chunks whose S stays about 8 MB, so S and P stay in the cache between the passes: a chunk counts
         // tokens of the one group (a token's Hq rows each) or groups.
@@ -1177,6 +1182,8 @@ inline void Attention::prepare()
                 eva::constant_id<12>(1u),                   // z = a product
                 eva::constant_id<13>(oPerm),                // rows scaled by the softmax pass's 1 / sum
                 eva::constant_id<14>(1u - oPerm),           // Q K^T: K as it lies, [key, Dh], loaded transposed
+                eva::constant_id<17>(oPerm == 0u && xe3KInPlaceTm_ ? Dh : 0u),                     // wGroupCols
+                eva::constant_id<18>(oPerm == 0u && xe3KInPlaceTm_ ? config_.kHeadOffset * Dh : 0u),   // wColOff
                 eva::constant_id<SPEC_ID_DTYPE_O>(out)
             }, {
                 .requiredSubgroupSize = 16,
@@ -1254,6 +1261,9 @@ inline void Attention::prepare()
         t.iDtype = iDtype;
         t.kvDtype = kvDtype;
         t.hasKeyCount = bool(keyCount_);
+        t.kvStride = config_.kvHeadFirst ? 0u : kvStride_;
+        t.kOffset = config_.kvHeadFirst ? 0u : config_.kHeadOffset * Dh;
+        t.vOffset = config_.kvHeadFirst ? 0u : config_.vHeadOffset * Dh;
 
         // The split count is fixed here for the recording: from the grid, the rows a key count reaches and
         // the keys this prepare() sees (nKv). The kernel places the spans from the live count.
@@ -1283,6 +1293,9 @@ inline void Attention::prepare()
                     eva::constant_id<13>(iDtype),                              // dtypeI (Q)
                     eva::constant_id<14>(kvDtype),                             // dtypeKV (K / V)
                     eva::constant_id<15>(uint32_t(t.hasKeyCount)),             // hasKeyCount
+                    eva::constant_id<26>(t.kvStride),                          // kvStrideSpec (token-major K / V)
+                    eva::constant_id<22>(t.kOffset),                           // kOffsetSpec
+                    eva::constant_id<23>(t.vOffset),                           // vOffsetSpec
                     eva::constant_id<SPEC_ID_ROPE_POS_TYPE>(ropePosType),      // Q's RoPE
                     eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
                     eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
@@ -1303,6 +1316,9 @@ inline void Attention::prepare()
                     eva::constant_id<13>(iDtype),                              // dtypeI (Q)
                     eva::constant_id<14>(kvDtype),                             // dtypeKV (K / V)
                     eva::constant_id<15>(uint32_t(t.hasKeyCount)),             // hasKeyCount
+                    eva::constant_id<26>(t.kvStride),                          // kvStrideSpec (token-major K / V)
+                    eva::constant_id<22>(t.kOffset),                           // kOffsetSpec
+                    eva::constant_id<23>(t.vOffset),                           // vOffsetSpec
                     eva::constant_id<SPEC_ID_ROPE_POS_TYPE>(ropePosType),      // Q's RoPE
                     eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
                     eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
@@ -1326,6 +1342,9 @@ inline void Attention::prepare()
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
                     eva::constant_id<13>(iDtype),                              // dtypeI (Q)
                     eva::constant_id<15>(uint32_t(t.hasKeyCount)),             // hasKeyCount
+                    eva::constant_id<26>(t.kvStride),                          // kvStrideSpec (token-major K / V)
+                    eva::constant_id<22>(t.kOffset),                           // kOffsetSpec
+                    eva::constant_id<23>(t.vOffset),                           // vOffsetSpec
                     eva::constant_id<16>(kvDtype),                             // dtypeKV (K / V)
                     eva::constant_id<17>(uint32_t(t.skipEmptySplits)),         // skipEmptySplits
                     eva::constant_id<18>(uint32_t(t.persistentOAcc)),          // persistentOAcc (cm only)
@@ -1539,12 +1558,13 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
             auto kSrc = xe3CopyK_ ? Kp : K;
             // N is the key rows up to whole 16s: the columns past the keys hold nothing the softmax reads.
             const uint32_t qkConsts[] = {
-                M, xe3KeyRows_, dh16, dh16, uint32_t(qPitch), dh16, 0u, 0u, 0u, 1u, 0u, M, kRows
+                M, xe3KeyRows_, dh16, dh16, uint32_t(qPitch), xe3KInPlaceTm_ ? kvStride_ : dh16, 0u, 0u, 0u,
+                xe3KInPlaceTm_ ? Hkv : 1u, xe3KInPlaceTm_ ? g0 : 0u, M, xe3KInPlaceTm_ ? kvRows_ : kRows
             };
             descSetXe3Qk_[chunk].write(
                 { S,
                   (xe3CopyQ_ ? Qp : Q)(row0 * qPitch * 2u, uint64_t(rows) * qPitch * 2u),
-                  kSrc(uint64_t(g0) * kRows * dh16 * 2u, uint64_t(products) * kRows * dh16 * 2u),
+                  xe3KInPlaceTm_ ? K : kSrc(uint64_t(g0) * kRows * dh16 * 2u, uint64_t(products) * kRows * dh16 * 2u),
                   L,
                   L,
                   L,

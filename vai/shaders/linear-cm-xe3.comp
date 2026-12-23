@@ -108,6 +108,9 @@ layout(constant_id = 13) const uint oScale = 0;     // 1: O row m of product z i
 layout(constant_id = 14) const uint wNk    = 0;     // 1: W is [N, ldnW >= K] rows, loaded transposed (keys as they lie)
 layout(constant_id = 15) const uint glu    = 0;     // 1: O = activation(gate) * up, gate and up interleaved by 16 in W
 layout(constant_id = 16) const uint accF16 = 0;     // 1: accumulate in fp16 (Xe2 and later DPAS take an hf accumulator)
+layout(constant_id = 17) const uint wGroupCols = 0; // wNk, > 0: product g = oG0 + z reads W in place, token-major K: sequence
+                                                    // g / oHkv's wBatch rows, KV head g % oHkv's wGroupCols columns
+layout(constant_id = 18) const uint wColOff = 0;    // ... from this column on (K's first head in a token row)
 layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
 layout(constant_id = SPEC_ID_QUANTIZE) const uint quantize = DTYPE_NONE;   // W's quantized dtype (DTYPE_NONE: float)
 
@@ -192,7 +195,9 @@ void main()
 
     const uint kBegin = (batch == 0u) ? gl_WorkGroupID.z * splitSize : 0u, kEnd = min(K, kBegin + splitSize);
     const uint iRow0 = (batch == 0u) ? 0u : gl_WorkGroupID.z * iBatch;   // the product's first row of I, of W
-    const uint wRow0 = (batch == 0u) ? 0u : gl_WorkGroupID.z * wBatch;
+    const uint wG = oG0 + gl_WorkGroupID.z;   // wGroupCols: the product's group
+    const uint wRow0 = (batch == 0u) ? 0u : (wGroupCols != 0u) ? (wG / oHkv) * wBatch : gl_WorkGroupID.z * wBatch;
+    const uint wCol0 = (wGroupCols != 0u) ? wColOff + (wG % oHkv) * wGroupCols : 0u;   // the product's first column of W
 
     // Both accumulator dtypes are declared and accF16 picks one; the dead array vanishes at ISA compilation.
     MAT_C acc[uM * uN];
@@ -219,7 +224,7 @@ void main()
             else if (wNk == 0u)                                                                     \
                 coopMatLoad(b[j], bW, (wRow0 + (kb)) * ldnW + (n0 + j * TN), ldnW, gl_CooperativeMatrixLayoutRowMajor); \
             else                                                                                    \
-                coopMatLoad(b[j], bW, (wRow0 + n0 + j * TN) * ldnW + (kb), ldnW, gl_CooperativeMatrixLayoutColumnMajor); \
+                coopMatLoad(b[j], bW, (wRow0 + n0 + j * TN) * ldnW + wCol0 + (kb), ldnW, gl_CooperativeMatrixLayoutColumnMajor); \
         MAT_A a[uM];                                                                                \
         [[unroll]] for (uint i = 0; i < uM; i++)                                                    \
             coopMatLoad(a[i], bI, (iRow0 + m0 + i * TM) * ldkI + (kb), ldkI, gl_CooperativeMatrixLayoutRowMajor); \
@@ -274,7 +279,7 @@ void main()
                                 ldnW | PF_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
                 else if (r < PF_A + PF_B)
                     coopMatLoad(pfm, bW, (wRow0 + wgN0 + ((r - PF_A) / PF_K) * 32u) * ldnW
-                                + K_AT(t + pf * CHUNK, gLead) + ((r - PF_A) % PF_K) * 32u,
+                                + wCol0 + K_AT(t + pf * CHUNK, gLead) + ((r - PF_A) % PF_K) * 32u,
                                 ldnW | PF_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
                 if (M == 0xFFFFFFFFu)   // never: keeps the request alive
                     writeO(0, float(pfm[0]));

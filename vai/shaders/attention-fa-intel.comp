@@ -17,7 +17,9 @@
      owns row l. Each key row loads once (lane = a head-dim pair) and every
      lane takes it pair by pair through subgroupBroadcast. qkAccF32 = 0 sums
      32 head dims in fp16 and the chunks in fp32; 1 keeps Q in fp32 and sums
-     in fp32.
+     in fp32. fp16 K with qkAccF32 = 0 loads two pairs a lane (128 B of a key
+     row a load, the whole block's loads issued ahead of the sums), in the
+     same summation order.
    - softmax: a lane owns its row, so no subgroup reduction; the subgroups
      exchange their block maxima through shared memory and keep their own
      partial sums. P (fp16) goes to shared memory.
@@ -53,13 +55,16 @@ layout(constant_id = 3) const uint Dh         = 256;  // head dim
 layout(constant_id = 4) const uint qkAccF32   = 0;    // Q K^T: 0 = fp16 within 32 dims, fp32 across; 1 = fp32
 layout(constant_id = 10) const uint accF16    = 0;    // O accumulator: 0 = fp32, 1 = fp16
 layout(constant_id = 11) const uint kvHeadFirst = 1;  // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
+layout(constant_id = 26) const uint kvStrideSpec = 0;   // token-major K / V: kvStride as a constant (0: the push constants')
+layout(constant_id = 22) const uint kOffsetSpec = 0;    // ... and kOffset, with kvStrideSpec
+layout(constant_id = 23) const uint vOffsetSpec = 0;    // ... and vOffset, with kvStrideSpec
 layout(constant_id = 12) const uint ringKeys    = 0;  // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint dtypeI      = 0;  // Q dtype
 layout(constant_id = 14) const uint dtypeKV     = 0;  // K / V dtype
 layout(constant_id = 15) const uint hasKeyCount = 0;  // 1: the keys are the first keyCount rows
 layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
 
-// The S pass reads K in head-dim pairs, the PV pass reads V in vec4s.
+// The S pass reads K in head-dim pairs (fp16 K with qkAccF32 = 0: quads), the PV pass reads V in vec4s.
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { vec4 bO_f32[]; };   // attention O [B, Tq, Hq, Dh]
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F16 { f16vec4 bO_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
@@ -67,6 +72,7 @@ layout(set = 0, binding = 1) readonly buffer Q_BUF_F32 { vec4 bQ_f32[]; };   // 
 layout(set = 0, binding = 1) readonly buffer Q_BUF_F16 { f16vec4 bQ_f16[]; };
 layout(set = 0, binding = 2) readonly buffer K2_BUF_F32 { vec2 bK2_f32[]; };   // key   K [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 2) readonly buffer K2_BUF_F16 { f16vec2 bK2_f16[]; };
+layout(set = 0, binding = 2) readonly buffer K4_BUF_F16 { f16vec4 bK4_f16[]; };
 layout(set = 0, binding = 3) readonly buffer V_BUF_F32 { vec4 bV_f32[]; };     // value V [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 3) readonly buffer V_BUF_F16 { f16vec4 bV_f16[]; };
 //////////////////////////////////////////////////////////////////////////////
@@ -90,6 +96,9 @@ layout(push_constant) uniform PushConstants {
     uint kOffset;    // elements to K's first head in a token row (kvHeadFirst == 0)
     uint vOffset;    // elements to V's first head in a token row (kvHeadFirst == 0)
 };
+#define KV_ROW_STRIDE ((kvStrideSpec != 0u) ? kvStrideSpec : kvStride)   // elements from one token-major K / V row to the next
+#define K_OFFSET ((kvStrideSpec != 0u) ? kOffsetSpec : kOffset)
+#define V_OFFSET ((kvStrideSpec != 0u) ? vOffsetSpec : vOffset)
 
 #define CAUSAL_MASK_BINDING 7
 #include "common/causal_mask.h"
@@ -140,6 +149,7 @@ f16vec4 acc16[(accF16 != 0u) ? TMP : 1u];
 // a ring, so one shift maps its positions to rows.
 uint keyRow(uint j) { return min(j, keys - 1u) - blockShift; }
 uint kPair(uint j, uint p) { return kBase + keyRow(j) * 2u * kvStep + p; }
+uint kQuad(uint j, uint q) { return kBase / 2u + keyRow(j) * kvStep + q; }
 uint v4(uint j, uint d) { return vBase + keyRow(j) * kvStep + d; }
 f16vec2 kPairH(uint j, uint p) { return (dtypeKV == DTYPE_F32) ? f16vec2(bK2_f32[kPair(j, p)]) : bK2_f16[kPair(j, p)]; }
 vec2 kPairF(uint j, uint p) { return (dtypeKV == DTYPE_F32) ? bK2_f32[kPair(j, p)] : vec2(bK2_f16[kPair(j, p)]); }
@@ -151,6 +161,36 @@ void scoreBlock(uint jBase)
 {
     [[unroll]] for (uint jj = 0u; jj < KG; ++jj) s[jj] = 0.0;
     const uint lane = gl_SubgroupInvocationID;
+    if (qkAccF32 == 0u && dtypeKV == DTYPE_F16)
+    {
+        // Lane l holds pairs dp + 2l, dp + 2l + 1: lanes 0..7 are the first
+        // 32-dim fp16 chunk, lanes 8..15 the second, summed as the pair loop does.
+        [[dont_unroll]]
+        for (uint dp = 0u; dp < DH2; dp += 2u * SG)
+        {
+            const uint q4 = min(dp / 2u + lane, DH2 / 2u - 1u);
+            const bool qLive = dp + 2u * lane < DH2;
+            f16vec4 k[KG];
+            [[unroll]] for (uint jj = 0u; jj < KG; ++jj) k[jj] = qLive ? bK4_f16[kQuad(jBase + sKey0 + jj, q4)] : f16vec4(0.0);
+            [[unroll]] for (uint h = 0u; h < 2u; ++h)
+            {
+                f16vec2 q[SG];
+                [[unroll]] for (uint i = 0u; i < SG; ++i) q[i] = sQh[min(dp + h * SG + i, DH2 - 1u) * SG + sRow];
+                [[unroll]] for (uint jj = 0u; jj < KG; ++jj)
+                {
+                    float16_t c = float16_t(0.0);
+                    [[unroll]] for (uint i = 0u; i < SG / 2u; ++i)
+                    {
+                        const f16vec4 kb = subgroupBroadcast(k[jj], h * (SG / 2u) + i);
+                        c = fma(kb.x, q[2u * i].x, fma(kb.y, q[2u * i].y, c));
+                        c = fma(kb.z, q[2u * i + 1u].x, fma(kb.w, q[2u * i + 1u].y, c));
+                    }
+                    s[jj] += float(c);
+                }
+            }
+        }
+        return;
+    }
     [[dont_unroll]]
     for (uint dp = 0u; dp < DH2; dp += SG)
     {
@@ -228,9 +268,9 @@ void main()
 
     const uint tok0        = qTile * tileTokens;
     const uint Hkv         = Hq / groupSize;
-    kvStep = (kvHeadFirst != 0u) ? DH4 : kvStride / 4u;
-    kBase  = (kvHeadFirst != 0u) ? (b * Hkv + kvh) * kvRows * DH2 : (b * kvRows * kvStride + kOffset) / 2u + kvh * DH2;
-    vBase  = (kvHeadFirst != 0u) ? (b * Hkv + kvh) * kvRows * DH4 : (b * kvRows * kvStride + vOffset) / 4u + kvh * DH4;
+    kvStep = (kvHeadFirst != 0u) ? DH4 : KV_ROW_STRIDE / 4u;
+    kBase  = (kvHeadFirst != 0u) ? (b * Hkv + kvh) * kvRows * DH2 : (b * kvRows * KV_ROW_STRIDE + K_OFFSET) / 2u + kvh * DH2;
+    vBase  = (kvHeadFirst != 0u) ? (b * Hkv + kvh) * kvRows * DH4 : (b * kvRows * KV_ROW_STRIDE + V_OFFSET) / 4u + kvh * DH4;
     keys   = keyCount();
 
     // Q tile to shared, pre-scaled and turned by RoPE; rows past the tile or Tq zero-filled.

@@ -82,6 +82,9 @@ layout(constant_id = 9) const uint limitShmem   = 0;    // unused shared memory,
 // works around on old AMD Windows drivers (OLD_AMD_WINDOWS).
 layout(constant_id = 10) const uint accF16            = 0;
 layout(constant_id = 11) const uint kvHeadFirst     = 1;      // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
+layout(constant_id = 26) const uint kvStrideSpec = 0;   // token-major K / V: kvStride as a constant (0: the push constants')
+layout(constant_id = 22) const uint kOffsetSpec = 0;    // ... and kOffset, with kvStrideSpec
+layout(constant_id = 23) const uint vOffsetSpec = 0;    // ... and vOffset, with kvStrideSpec
 layout(constant_id = 12) const uint ringKeys        = 0;      // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint dtypeI          = 0;      // Q dtype
 layout(constant_id = 15) const uint hasKeyCount     = 0;      // 1: the keys are the first keyCount rows
@@ -120,6 +123,9 @@ layout(push_constant) uniform PushConstants {
     uint kOffset;    // elements to K's first head in a token row (kvHeadFirst == 0)
     uint vOffset;    // elements to V's first head in a token row (kvHeadFirst == 0)
 };
+#define KV_ROW_STRIDE ((kvStrideSpec != 0u) ? kvStrideSpec : kvStride)   // elements from one token-major K / V row to the next
+#define K_OFFSET ((kvStrideSpec != 0u) ? kOffsetSpec : kOffset)
+#define V_OFFSET ((kvStrideSpec != 0u) ? vOffsetSpec : vOffset)
 
 #define CAUSAL_MASK_BINDING 7
 #include "common/causal_mask.h"
@@ -245,10 +251,10 @@ void main()
     const uint Hkv         = Hq / groupSize;   // KV heads one sequence's block holds
     const uint kvh         = packed ? wgY : wgY / groupSize;
     // K / V in vec4 units: one key row to the next, and this KV head's row 0 of each.
-    const uint kvStep      = (kvHeadFirst != 0u) ? DH4 : kvStride / 4u;
+    const uint kvStep      = (kvHeadFirst != 0u) ? DH4 : KV_ROW_STRIDE / 4u;
     const uint kBase       = (kvHeadFirst != 0u) ? (b * Hkv + kvh) * kvRows * DH4
-                                               : (b * kvRows * kvStride + kOffset) / 4u + kvh * DH4;
-    const uint vBase       = (kvHeadFirst != 0u) ? kBase : (b * kvRows * kvStride + vOffset) / 4u + kvh * DH4;
+                                               : (b * kvRows * KV_ROW_STRIDE + K_OFFSET) / 4u + kvh * DH4;
+    const uint vBase       = (kvHeadFirst != 0u) ? kBase : kBase + V_OFFSET / 4u - K_OFFSET / 4u;   // V: K's row, vOffset - kOffset on
     const uint rowBase     = rowGroup * ROWS_PER_THREAD;   // first row of my row-group (tile-local)
     const uint keys        = keyCount();                   // read before the Q staging: keeps the K/V sweep's bounds uniform
 
