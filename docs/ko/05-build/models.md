@@ -43,7 +43,7 @@
 ```cpp
 namespace model::production::llama3 {
 
-using Transformer = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Separate>;
+using Transformer = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 
 struct Net : public vai::NeuralNet
 {
@@ -160,9 +160,11 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         loadRMSNorm(block.norm1, prefix + "input_layernorm.weight");
         loadRMSNorm(block.norm2, prefix + "post_attention_layernorm.weight");
 
-        loadLin(block.mhAttn.projQ, prefix + "self_attn.q_proj.weight");
-        loadLin(block.mhAttn.projK, prefix + "self_attn.k_proj.weight");
-        loadLin(block.mhAttn.projV, prefix + "self_attn.v_proj.weight");
+        block.mhAttn.projQKV["weight"] = vai::concat(
+            { ckpt[prefix + "self_attn.q_proj.weight"],
+              ckpt[prefix + "self_attn.k_proj.weight"],
+              ckpt[prefix + "self_attn.v_proj.weight"] },
+            wDt);
         loadLin(block.mhAttn.projOut, prefix + "self_attn.o_proj.weight");
 
         {

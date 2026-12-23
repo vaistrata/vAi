@@ -61,11 +61,11 @@ private:
 inline TokenEmbedding::TokenEmbedding(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("weight", NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("weight");
     if (config_.posTableSize)
-        addSlot("posWeight", NodeSlot::Persistent);
+        addSlot("posWeight");
 }
 
 inline void TokenEmbedding::prepare()
@@ -78,7 +78,7 @@ inline void TokenEmbedding::prepare()
     VAI_ASSERT(wTen.isShapeOf(config_.vocabSize, config_.embedDim));
 
     const bool quant = isQuantized(wTen.dtype());
-    Dtype wDtype = wTen.dtype();   // a quantized W alone leaves typeW unread
+    Dtype wDtype = wTen.dtype();   // a quantized W alone leaves dtypeW unread
     if (config_.posTableSize)
     {
         const Tensor& posWTen = (*this)["posWeight"];
@@ -105,8 +105,8 @@ inline void TokenEmbedding::prepare()
             eva::constant_id<0>(config_.posTableSize ? 1u : 0u),                      // hasPosEmbed
             eva::constant_id<1>(p.batched ? 1u : 0u),                                 // batched
             eva::constant_id<2>(config_.vocabSize),                                   // V (where a quantized W's scales start)
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),                                 // typeO
-            eva::constant_id<SPEC_ID_TYPE_W>(wDtype),                                 // typeW (a float W & posW)
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                                // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),                                // dtypeW (a float W & posW)
             eva::constant_id<SPEC_ID_QUANTIZE>(quant ? wTen.dtype() : Dtype::None)    // quantize (W's quantized dtype)
         });
         // clang-format on

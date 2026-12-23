@@ -3,7 +3,7 @@
  with the convolution's residual added after the activation, or before it with
  residualOrder 1.
 
- typeW:
+ dtypeW:
    0: fp32 scalar partials, including row/tensor tails
    1: packed fp16 partials; requires N % 4 == 0
 
@@ -14,7 +14,7 @@
 
  Spec IDs: 3=aligned vec4, 4=reorder, 5=shortcut, 6=residualOrder,
  100=output dtype, 101=residual dtype, 102=partial dtype, 104=parameter dtype,
- 111=hasScale, 112=hasBias.
+ 111=hasBias, 116=hasScale.
  Bindings: O=0, I=1, BIAS=2, SCALE=3, RESIDUAL=4.
  Dispatch: one thread per four output elements of an image in x, z=pc.batch images.
  Per image, I holds pc.splitCount partials of the image's O.
@@ -33,10 +33,10 @@ layout(constant_id = 3) const bool alignedN = false;    // N % 4 == 0
 layout(constant_id = 4) const bool reorder = false;
 layout(constant_id = 5) const bool shortcut = false;
 layout(constant_id = 6) const uint residualOrder = 0u;  // 0: after the activation, 1: before it
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;   // the residual's, the convolution input's
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0u;
-layout(constant_id = SPEC_ID_TYPE_P) const uint typeP = 0u;
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0u;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0u;   // the residual's, the convolution input's
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0u;
+layout(constant_id = SPEC_ID_DTYPE_P) const uint dtypeP = 0u;
 layout(constant_id = SPEC_ID_HAS_SCALE) const uint hasScale = 1u;
 layout(constant_id = SPEC_ID_HAS_BIAS) const uint hasBias = 1u;
 
@@ -77,7 +77,7 @@ uint imagePartialBase = 0u;
 void writeO(uint index, float value)
 {
     index += imageOutputBase;
-    if (typeO == DTYPE_F32)
+    if (dtypeO == DTYPE_F32)
         bO_f32[index] = value;
     else
         bO_f16[index] = float16_t(value);
@@ -86,7 +86,7 @@ void writeO(uint index, float value)
 void writeO4(uint index4, vec4 value)
 {
     index4 += imageOutputBase >> 2u;
-    if (typeO == DTYPE_F32)
+    if (dtypeO == DTYPE_F32)
         bO_4f32[index4] = value;
     else
         bO_4f16[index4] = f16vec4(value);
@@ -95,12 +95,12 @@ void writeO4(uint index4, vec4 value)
 float readBias(uint m)
 {
     if (hasBias == 0u) return 0.0;
-    return typeP == DTYPE_F32 ? bBias_f32[m] : float(bBias_f16[m]);
+    return dtypeP == DTYPE_F32 ? bBias_f32[m] : float(bBias_f16[m]);
 }
 
 float readScale(uint m)
 {
-    return typeP == DTYPE_F32 ? bScale_f32[m] : float(bScale_f16[m]);
+    return dtypeP == DTYPE_F32 ? bScale_f32[m] : float(bScale_f16[m]);
 }
 
 vec4 applyAffine(uint m, vec4 sum)
@@ -117,7 +117,7 @@ float applyAffine(uint m, float sum)
         : fma(sum, readScale(m), readBias(m));
 }
 
-float readResidual(uint i) { i += imageOutputBase; return typeI == DTYPE_F32 ? bRes_f32[i] : float(bRes_f16[i]); }
+float readResidual(uint i) { i += imageOutputBase; return dtypeI == DTYPE_F32 ? bRes_f32[i] : float(bRes_f16[i]); }
 vec4 readResidual4(uint i) { return vec4(readResidual(i), readResidual(i + 1u), readResidual(i + 2u), readResidual(i + 3u)); }
 
 // Output channel m, O[index].
@@ -247,7 +247,7 @@ void main()
         return;
     }
 
-    if (typeW == DTYPE_F16)
+    if (dtypeW == DTYPE_F16)
         reduceF16();
     else
         reduceF32();

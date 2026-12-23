@@ -23,9 +23,9 @@
 namespace model::production::pi0 {
 
 
-using VisionEncoder = vai::group::Transformer<vai::TransformerType::Classic>;
-using LanguageEncoder = vai::group::Transformer<vai::TransformerType::Default>;
-using ActionDecoder = vai::group::Transformer<vai::TransformerType::Default>;
+using VisionEncoder = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
+using LanguageEncoder = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Fused>;
+using ActionDecoder = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 
 
 struct ModelConfig
@@ -138,7 +138,6 @@ struct Net : public vai::NeuralNet
     , velocityHead({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.actionDim,
-          .scalarScale = -1.0f / runtimeCfg.denoiseSteps,
       })
     {
         // clang-format off
@@ -151,7 +150,7 @@ struct Net : public vai::NeuralNet
         input("inStateToken")                                                       - "in0"/catStateActs;
         input("inActions") - actionProj              - actionTimeIn - actionTimeOut - "in1"/catStateActs;
         input("inActions") - stepTimeBias - "bias"/actionTimeIn;
-        input("inActions")               - "residual"/velocityHead;
+        input("inActions")                  - "shift"/velocityHead;
         catStateActs - actionDecoder - sliceActions - velocityHead - output("outActions");
         // clang-format on
 

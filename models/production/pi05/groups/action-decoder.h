@@ -5,7 +5,6 @@
 #include "vai/nodes/identity.h"
 #include "vai/nodes/rms-norm.h"
 #include "vai/nodes/slice.h"
-#include "vai/nodes/ele-affine.h"
 #include <array>
 #include <vector>
 
@@ -22,9 +21,7 @@ namespace model::production::pi05::group {
 // norm(x) = rms(x) * scale + shift
 //
 // scale, shift and g come from the flow-matching timestep rather than the checkpoint,
-// so the norms read them as inputs and each gated residual is an EleAffine
-// (g * branch + x): a projection that folded the residual in would add before the
-// gate has scaled the branch.
+// so the norms and the branches' last projections read them as inputs.
 /////////////////////////////////////////////////////////////////////////////////////////
 struct ActionTransformerBlock : public vai::NodeGroup
 {
@@ -39,11 +36,9 @@ struct ActionTransformerBlock : public vai::NodeGroup
     vai::node::Identity cond;
     std::array<vai::node::Slice, 6> condRows;   // [scale1], [shift1], [g1], [scale2], [shift2], [g2]
     vai::node::RmsNorm norm1;
-    vai::group::MultiHeadAttention<> mhAttn;
-    vai::node::EleAffine fma1;
+    vai::group::MultiHeadAttention<vai::QkvLayout::Fused> mhAttn;
     vai::node::RmsNorm norm2;
     vai::group::GatedFeedForward ffn;
-    vai::node::EleAffine fma2;
 
     ActionTransformerBlock(Config config)
     : condRows{ { { { .start = 0 } },
@@ -75,18 +70,18 @@ struct ActionTransformerBlock : public vai::NodeGroup
         // clang-format off
         cond - condRows[0] - "scale"/norm1;
         cond - condRows[1] - "shift"/norm1;
-        cond - condRows[2] - "scale"/fma1;
+        cond - condRows[2] - "scale"/mhAttn;
         cond - condRows[3] - "scale"/norm2;
         cond - condRows[4] - "shift"/norm2;
-        cond - condRows[5] - "scale"/fma2;
+        cond - condRows[5] - "scale"/ffn;
 
-        input - norm1 - mhAttn - "in0"/fma1 - norm2 - ffn - "in0"/fma2;
-        input -                "shift"/fma1 -             "shift"/fma2;
+        input - norm1 - mhAttn - norm2 - ffn;
+        input - "shift"/mhAttn - "shift"/ffn;
         // clang-format on
 
         defineSlot("in0", input.slot("in0"));
         defineSlot("cond", cond.slot("in0"));
-        defineSlot("out0", fma2.slot("out0"));
+        defineSlot("out0", ffn.slot("out0"));
     }
 };
 

@@ -68,9 +68,9 @@ inline Rope2D::Rope2D(Config config)
     VAI_ASSERT(config_.cfg.posType == vai::RopePosType::Grid2D && config_.cfg.tileSize == 1);
     VAI_ASSERT(config_.headDim >= 4 && config_.headDim % 4 == 0);
 
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("freqs", vai::NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("freqs");
 
     (*this)["freqs"] =
         vai::Tensor({ config_.headDim / 2 }, vai::Dtype::Fp32)
@@ -106,8 +106,8 @@ inline void Rope2D::prepare()
         pipeParams_ = p;
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_DA3_SHADER_OUTPUT_DIR, "rope-2d", {
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),   // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),   // dtypeI
             eva::constant_id<SPEC_ID_ROPE_POS_TYPE>((uint32_t) config_.cfg.posType),
             eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(config_.cfg.tileSize),
             eva::constant_id<0>(uint32_t(config_.tokenMajor)),      // tokenMajor

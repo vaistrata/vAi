@@ -75,8 +75,8 @@ template<PoolMode mode>
 inline Pool2d<mode>::Pool2d(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 
     VAI_ASSERT(config_.kernelSize >= 1 && config_.stride >= 1);
     VAI_ASSERT(config_.padding * 2 <= config_.kernelSize);
@@ -157,8 +157,8 @@ inline void Pool2d<mode>::prepare()
             eva::constant_id<7>(config_.countIncludePad ? 1u : 0u),    // countIncludePad
             eva::constant_id<8>(p.interior),                          // interior
             eva::constant_id<SPEC_ID_ALIGNED>(p.aligned ? 1u : 0u),   // aligned (vec4 over C)
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),         // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype)                  // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)                 // dtypeI
         });
         // clang-format on
 

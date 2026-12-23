@@ -48,8 +48,8 @@ inline Argmax::Argmax() : Argmax(Config()) {}
 inline Argmax::Argmax(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 
 inline void Argmax::prepare()
@@ -65,7 +65,7 @@ inline void Argmax::prepare()
         pipeParams = p;
         // clang-format off
         pipe = pipelinePool().request("argmax", {
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype)   // typeI (logits)
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)   // dtypeI (logits)
         });
         // clang-format on
         if (!descSet)

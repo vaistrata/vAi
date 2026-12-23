@@ -52,7 +52,7 @@ The following example is taken from the comment in `activation.comp`.
      O[i] = activation(I[i])     (element-wise; activation via spec constant)
 
  // ... option descriptions
- - O (typeO) and I (typeI) are fp32 or fp16, accessed through same-binding
+ - O (dtypeO) and I (dtypeI) are fp32 or fp16, accessed through same-binding
    buffer aliases. Dispatch (host): dispatch2(N).
 =============================================================================*/
 ```

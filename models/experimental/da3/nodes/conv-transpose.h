@@ -57,10 +57,10 @@ inline ConvTranspose::ConvTranspose(Config config)
 {
     VAI_ASSERT(config_.inChannels >= 1u && config_.outChannels >= 1u && config_.kernelSize >= 1u);
 
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("weight", vai::NodeSlot::Persistent);
-    addSlot("bias", vai::NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("weight");
+    addSlot("bias");
 }
 
 inline void ConvTranspose::prepare()
@@ -87,10 +87,10 @@ inline void ConvTranspose::prepare()
         pipeParams_ = p;
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_DA3_SHADER_OUTPUT_DIR, "conv-transpose", {
-            eva::constant_id<0>(uint32_t(p.hasBias)),     // hasBias
-            eva::constant_id<SPEC_ID_TYPE_O>(p.oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype),   // typeI
-            eva::constant_id<SPEC_ID_TYPE_W>(p.wDtype)    // typeW
+            eva::constant_id<0>(uint32_t(p.hasBias)),      // hasBias
+            eva::constant_id<SPEC_ID_DTYPE_O>(p.oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype),   // dtypeI
+            eva::constant_id<SPEC_ID_DTYPE_W>(p.wDtype)    // dtypeW
         });
         // clang-format on
         if (!descSet_)

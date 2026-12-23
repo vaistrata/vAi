@@ -47,9 +47,9 @@ private:
 inline CyclicTableReader::CyclicTableReader(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("table", NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("table");
 
     VAI_ASSERT(config_.numRows >= 1);
 
@@ -77,8 +77,8 @@ inline void CyclicTableReader::prepare()
         pipeParams = p;
         // clang-format off
         pipe = pipelinePool().request("cyclic-table-reader", {
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),       // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(table.dtype()),        // typeI (table)
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),      // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(table.dtype()),       // dtypeI (table)
             eva::constant_id<SPEC_ID_ALIGNED>(p.aligned ? 1u : 0u)  // aligned (vec4)
         });
         // clang-format on

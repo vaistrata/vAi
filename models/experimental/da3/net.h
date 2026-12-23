@@ -142,7 +142,7 @@ struct Net : public vai::NeuralNet
     group::DptHead head;
     std::optional<group::CameraDecoder> cameraDecoder;
 
-    eva::Buffer cameraRow;   // [1], the row of a view the camera token goes over
+    vai::Tensor cameraRow;   // [1], the row of a view the camera token goes over
 
     Net(const vai::NeuralNetConfig& netCfg, const ModelConfig& modelCfg, const RuntimeConfig& runtimeCfg = {})
     : NeuralNet(netCfg)
@@ -198,8 +198,8 @@ struct Net : public vai::NeuralNet
             visionEncoder.setGridHeight(visionEncoder.gridHeight);
 
             // The camera token goes over a view's first row, the class token's.
-            cameraRow = hostBuffer(1);
-            *(uint32_t*)cameraRow.map() = 0;
+            const uint32_t row = 0;
+            cameraRow = vai::Tensor({ 1 }).setData(&row);
             visionEncoder.setCameraRow(cameraRow);
         }
     }
@@ -207,16 +207,6 @@ struct Net : public vai::NeuralNet
     // One specialization per profile name, in profile.h; enableProfile<Name>() calls it.
     template <vai::FixedString Name>
     void defineProfileTags(vai::ProfileTagger& tag) = delete;
-
-private:
-    eva::Buffer hostBuffer(uint32_t words)
-    {
-        return device().createBuffer({
-            .size = words * sizeof(uint32_t),
-            .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-            .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT,
-        });
-    }
 };
 
 

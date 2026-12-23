@@ -60,9 +60,9 @@ inline InterpPosEmbed::InterpPosEmbed(Config config)
 : config_(config)
 {
     VAI_ASSERT(config_.tileSize >= 1);
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("table", vai::NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("table");
 }
 
 inline void InterpPosEmbed::setGridWidth(uint32_t width)
@@ -99,8 +99,8 @@ inline void InterpPosEmbed::prepare()
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_QWEN3VL_SHADER_OUTPUT_DIR, "interp-pos-embed", {
             eva::constant_id<0>(config_.tileSize),         // tileSize
-            eva::constant_id<SPEC_ID_TYPE_O>(p.oDtype),    // typeO
-            eva::constant_id<SPEC_ID_TYPE_W>(p.wDtype)     // typeW
+            eva::constant_id<SPEC_ID_DTYPE_O>(p.oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_W>(p.wDtype)    // dtypeW
         });
         // clang-format on
         if (!descSet_)

@@ -1,8 +1,8 @@
 /*=============================================================================
  cast.comp:
-     O[i] = cast<typeO>(I[i])
+     O[i] = cast<dtypeO>(I[i])
 
- - element-wise dtype conversion; O (typeO) and I (typeI) are fp32 or fp16,
+ - element-wise dtype conversion; O (dtypeO) and I (dtypeI) are fp32 or fp16,
    accessed through same-binding buffer aliases.
  Dispatch (host): one thread per element -> dispatch2(N), or past the x
  limit workgroups folded into (x, y): index = y * (numX * 64) + x * 64 + local.
@@ -14,8 +14,8 @@
 
 layout(local_size_x = 64) in;
 
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I (input) dtype
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -25,8 +25,8 @@ layout(set = 0, binding = 1) buffer I_BUF_F16 { float16_t bI_f16[]; };
 
 layout(push_constant) uniform PushConstants { uint N; };
 
-float readI(uint i) { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readI(uint i) { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 void main()
 {

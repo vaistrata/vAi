@@ -9,13 +9,12 @@ namespace vai::node {
 /*=============================================================================
   GroupNorm - group normalization over a CHW feature map
   Input:  in0 [..., C, H, W], optional residual [..., C, H, W]
-  Output: activation(scale[c] * (in0 - μ[g(c)]) * rsqrt(σ²[g(c)] + eps) + shift[c]) + residual
+  Output: activation(scale[c] * (in0 - μ[g(c)]) * rsqrt(σ²[g(c)] + eps) + shift[c] + residual)
 
   The channel axis is third from the end; the axes before it are independent
   samples. scale / shift [C] are parameters the loader fills, or inputs wired
-  from upstream (e.g. AdaGN's timestep modulation); shift applies when present. The "residual" input (input dtype) applies when wired,
-  added after the activation or, with ResidualOrder::BeforeActivation,
-  before it. The channels split into `groups` consecutive groups; each group's statistics
+  from upstream (e.g. AdaGN's timestep modulation); shift applies when present. The "residual" input (input dtype) applies when wired.
+  The channels split into `groups` consecutive groups; each group's statistics
   are computed at run time over its C/groups channels and all of their spatial
   positions (unlike BatchNorm, which reads μ/σ² trained offline). One
   workgroup per group (group-norm), statistics from a shifted 1-pass
@@ -60,7 +59,6 @@ public:
     {
         uint32_t groups;
         float eps = 1e-5f;
-        vai::ResidualOrder residualOrder = vai::ResidualOrder::AfterActivation;
         vai::ActType actType = vai::ActType::None;
         bool inPlace = false;   // out0 is in0
     } config_;
@@ -124,11 +122,11 @@ inline GroupNorm::GroupNorm(Config config)
     VAI_ASSERT(config_.groups != 0u);
     VAI_ASSERT(config_.actType < vai::ActType::Max);
 
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("scale", NodeSlot::PersistentOrInput);
-    addSlot("shift", NodeSlot::PersistentOrInput);
-    addSlot("residual", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("scale");
+    addSlot("shift");
+    addSlot("residual");
 }
 
 inline void GroupNorm::prepare()
@@ -151,7 +149,7 @@ inline void GroupNorm::prepare()
     const Dtype iDtype = inTen.dtype();
     if (config_.inPlace)   // in-place reads and writes the same buffer
         VAI_ASSERT(oDtype == iDtype);
-    // scale / shift share typeW: the loader's dtype, or the producer's when wired.
+    // scale / shift share dtypeW: the loader's dtype, or the producer's when wired.
     const Dtype wDtype = scaleTen.dtype();
     VAI_ASSERT(scaleTen.isShapeOf(C));
     VAI_ASSERT(!shiftTen || shiftTen->dtype() == wDtype);
@@ -183,12 +181,11 @@ inline void GroupNorm::prepare()
             eva::constant_id<6>(t.cached ? 1u : 0u),                // cached
             eva::constant_id<7>(config_.groups),                    // groups
             eva::constant_id<8>(hasResidual() ? 1u : 0u),           // hasResidual
-            eva::constant_id<9>((uint32_t)config_.residualOrder),   // residualOrder
             eva::constant_id<10>(config_.inPlace ? 1u : 0u),        // inPlace
             eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t)config_.actType),
-            eva::constant_id<SPEC_ID_TYPE_O>(config_.inPlace ? iDtype : oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),               // typeI
-            eva::constant_id<SPEC_ID_TYPE_W>(wDtype),               // typeW (scale & shift)
+            eva::constant_id<SPEC_ID_DTYPE_O>(config_.inPlace ? iDtype : oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),              // dtypeI
+            eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),              // dtypeW (scale & shift)
             eva::constant_id<SPEC_ID_ALIGNED>(t.aligned ? 1u : 0u)  // vec4 I/O
         }, { .requiredSubgroupSize = t.sgSize });
         // clang-format on

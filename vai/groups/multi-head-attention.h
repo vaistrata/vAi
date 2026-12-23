@@ -56,7 +56,7 @@ struct MultiHeadAttention;
 // MultiHeadAttention<Separate> - GQA, one projection per operand
 // Input: in0 [..., Tq, embedDim];
 //        Q / K / V of that shape each in place of in0 with crossAttention;
-//        optional residual of the same shape
+//        optional shift of the same shape, optional scale [embedDim] (projOut's)
 // Output: out0 the shape of in0
 //
 // The axes ahead of Tq index sequences that share the projections and attend apart.
@@ -151,9 +151,8 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
             defineSlot("K", projK.slot("in0"));
             defineSlot("V", projV.slot("in0"));
         }
-
-        defineSlot("residual", projOut.slot("residual"));
-
+        defineSlot("shift", projOut.slot("shift"));
+        defineSlot("scale", projOut.slot("scale"));
         defineSlot("out0", projOut.slot("out0"));
     }
 
@@ -167,11 +166,11 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
     }
 
     // RoPE by the model's per-token positions rather than by the counter (MRoPE).
-    void setPositions(eva::Buffer buffer)
+    void setPositions(const vai::Tensor& positions)
     {
-        attn.setPositions(buffer);
+        attn.setPositions(positions);
         if (cacheMgr)
-            cacheMgr->setPositions(buffer);
+            cacheMgr->setPositions(positions);
     }
 
     // RoPE over a grid this many tokens wide (Grid2D).
@@ -187,7 +186,7 @@ struct MultiHeadAttention<QkvLayout::Separate> : public vai::NodeGroup
 /////////////////////////////////////////////////////////////////////////////////////////
 // MultiHeadAttention<Fused> - GQA, one projection over Q, K and V together
 // Input: in0 [..., Tq, embedDim];
-//        optional residual of the same shape
+//        optional shift of the same shape, optional scale [embedDim] (projOut's)
 // Output: out0 the shape of in0
 //
 // The checkpoint stacks the three projections into one weight (e.g. GPT-2's
@@ -273,9 +272,8 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
             attn.setKeyCount(cacheMgr->endPos());
 
         defineSlot("in0", projQKV.slot("in0"));
-
-        defineSlot("residual", projOut.slot("residual"));
-
+        defineSlot("shift", projOut.slot("shift"));
+        defineSlot("scale", projOut.slot("scale"));
         defineSlot("out0", projOut.slot("out0"));
     }
 
@@ -288,11 +286,11 @@ struct MultiHeadAttention<QkvLayout::Fused> : public vai::NodeGroup
     }
 
     // See MultiHeadAttention<Separate>::setPositions.
-    void setPositions(eva::Buffer buffer)
+    void setPositions(const vai::Tensor& positions)
     {
-        attn.setPositions(buffer);
+        attn.setPositions(positions);
         if (cacheMgr)
-            cacheMgr->setPositions(buffer);
+            cacheMgr->setPositions(positions);
     }
 
     // See MultiHeadAttention<Separate>::setGridWidth.

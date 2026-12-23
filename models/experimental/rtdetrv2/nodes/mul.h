@@ -16,8 +16,6 @@ namespace model::experimental::rtdetrv2::node {
   Align axes from the right: dimensions must match or one must be 1.
   Inputs share a dtype. Like vai::Tensor, this node requires nonempty, positive
   shapes; use [1] for a scalar. No input data is replicated for broadcasting.
-  With constantIn1, assign in1 directly before the first inference instead of
-  connecting a producer. It is uploaded and retained as a persistent tensor.
 =============================================================================*/
 class Mul : public vai::Node
 {
@@ -30,21 +28,26 @@ class Mul : public vai::Node
 public:
     struct Config
     {
-        bool constantIn1 = false;   // in1 is a stored tensor instead of a graph input
     } config_;
 
+    Mul();
     Mul(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
 };
 
 
+inline Mul::Mul()
+: Mul(Config())
+{
+}
+
 inline Mul::Mul(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("in1", config_.constantIn1 ? vai::NodeSlot::Persistent : vai::NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("in1");
 }
 
 inline void Mul::prepare()
@@ -59,7 +62,7 @@ inline void Mul::prepare()
     pipe_ = pipelinePool().request(
         EXPERIMENTAL_RTDETRV2_SHADER_OUTPUT_DIR,
         "mul",
-        { eva::constant_id<SPEC_ID_TYPE_O>(oDtype), eva::constant_id<SPEC_ID_TYPE_I>(in0Ten.dtype()) });
+        { eva::constant_id<SPEC_ID_DTYPE_O>(oDtype), eva::constant_id<SPEC_ID_DTYPE_I>(in0Ten.dtype()) });
     if (!descSet_)
         descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));
 
@@ -128,10 +131,17 @@ inline void Mul::run(eva::CommandBuffer cmdBuff)
         uint32_t rank;
     } constants = { N, broadcastRank_ };
 
+    // One thread per element; workgroups past the x limit fold into y (mul.comp re-linearizes).
+    constexpr uint32_t wgSize = 64;   // = local_size_x of mul
+    const uint32_t groups = CEIL_DIV(N, wgSize);
+    const uint32_t limX = device().maxComputeWorkGroupCount()[0];
+    const uint32_t gy = std::max(1u, CEIL_DIV(groups, limX));
+    const uint32_t gx = CEIL_DIV(groups, gy);
+
     cmdBuff.bindPipeline(pipe_)
         .setPushConstants(0, sizeof(constants), &constants)
         .bindDescSets({ descSet_ })
-        .dispatch2(N)
+        .dispatch(gx, gy)
         .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outBuf / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 

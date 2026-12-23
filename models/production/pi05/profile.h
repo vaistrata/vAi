@@ -21,9 +21,7 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     for (auto& b : visionEncoder.blocks)
     {
         tag(b.norm1, "Vision.LayerNorm");
-        tag(b.mhAttn.projQ, lin("Vision", Dv, Dv));
-        tag(b.mhAttn.projK, lin("Vision", Dv, Dv));
-        tag(b.mhAttn.projV, lin("Vision", Dv, Dv));
+        tag(b.mhAttn.projQKV, lin("Vision", Dv, 3 * Dv));
         tag(b.mhAttn.attn, "Vision.Attn");
         tag(b.mhAttn.projOut, lin("Vision", Dv, Dv));
         tag(b.norm2, "Vision.LayerNorm");
@@ -44,9 +42,7 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
         for (auto& b : gemma.blocks)
         {
             tag(b.norm1, std::string(tower) + ".RmsNorm");
-            tag(b.mhAttn.projQ, lin(tower, D, Dq));
-            tag(b.mhAttn.projK, lin(tower, D, Dkv));
-            tag(b.mhAttn.projV, lin(tower, D, Dkv));
+            tag(b.mhAttn.projQKV, lin(tower, D, Dq + 2 * Dkv));
             if (b.mhAttn.cacheMgr)
                 tag(*b.mhAttn.cacheMgr, std::string(tower) + ".CacheManager");
             tag(b.mhAttn.attn, std::string(tower) + ".Attn");
@@ -63,13 +59,6 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     if (auto& norm = languageEncoder.finalNorm)
         tag(*norm, "Language.RmsNorm");
     tag(actionDecoder.finalNorm, "Action.RmsNorm");
-
-    // The expert's gated residuals, EleAffine in place of Gemma's folded adds.
-    for (auto& b : actionDecoder.blocks)
-    {
-        tag(b.fma1, "Action.EleAffine");
-        tag(b.fma2, "Action.EleAffine");
-    }
 
     tag(promptEmbed, "Language.Embedding");
     tag(actionProj, "Action.ActionProj");

@@ -4,9 +4,9 @@
      endPos = startPos + Tkv   (the last workgroup to finish)
      noCache:   Kc[h, t] = rope(K[t, h], pos(t)),  Vc[h, t] = V[t, h]
 
- - K / V (typeI) [B, Tkv, ., Dh] arrive token-major: token rows kStride /
+ - K / V (dtypeI) [B, Tkv, ., Dh] arrive token-major: token rows kStride /
    vStride apart, K's first head at kOffset and V's at vOffset (a fused
-   projection's), heads KV heads each. Kc / Vc (typeO) are [B, heads, rows, Dh] (headFirst), else
+   projection's), heads KV heads each. Kc / Vc (dtypeO) are [B, heads, rows, Dh] (headFirst), else
    [B, rows, heads, Dh]: the attention's layout. rows are the cache's, or Tkv
    with noCache; B is 1 with a cache. All are fp32 or fp16 through
    same-binding aliases; the rotation is fp32.
@@ -31,11 +31,11 @@
 
 layout(local_size_x = 64) in;
 
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;   // K / V dtype
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;   // Kc / Vc dtype
-layout(constant_id = 0) const uint ring = 0u;                // 1: row(p) = p % rows
-layout(constant_id = 1) const uint noCache = 0u;             // 1: no cache, K / V only laid out (K turned)
-layout(constant_id = 11) const uint headFirst = 1u;          // Kc / Vc [B, heads, rows, Dh]; 0: [B, rows, heads, Dh]
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;   // K / V dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;   // Kc / Vc dtype
+layout(constant_id = 0) const uint ring = 0u;                  // 1: row(p) = p % rows
+layout(constant_id = 1) const uint noCache = 0u;               // 1: no cache, K / V only laid out (K turned)
+layout(constant_id = 11) const uint headFirst = 1u;            // Kc / Vc [B, heads, rows, Dh]; 0: [B, rows, heads, Dh]
 
 layout(set = 0, binding = 0) readonly buffer K_BUF_F32 { float bK_f32[]; };   // K [B, Tkv, ., Dh]
 layout(set = 0, binding = 0) readonly buffer K_BUF_F16 { float16_t bK_f16[]; };
@@ -64,10 +64,10 @@ layout(push_constant) uniform PushConstants {
     uint vOffset;    // elements to V's first head in a token row
 };
 
-float readK(uint i)           { return (typeI == DTYPE_F32) ? bK_f32[i] : float(bK_f16[i]); }
-float readV(uint i)           { return (typeI == DTYPE_F32) ? bV_f32[i] : float(bV_f16[i]); }
-void writeKc(uint i, float v) { if (typeO == DTYPE_F32) bKc_f32[i] = v; else bKc_f16[i] = float16_t(v); }
-void writeVc(uint i, float v) { if (typeO == DTYPE_F32) bVc_f32[i] = v; else bVc_f16[i] = float16_t(v); }
+float readK(uint i)           { return (dtypeI == DTYPE_F32) ? bK_f32[i] : float(bK_f16[i]); }
+float readV(uint i)           { return (dtypeI == DTYPE_F32) ? bV_f32[i] : float(bV_f16[i]); }
+void writeKc(uint i, float v) { if (dtypeO == DTYPE_F32) bKc_f32[i] = v; else bKc_f16[i] = float16_t(v); }
+void writeVc(uint i, float v) { if (dtypeO == DTYPE_F32) bVc_f32[i] = v; else bVc_f16[i] = float16_t(v); }
 
 int ropeStartPos() { return int(startPos); }
 

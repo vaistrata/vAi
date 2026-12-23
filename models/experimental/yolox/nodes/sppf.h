@@ -46,8 +46,8 @@ inline SPPF::SPPF()
 inline SPPF::SPPF(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 
 inline void SPPF::prepare()
@@ -61,13 +61,13 @@ inline void SPPF::prepare()
     if (!pipe || p != pipeParams)
     {
         pipeParams = p;
-        static eva::ComputePipeline cached[2][2];   // [typeI][typeO]
+        static eva::ComputePipeline cached[2][2];   // [dtypeI][dtypeO]
         eva::ComputePipeline& c = cached[uint32_t(p.iDtype)][uint32_t(oDtype)];
         if (!c)
         {
             c = vai::getVaiDevice().createComputePipeline({
                 .csStage =
-                    sppfSpv + eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype) + eva::constant_id<SPEC_ID_TYPE_O>(oDtype),
+                    sppfSpv + eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype) + eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),
             });
         }
         pipe = c;

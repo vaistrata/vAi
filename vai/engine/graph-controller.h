@@ -47,8 +47,6 @@ class GraphController
     uint64_t thenDead_ = 0, elseDead_ = 0;   // beginRecord() snapshot
     uint64_t currentInputs_ = 0;
 
-    bool isGateMerge(const NodeSlot& in) const;
-
     // Which branch of each gate this recording leaves out.
     void snapshotGates();
 
@@ -61,9 +59,6 @@ public:
     // `totalInputs` are every graph input node, in the order their bits take.
     // beginRecord() later names the subset a recording actually brings.
     void build(const std::vector<Node*>& sortedNodes, const std::vector<const Node*>& totalInputs);
-
-    // A fan-in slot is legal only where one gate's two branches meet.
-    bool fanInIsGateMergeOnly() const;
 
     // Freeze what this recording bakes in: the gate states, and the inputs
     // this forward brings.
@@ -136,14 +131,9 @@ inline void GraphController::build(const std::vector<Node*>& sortedNodes, const 
             // none of its producers has to drop it.
             std::vector<uint64_t> anySlot;
             for (auto& [name, slot] : node->slots())
-            {
-                if (slot.type() != NodeSlot::Input || slot.connections().empty())
-                    continue;
-
-                for (const NodeSlot* producer : slot.connections())
+                for (const NodeSlot* producer : slot.fromSlots())
                     for (uint64_t m : listOfNeededInputs_[index_.at(&producer->parent())])
                         addMinimal(anySlot, m);
-            }
             listOfNeededInputs_[i] = std::move(anySlot);
         }
         else
@@ -151,11 +141,11 @@ inline void GraphController::build(const std::vector<Node*>& sortedNodes, const 
             std::vector<uint64_t> neededInputs = { 0 };
             for (auto& [name, slot] : node->slots())
             {
-                if (slot.type() != NodeSlot::Input || slot.connections().empty())
+                if (slot.fromSlots().empty())
                     continue;
 
                 std::vector<uint64_t> anyProducer;
-                for (const NodeSlot* producer : slot.connections())
+                for (const NodeSlot* producer : slot.fromSlots())
                     for (uint64_t m : listOfNeededInputs_[index_.at(&producer->parent())])
                         addMinimal(anyProducer, m);
 
@@ -177,18 +167,16 @@ inline void GraphController::build(const std::vector<Node*>& sortedNodes, const 
         if (node->flags() & Node::gate)
         {
             const uint64_t gateBit = uint64_t(1) << gateSeen++;
-            for (const NodeSlot* c : node->slot("then").connections())
+            for (const NodeSlot* c : node->slot("then").toSlots())
                 reach_[index_.at(&c->parent())].thenBits |= gateBit;
-            for (const NodeSlot* c : node->slot("else").connections())
+            for (const NodeSlot* c : node->slot("else").toSlots())
                 reach_[index_.at(&c->parent())].elseBits |= gateBit;
         }
 
         // What this node inherited flows on through every branch it feeds.
         for (auto& [name, slot] : node->slots())
         {
-            if (slot.type() != NodeSlot::Output)
-                continue;
-            for (const NodeSlot* c : slot.connections())
+            for (const NodeSlot* c : slot.toSlots())
             {
                 Reach& downstream = reach_[index_.at(&c->parent())];
                 downstream.thenBits |= inherited.thenBits;
@@ -230,52 +218,6 @@ inline bool GraphController::hasNeedsFed(size_t nodeIdx) const
         if ((currentInputs_ & neededInputs) == neededInputs)
             return true;
     return false;
-}
-
-/*
-Two producers on one slot are only meaningful under mutual exclusion, so every
-producer must sit on one of a single gate's two branches, and both branches must
-be used. Membership is exclusive on purpose: a node both branches reach lies past
-the merge and stays live, so it must not count as either side.
-*/
-inline bool GraphController::isGateMerge(const NodeSlot& in) const
-{
-    for (size_t b = 0; b < gates_.size(); ++b)
-    {
-        const node::Gate* gate = gates_[b];
-        const uint64_t gateBit = uint64_t(1) << b;
-        const NodeSlot* thenSlot = gate->findSlot("then");
-        const NodeSlot* elseSlot = gate->findSlot("else");
-
-        bool usedThen = false, usedElse = false, allOnThisGate = true;
-
-        for (const NodeSlot* producer : in.connections())
-        {
-            const Reach& r = reach_.at(index_.at(&producer->parent()));
-            const bool onThen = producer == thenSlot
-                             || ((r.thenBits & gateBit) && !(r.elseBits & gateBit));
-            const bool onElse = producer == elseSlot
-                             || ((r.elseBits & gateBit) && !(r.thenBits & gateBit));
-
-            if      (onThen) usedThen = true;
-            else if (onElse) usedElse = true;
-            else { allOnThisGate = false; break; }
-        }
-
-        if (allOnThisGate && usedThen && usedElse)
-            return true;
-    }
-    return false;
-}
-
-inline bool GraphController::fanInIsGateMergeOnly() const
-{
-    for (const auto& [node, i] : index_)
-        for (const auto& [name, slot] : node->slots())
-            if (slot.type() == NodeSlot::Input && slot.connections().size() >= 2)
-                if (!isGateMerge(slot))
-                    return false;
-    return true;
 }
 
 } // namespace vai

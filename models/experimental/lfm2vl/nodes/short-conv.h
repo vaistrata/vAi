@@ -64,10 +64,10 @@ private:
 inline ShortConv::ShortConv(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("weight", vai::NodeSlot::Persistent);
-    addSlot("convState", vai::NodeSlot::Persistent);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("weight");
+    addSlot("convState");
 
     VAI_ASSERT(config_.convLen >= 2 && config_.convLen <= maxConvLen);
 
@@ -96,9 +96,9 @@ inline void ShortConv::prepare()
         pipe_ = pipelinePool().request(EXPERIMENTAL_LFM2VL_SHADER_OUTPUT_DIR, "short-conv", {
             eva::constant_id<0>(config_.convLen),          // convLen (L)
             eva::constant_id<1>(tileT),                    // tileT
-            eva::constant_id<SPEC_ID_TYPE_O>(p.oDtype),    // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype),    // typeI
-            eva::constant_id<SPEC_ID_TYPE_W>(p.wDtype),    // typeW
+            eva::constant_id<SPEC_ID_DTYPE_O>(p.oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype),   // dtypeI
+            eva::constant_id<SPEC_ID_DTYPE_W>(p.wDtype),   // dtypeW
         });
         // clang-format on
         if (!descSet_)

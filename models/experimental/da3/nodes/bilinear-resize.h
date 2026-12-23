@@ -48,8 +48,8 @@ inline BilinearResize::BilinearResize(Config config)
 {
     VAI_ASSERT(config_.outHeight >= 1u && config_.outWidth >= 1u);
 
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 
 inline void BilinearResize::prepare()
@@ -67,8 +67,8 @@ inline void BilinearResize::prepare()
         pipeParams_ = p;
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_DA3_SHADER_OUTPUT_DIR, "bilinear-resize", {
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype)    // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)    // dtypeI
         });
         // clang-format on
         if (!descSet_)

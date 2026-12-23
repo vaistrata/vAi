@@ -49,8 +49,8 @@ inline GatedMul::GatedMul() : GatedMul(Config()) {}
 inline GatedMul::GatedMul(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 
 inline void GatedMul::prepare()
@@ -66,8 +66,8 @@ inline void GatedMul::prepare()
         pipeParams = p;
         // clang-format off
         pipe = pipelinePool().request("gated-mul", {
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),                  // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),                          // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                 // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),                         // dtypeI
             eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)  // actType
         });
         // clang-format on

@@ -8,10 +8,10 @@
 
  Layout
   - I (in0) [T, 3C] = in_proj output, columns [B | C | x]; O (out0) [T, C].
-    fp32 or fp16 each (typeI / typeO), through same-binding aliases.
+    fp32 or fp16 each (dtypeI / dtypeO), through same-binding aliases.
   - STATE [C, L-1] fp32, persistent: Bx of the last L-1 tokens of the stream,
     so chunked prefill and decode continue across forwards.
-  - w (weight [C, L]) fp32 or fp16 (typeW).
+  - w (weight [C, L]) fp32 or fp16 (dtypeW).
   - kvCacheCount == 0 marks a sequence start: the carried state is ignored
     (read as zero), so a reset only zeroes the counter, never this buffer. A
     null counter binding reads as 0, so a node without one starts afresh on
@@ -31,11 +31,11 @@
 #extension GL_EXT_shader_16bit_storage : require
 #include "common/spec_constants.h"
 
-layout(constant_id = 0)              const uint convLen = 3u;          // L (= conv_L_cache)
-layout(constant_id = 1)              const uint tileT   = 32u;         // tokens per workgroup row
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO   = DTYPE_F32;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI   = DTYPE_F32;
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW   = DTYPE_F32;
+layout(constant_id = 0)               const uint convLen = 3u;          // L (= conv_L_cache)
+layout(constant_id = 1)               const uint tileT   = 32u;         // tokens per workgroup row
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO  = DTYPE_F32;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI  = DTYPE_F32;
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW  = DTYPE_F32;
 
 layout(local_size_x = 64) in;
 
@@ -55,12 +55,12 @@ layout(push_constant) uniform PushConstants {
 
 const uint MAX_L = 9u;   // the node asserts convLen <= MAX_L
 
-float readI(uint i) { return typeI == DTYPE_F32 ? bufferI_f32[i] : float(bufferI_f16[i]); }
-float readW(uint i) { return typeW == DTYPE_F32 ? bufferW_f32[i] : float(bufferW_f16[i]); }
+float readI(uint i) { return dtypeI == DTYPE_F32 ? bufferI_f32[i] : float(bufferI_f16[i]); }
+float readW(uint i) { return dtypeW == DTYPE_F32 ? bufferW_f32[i] : float(bufferW_f16[i]); }
 void writeO(uint i, float v)
 {
-    if (typeO == DTYPE_F32) bufferO_f32[i] = v;
-    else                    bufferO_f16[i] = float16_t(v);
+    if (dtypeO == DTYPE_F32) bufferO_f32[i] = v;
+    else                     bufferO_f16[i] = float16_t(v);
 }
 
 // Bx at stream position t (t >= 0, inside this forward).

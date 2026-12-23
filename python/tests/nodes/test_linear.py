@@ -53,14 +53,14 @@ def test_linear(m, k, n, has_bias, activation, split_size, tol, alt_m):
 EPILOGUE_PATHS = [pytest.param(4, FP32, id="slab"), pytest.param(33, FP16, id="tile")]
 
 
-# The residual joins after the activation (a following add).
+# The shift joins after the activation (a following add).
 @pytest.mark.parametrize("m, tol", EPILOGUE_PATHS)
-def test_linear_residual(m, tol):
+def test_linear_shift(m, tol):
     k, n = 64, 48
     check_node(
         lambda: nodes.LinearNode(in_dim=k, out_dim=n, act_type=pyvai.ActType.RELU),
-        {"in0": (m, k), "residual": (m, n)},
-        lambda in0, residual, weight, bias: F.relu(F.linear(in0, weight, bias)) + residual,
+        {"in0": (m, k), "shift": (m, n)},
+        lambda in0, shift, weight, bias: F.relu(F.linear(in0, weight, bias)) + shift,
         params={"weight": normal((n, k), 1.0 / np.sqrt(k)), "bias": (n,)},
         tol=tol,
     )

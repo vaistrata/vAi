@@ -21,40 +21,40 @@ A node can also record multiple GPU kernels. Some nodes, such as `Identity` and 
 
 ## 1. Slots and tensors
 
-A slot is where a node holds tensors and exchanges them with other nodes. Who prepares the value and what it is used for depend on the slot type.
+A slot is where a node holds tensors and exchanges them with other nodes. Slots have no type: their role follows from their connections and from who prepares the value.
 
-| Type | Who prepares the value | Purpose |
+| Role | Who prepares the value | Purpose |
 |---|---|---|
-| `Input` | Preceding node or model input | Value fed into the operation |
-| `Output` | Node | Result of the operation |
-| `Persistent` | User or node | Weights, and state kept between executions |
-| `Temporary` | Node | Workspace inside the operation |
-| `PersistentOrInput` | User or preceding node | Parameter filled with weights or received through a connection |
+| Input | Preceding node or model input | Value fed into the operation |
+| Output | Node | Result of the operation |
+| Weights and state | User or node | Weights, and state kept between executions |
+| Workspace | Node | Workspace inside the operation |
+| Weight or input | User or preceding node | Parameter filled with weights or received through a connection |
 
-### 1.1 `Input`
+### 1.1 Input
 
 Receives the output of a preceding node through a connection. At the start of the graph, it receives the tensor passed as a model input. Llama's `lmHead` receives the output of `decoder` in `in0`.
 
-### 1.2 `Output`
+### 1.2 Output
 
 In `prepare()`, the node determines the shape and dtype of the result and prepares the tensor. `run()` records the GPU commands that fill that buffer. The `out0` of `lmHead` holds the scores over the vocabulary and connects to `in0` of the next node, `topkSampling`.
 
-### 1.3 `Persistent`
+### 1.3 Weights and state
 
 Holds fixed values such as weights, or state that changes during execution such as a KV cache.
 
 - The user prepares the weights an operation needs, such as `Linear`'s `weight`. If a required weight is missing, the node fails when it validates shapes.
 - The node prepares its own state. Examples are `CacheManager`'s `K_cache` and `V_cache`, and `Rope`'s `freqs`. A KV cache is state that holds the keys and values of previous tokens, and `CacheManager` creates the cache tensors at construction when `kvCacheSize` is greater than 0.
 
-The values of `Persistent` slots remain after commands are recorded. Values in other slot types are cleared after recording, so inference results are received through [model outputs](neural-net.md#1-model-inputs-and-outputs).
+Values that exist before commands are recorded remain after recording. Values the recording fills (outputs, workspaces, inputs received from preceding nodes) are cleared after recording, so inference results are received through [model outputs](neural-net.md#1-model-inputs-and-outputs).
 
-### 1.4 `Temporary`
+### 1.4 Workspace
 
 Workspace used inside an operation, such as `Linear`'s `partial`. It may be allocated only on the execution paths that need it and is not used for graph connections.
 
-### 1.5 `PersistentOrInput`
+### 1.5 Weight or input
 
-A parameter that the weight loader fills or that receives a preceding node's output through a connection. It acts as `Persistent` when not connected and as `Input` when connected. `Linear`'s `bias` and a normalization node's `scale` and `shift` are of this type. If the loader does not fill it and it is not connected, it is not applied. If the loader also fills a connected slot, an exception is thrown when the graph is finalized.
+A parameter that the weight loader fills or that receives a preceding node's output through a connection. When not connected it uses the value the loader filled, and when connected it uses the preceding node's value. `Linear`'s `bias` and a normalization node's `scale` and `shift` work this way. If the loader does not fill it and it is not connected, it is not applied.
 
 <a id="21-slot-names"></a>
 
@@ -67,7 +67,7 @@ lmHead.slot("weight");   // Slot present in Linear
 lmHead.slot("scale");    // Slot not present in Linear: exception
 ```
 
-Slots can also depend on the node configuration. `CacheManager`'s `K_cache` and `V_cache` exist only when `kvCacheSize` is greater than 0. `Linear`'s `bias` and `residual` slots always exist: `bias` applies only when it has a value, and `residual` only when it is connected. Llama's `lmHead` uses no bias.
+Slots can also depend on the node configuration. `CacheManager`'s `K_cache` and `V_cache` exist only when `kvCacheSize` is greater than 0. `Linear`'s `bias`, `scale` and `shift` slots always exist: each applies only when it has a value or is connected. Llama's `lmHead` uses no bias.
 
 The slot tables in [Built-in nodes](../06-nodes.md) show the slot configuration of each built-in node.
 
@@ -75,7 +75,7 @@ The slot tables in [Built-in nodes](../06-nodes.md) show the slot configuration 
 
 ## 2. Connecting node slots
 
-The connection operator `-` connects an `Output` slot on the left to an `Input` or `PersistentOrInput` slot on the right.
+The connection operator `-` connects an output slot of the node on the left to an input slot of the node on the right.
 
 ```cpp
 lmHead/"out0" - "in0"/topkSampling;
@@ -94,7 +94,7 @@ The slot selection operator `/` selects an input slot when placed on the left of
 | `node/"Y"` | `in0` | `Y` |
 | `"X"/node/"Y"` | `X` | `Y` |
 
-So the connection above can be shortened to `lmHead - topkSampling`. Only `Input` and `PersistentOrInput` slots are selected on the input side, and only `Output` slots on the output side.
+So the connection above can be shortened to `lmHead - topkSampling`. The engine does not check slot roles, so select an input slot on the input side and an output slot on the output side.
 
 <a id="32-nodes-with-multiple-slots"></a>
 
@@ -119,7 +119,7 @@ input - norm1 - mhAttn - "in0"/add1;
 input                  - "in1"/add1;
 ```
 
-The two connections go to different inputs of `Add`, so `in0` and `in1` are distinguished. The Llama implementation uses the `residual` slot of the projection node instead of a separate `Add`.
+The two connections go to different inputs of `Add`, so `in0` and `in1` are distinguished. The Llama implementation uses the `shift` slot of the projection node instead of a separate `Add`.
 
 ### 2.3 Merging Gate paths
 

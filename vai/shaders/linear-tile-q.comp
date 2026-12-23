@@ -43,7 +43,7 @@ layout(constant_id = 9)  const uint sgpMIter = 2;             // pieces per subg
 layout(constant_id = 10) const uint sgpNIter = 2;             // pieces per subgroup tile along N (= sgN / sgpN)
 layout(constant_id = 12) const uint robustBufferAccess = 0;   // robust buffer access (0: disabled, 1: enabled)
 
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
 layout(constant_id = SPEC_ID_QUANTIZE) const uint quantize = DTYPE_Q8;  // W's quantized dtype
 
 const uint WORDS        = wgK / 4;      // words per row per k-block
@@ -63,7 +63,7 @@ layout(push_constant) uniform PushConstants {
     uint splitSize;   // K span per workgroup-z (= K without splitting)
 };
 
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 // One k-block of W rows (tileA) and inQuant rows (tileB) as words, and each
 // row's scale.

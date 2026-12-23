@@ -53,10 +53,10 @@ Source: [`vai/nodes/activation.h`](../../vai/nodes/activation.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 
@@ -89,11 +89,11 @@ Source: [`vai/nodes/add.h`](../../vai/nodes/add.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `in1` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `in1` |  |
 
 **Behavior and constraints**
 
@@ -118,10 +118,10 @@ Source: [`vai/nodes/argmax.h`](../../vai/nodes/argmax.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Behavior and constraints**
 
@@ -142,26 +142,28 @@ Source: [`vai/nodes/attention.h`](../../vai/nodes/attention.h)
 
 **Signature**
 
-- Input: Q [..., Tq, H, headDim], H = Hq or more; K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim]
+- Input: Q [..., Tq, H, headDim], H = Hq or more; K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim]; positions [Tq, 3] with MRoPE, uint32 in 4-byte slots
 - Output: out0 attention [..., Tq, Hq, headDim]
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `K` | Input |  |
-| `Q` | Input |  |
-| `V` | Input |  |
-| `out0` | Output |  |
-| `freqs` | Persistent |  |
-| `partialML` | Temporary |  |
-| `partialO` | Temporary |  |
-| `turnedQ` | Temporary |  |
-| `xe3L` | Temporary |  |
-| `xe3P` | Temporary |  |
-| `xe3Q` | Temporary |  |
-| `xe3S` | Temporary |  |
-| `xe3V` | Temporary |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `Q` |  |
+| `K` |  |
+| `V` |  |
+| `partialO` |  |
+| `partialML` |  |
+| `xe3Kt` |  |
+| `xe3V` |  |
+| `xe3S` |  |
+| `xe3P` |  |
+| `xe3Q` |  |
+| `xe3L` |  |
+| `freqs` |  |
+| `turnedQ` |  |
+| `positions` |  |
 
 **Config**
 
@@ -183,7 +185,7 @@ so every count below stays per-sequence.
 
 Q, K, V arrive as three separate buffers (so callers can transform K but
 not V in between, e.g. CacheManager's RoPE). Supports GQA (numKVHeads <
-numQHeads). Q and K / V may differ in dtype (typeI / typeKV).
+numQHeads). Q and K / V may differ in dtype (dtypeI / dtypeKV).
 
 Q is token-major, the projection's own layout. Its heads lead each token
 row, which may run on (a fused projection's K / V after them). K / V come
@@ -193,7 +195,7 @@ kHeadOffset / vHeadOffset placing K's and V's.
 
 Config::ropeCfg turns Q by RoPE here, at the positions its keys sit at: query
 t at keys - Tq + t (Sequential), its grid row and column (Grid2D,
-setGridWidth()), or the rows setPositions() binds (MRoPE). The FA kernels
+setGridWidth()), or its (t, h, w) row of positions (MRoPE). The FA kernels
 turn Q as they stage it; the naive and Xe3 paths, which read Q again per
 key, turn it first in a pass of its own (rope, into turnedQ).
 
@@ -275,21 +277,22 @@ Source: [`vai/nodes/cache-manager.h`](../../vai/nodes/cache-manager.h)
 
 **Signature**
 
-- Input: K / V [..., Tkv, H, Dh] this forward's keys and values, K unrotated; H is Hkv, or more when one sits in a fused projection's rows (kHeadOffset / vHeadOffset place them); K's and V's may differ
+- Input: K / V [..., Tkv, H, Dh] this forward's keys and values, K unrotated; H is Hkv, or more when one sits in a fused projection's rows (kHeadOffset / vHeadOffset place them); K's and V's may differ; positions [Tkv, 3] with MRoPE, uint32 in 4-byte slots
 - Params: K_cache / V_cache at Config::kvCacheDtype (a cache only)
 - Output: outK / outV, for Attention's K / V: K_cache / V_cache with a cache, else K turned and V; [Hkv, rows, Dh] each (headFirst), else [rows, Hkv, Dh], rows the cache's or Tkv
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `K` | Input |  |
-| `V` | Input |  |
-| `outK` | Output |  |
-| `outV` | Output |  |
-| `K_cache` | Persistent |  |
-| `V_cache` | Persistent |  |
-| `freqs` | Persistent |  |
+| Slot | Notes |
+|---|---|
+| `outK` |  |
+| `outV` |  |
+| `K` |  |
+| `V` |  |
+| `K_cache` |  |
+| `V_cache` |  |
+| `freqs` |  |
+| `positions` |  |
 
 **Config**
 
@@ -308,8 +311,8 @@ Source: [`vai/nodes/cache-manager.h`](../../vai/nodes/cache-manager.h)
 **Behavior and constraints**
 
 Row t of K turns by RoPE at startPos + t (Sequential), by its grid row and
-column (Grid2D, setGridWidth()), by the positions setPositions() binds
-(MRoPE), or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
+column (Grid2D, setGridWidth()), by its (t, h, w) row of positions (MRoPE),
+or not at all. With a cache (kvCacheSize > 0, one sequence) it lands
 with row t of V at cache row startPos + t (ringed: % rows). startPos is the
 uint setStartPos() binds, read at dispatch time; by default the node's own
 endPos, where the last forward ended. The workgroup that finishes last writes
@@ -341,10 +344,10 @@ Source: [`vai/nodes/concat.h`](../../vai/nodes/concat.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0, in1, …` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0, in1, …` |  |
 
 **Config**
 
@@ -389,17 +392,17 @@ Source: [`vai/nodes/convolution.h`](../../vai/nodes/convolution.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `residual` | Input |  |
-| `out0` | Output |  |
-| `bias` | Persistent |  |
-| `scale` | Persistent |  |
-| `weight` | Persistent |  |
-| `split` | Temporary |  |
-| `winM` | Temporary |  |
-| `winV` | Temporary |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `weight` |  |
+| `bias` |  |
+| `scale` |  |
+| `residual` |  |
+| `winV` |  |
+| `winM` |  |
+| `split` |  |
 
 **Config**
 
@@ -460,11 +463,11 @@ Source: [`vai/nodes/cyclic-table-reader.h`](../../vai/nodes/cyclic-table-reader.
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `table` | Persistent |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `table` |  |
 
 **Config**
 
@@ -498,12 +501,12 @@ Source: [`vai/nodes/ele-affine.h`](../../vai/nodes/ele-affine.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `scale` | PersistentOrInput |  |
-| `shift` | PersistentOrInput |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `scale` |  |
+| `shift` |  |
 
 **Behavior and constraints**
 
@@ -513,7 +516,7 @@ over any axes as long as the axes it keeps are adjacent, e.g. [1, D] over
 [T, D], or [C, 1, 1] over [C, H, W].
 
 An add is shift alone, a multiply scale alone, and a gated residual x + g * y
-both, EleAffine(in0 = y, scale = g, shift = x) (e.g. pi0.5's adaRMS blocks).
+both, EleAffine(in0 = y, scale = g, shift = x).
 
 **Kernels**
 
@@ -534,10 +537,10 @@ Source: [`vai/nodes/flatten.h`](../../vai/nodes/flatten.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `in0` |  |
+| `out0` |  |
 
 **Behavior and constraints**
 
@@ -558,11 +561,11 @@ Source: [`vai/nodes/gate.h`](../../vai/nodes/gate.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `else` | Output |  |
-| `then` | Output |  |
+| Slot | Notes |
+|---|---|
+| `in0` |  |
+| `then` |  |
+| `else` |  |
 
 **Behavior and constraints**
 
@@ -595,10 +598,10 @@ Source: [`vai/nodes/gated-mul.h`](../../vai/nodes/gated-mul.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 
@@ -630,17 +633,17 @@ Source: [`vai/nodes/group-norm.h`](../../vai/nodes/group-norm.h)
 **Signature**
 
 - Input: in0 [..., C, H, W], optional residual [..., C, H, W]
-- Output: activation(scale[c] * (in0 - μ[g(c)]) * rsqrt(σ²[g(c)] + eps) + shift[c]) + residual
+- Output: activation(scale[c] * (in0 - μ[g(c)]) * rsqrt(σ²[g(c)] + eps) + shift[c] + residual)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `residual` | Input |  |
-| `out0` | Output |  |
-| `scale` | PersistentOrInput |  |
-| `shift` | PersistentOrInput |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `scale` |  |
+| `shift` |  |
+| `residual` |  |
 
 **Config**
 
@@ -648,7 +651,6 @@ Source: [`vai/nodes/group-norm.h`](../../vai/nodes/group-norm.h)
 |---|---|---|---|
 | `groups` | `uint32_t` | Not specified |  |
 | `eps` | `float` | `1e-5f` |  |
-| `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `inPlace` | `bool` | `false` | out0 is in0 |
 
@@ -656,9 +658,8 @@ Source: [`vai/nodes/group-norm.h`](../../vai/nodes/group-norm.h)
 
 The channel axis is third from the end; the axes before it are independent
 samples. scale / shift [C] are parameters the loader fills, or inputs wired
-from upstream (e.g. AdaGN's timestep modulation); shift applies when present. The "residual" input (input dtype) applies when wired,
-added after the activation or, with ResidualOrder::BeforeActivation,
-before it. The channels split into `groups` consecutive groups; each group's statistics
+from upstream (e.g. AdaGN's timestep modulation); shift applies when present. The "residual" input (input dtype) applies when wired.
+The channels split into `groups` consecutive groups; each group's statistics
 are computed at run time over its C/groups channels and all of their spatial
 positions (unlike BatchNorm, which reads μ/σ² trained offline). One
 workgroup per group (group-norm), statistics from a shifted 1-pass
@@ -697,10 +698,10 @@ Source: [`vai/nodes/identity.h`](../../vai/nodes/identity.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `in0` |  |
+| `out0` |  |
 
 **Behavior and constraints**
 
@@ -716,17 +717,17 @@ Source: [`vai/nodes/index-copy.h`](../../vai/nodes/index-copy.h)
 
 **Signature**
 
-- Input: in0 [d0, .., d(r-1)] src in0's shape with d(axis) replaced by N index [N] with indexSlot: uint32 in 4-byte slots, as token ids ride
+- Input: in0 [d0, .., d(r-1)] src in0's shape with d(axis) replaced by N index [N] uint32 in 4-byte slots, as token ids ride
 - Output: out0 in0 with out0[.., index[n], ..] = src[.., n, ..] along axis
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `index` | Input |  |
-| `src` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `src` |  |
+| `index` |  |
 
 **Config**
 
@@ -734,14 +735,10 @@ Source: [`vai/nodes/index-copy.h`](../../vai/nodes/index-copy.h)
 |---|---|---|---|
 | `axis` | `uint32_t` | `0` |  |
 | `accumulate` | `bool` | `false` | out0[.., index[n], ..] += src[.., n, ..], as torch.index_put_(accumulate=True) |
-| `indexSlot` | `bool` | `false` | the index is the input "index", not setIndex's buffer |
 
 **Behavior and constraints**
 
-The index is N uint32: by default in a host-visible buffer the model owns and
-hands over with setIndex, or with indexSlot the input "index" (e.g. one the GPU
-computes). It is read at dispatch time, so rewriting the buffer after sync()
-needs no re-recording. An entry past d(axis) leaves its slice unwritten.
+An entry past d(axis) leaves its slice unwritten.
 
 out0 aliases in0 and only the N slices are written (= index_copy_), so no
 other node may read in0 after this one. src may be left out of a recording,
@@ -764,32 +761,20 @@ Source: [`vai/nodes/index-select.h`](../../vai/nodes/index-select.h)
 
 **Signature**
 
-- Input: in0 [N, d1, .., dn] (fp32 or fp16) index [K] with indexSlot: uint32 in 4-byte slots, as token ids ride
+- Input: in0 [N, d1, .., dn] (fp32 or fp16) index [K] uint32 in 4-byte slots, as token ids ride
 - Output: out0 [K, d1, .., dn] out0[k] = in0[index[k]], in0's dtype
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `index` | Input |  |
-| `out0` | Output |  |
-
-**Config**
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `constantInput` | `bool` | `false` | in0 is a parameter, not an input |
-| `indexSlot` | `bool` | `false` | the index is the input "index", not setIndex's buffer |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `index` |  |
 
 **Behavior and constraints**
 
-The index is K uint32: by default in a host-visible buffer the model owns and
-hands over with setIndex(buffer, K), or with indexSlot the input "index" (e.g.
-one the GPU computes). It is read at dispatch time, so rewriting the buffer
-after sync() needs no re-recording; a new K does, as out0's shape follows it.
-
 Rows come in index order, repeats kept. An entry past N gives a zero row.
-With constantInput, in0 is a parameter the loader fills (e.g. a lookup table).
 
 **Kernels**
 
@@ -810,13 +795,12 @@ Source: [`vai/nodes/layer-norm.h`](../../vai/nodes/layer-norm.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `residual` | Input |  |
-| `out0` | Output |  |
-| `scale` | PersistentOrInput |  |
-| `shift` | PersistentOrInput |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `scale` |  |
+| `shift` |  |
 
 **Config**
 
@@ -827,12 +811,13 @@ Source: [`vai/nodes/layer-norm.h`](../../vai/nodes/layer-norm.h)
 
 **Behavior and constraints**
 
-scale / shift   [D] (or [1, D] as an input); parameters the loader fills, or
-inputs wired from upstream (e.g. DiT's adaLN). shift applies
-when present.
-residual        [..., D] as out0, added to the output when wired.
+scale           [D] (or [1, D] as an input)
+shift           [D] (or [1, D] as an input), or out0's shape (e.g. the
+residual stream a post-norm adds back); applies when present
+Parameters the loader fills, or inputs wired from upstream (e.g.
+DiT's adaLN), each at its own dtype.
 
-O[i, j] = (I[i, j] - mean(I[i, :])) * rsqrt(var(I[i, :]) + eps) * scale[j] + shift[j]
+O[i, j] = (I[i, j] - mean(I[i, :])) * rsqrt(var(I[i, :]) + eps) * scale[j] + shift[i, j]
 
 One workgroup per row (layer-norm); the row statistics come from a
 shifted 1-pass reduction (Chan–Golub–LeVeque) accumulated in fp32
@@ -870,16 +855,17 @@ Source: [`vai/nodes/linear.h`](../../vai/nodes/linear.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `residual` | Input |  |
-| `out0` | Output |  |
-| `weight` | Persistent |  |
-| `bias` | PersistentOrInput |  |
-| `inQuant` | Temporary |  |
-| `inputF16` | Temporary |  |
-| `partial` | Temporary |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `weight` |  |
+| `partial` |  |
+| `inputF16` |  |
+| `bias` |  |
+| `scale` |  |
+| `shift` |  |
+| `inQuant` |  |
 
 **Config**
 
@@ -888,7 +874,6 @@ Source: [`vai/nodes/linear.h`](../../vai/nodes/linear.h)
 | `inDim` | `uint32_t` | Not specified |  |
 | `outDim` | `uint32_t` | Not specified |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
-| `scalarScale` | `float` | `1.0f` | s, right after the activation |
 | `splitSize` | `uint32_t` | `0` | split-K: K length per split (0: the vendor's count per shape) |
 | `glu` | `bool` | `false` |  |
 
@@ -926,18 +911,17 @@ change selects a different tile, the pipeline is re-requested from the pool.
 
 Split-K (splitSize option; 0 selects the vendor's rule per shape)
 accumulates partials P[splitCount, M, N] (oDtype) in a temporary buffer
-and folds them in a second pass (linear-reduce); bias / activation / the
-residual live in that reduce pass, unless linear-cm-amd fuses them into an
+and folds them in a second pass (linear-reduce); bias / activation / scale /
+shift live in that reduce pass, unless linear-cm-amd fuses them into an
 unsplit tile.
 
-O = s · activation(I · Wᵀ + bias) + R
+O = scale ⊙ activation(I · Wᵀ + bias) + shift
 
-s is Config::scalarScale (e.g. dt of an Euler step x + dt · v), 1 by default.
-
-"bias" (its own dtype) is a parameter the weight loader fills, or an input once
-wired (e.g. a per-step row added ahead of the activation); "residual" R (oDtype)
-is an input. Each is [M, N] or rows that repeat over M: [N], or one image's
-position table under a batch. Both slots always exist and apply only when
+"bias" and "scale" (each its own dtype) are parameters the weight loader fills,
+or inputs once wired (e.g. a per-step row added ahead of the activation; an
+Euler step's dt, x + dt · v, or a gated residual's gate); "shift" (oDtype) is
+an input (e.g. a block's skip). Each is [M, N] or rows that repeat over M: [N], or one image's
+position table under a batch. The slots always exist and apply only when
 filled or wired.
 
 A quantized "weight" stays [N, K], never packed: the float kernels
@@ -979,11 +963,11 @@ Source: [`vai/nodes/mul.h`](../../vai/nodes/mul.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `in1` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `in1` |  |
 
 **Behavior and constraints**
 
@@ -1008,10 +992,10 @@ Source: [`vai/nodes/nearest-upsample.h`](../../vai/nodes/nearest-upsample.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Behavior and constraints**
 
@@ -1037,10 +1021,10 @@ Source: [`vai/nodes/permute.h`](../../vai/nodes/permute.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Behavior and constraints**
 
@@ -1072,10 +1056,10 @@ Source: [`vai/nodes/pool2d.h`](../../vai/nodes/pool2d.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 
@@ -1112,10 +1096,10 @@ Source: [`vai/nodes/reshape.h`](../../vai/nodes/reshape.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Behavior and constraints**
 
@@ -1140,13 +1124,12 @@ Source: [`vai/nodes/rms-norm.h`](../../vai/nodes/rms-norm.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `residual` | Input |  |
-| `out0` | Output |  |
-| `scale` | PersistentOrInput |  |
-| `shift` | PersistentOrInput |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `scale` |  |
+| `shift` |  |
 
 **Config**
 
@@ -1159,12 +1142,13 @@ Source: [`vai/nodes/rms-norm.h`](../../vai/nodes/rms-norm.h)
 
 **Behavior and constraints**
 
-scale / shift   [D] (or [1, D] as an input), each applied when present: a
-parameter the loader filled, or an input wired from upstream
-(e.g. pi0.5's adaRMS)
-residual       [..., D] as out0, added to the output when wired
+scale           [D] (or [1, D] as an input)
+shift           [D] (or [1, D] as an input), or out0's shape (e.g. the
+residual stream a post-norm adds back)
+Each applies when present: a parameter the loader filled, or an
+input wired from upstream (e.g. pi0.5's adaRMS), at its own dtype.
 
-O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[j]) (+ residual[i, j])
+O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[i, j])
 
 The row statistic is a 1-pass sum of squares accumulated in fp32 regardless
 of I/O dtypes. The workgroup size depends on D, so the pipeline is requested in
@@ -1190,17 +1174,18 @@ Source: [`vai/nodes/rope.h`](../../vai/nodes/rope.h)
 
 **Signature**
 
-- Input: in0 [..., H, Tq, Dh] (Q or K, Dh even)
+- Input: in0 [..., H, Tq, Dh] (Q or K, Dh even); positions [Tq, 3] with MRoPE, uint32 in 4-byte slots
 - Params: freqs [Dh/2] per-pair angular frequency, built by the constructor
 - Output: out0 [..., H, Tq, Dh]
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `freqs` | Persistent |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `freqs` |  |
+| `positions` |  |
 
 **Config**
 
@@ -1225,7 +1210,7 @@ uint setStartPos() binds, read at dispatch time
 Grid2D      tokens are a raster grid setGridWidth() wide, row and column from tq;
 a push constant, so a new width re-records, as a new image size
 does anyway
-MRoPE       each token's (t, h, w) from the buffer setPositions() binds;
+MRoPE       each token's (t, h, w) from its row of positions;
 rope.comp picks the pair's axis from the sections
 
 **Kernels**
@@ -1247,11 +1232,11 @@ Source: [`vai/nodes/row-slice-scatter.h`](../../vai/nodes/row-slice-scatter.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `in1` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `in1` |  |
 
 **Config**
 
@@ -1280,10 +1265,10 @@ Source: [`vai/nodes/slice.h`](../../vai/nodes/slice.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 
@@ -1323,12 +1308,12 @@ Source: [`vai/nodes/token-embedding.h`](../../vai/nodes/token-embedding.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `posWeight` | Persistent |  |
-| `weight` | Persistent |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `weight` |  |
+| `posWeight` |  |
 
 **Config**
 
@@ -1374,11 +1359,11 @@ Source: [`vai/nodes/topk-sampling.h`](../../vai/nodes/topk-sampling.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
-| `cands` | Temporary |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
+| `cands` |  |
 
 **Config**
 
@@ -1428,10 +1413,10 @@ Source: [`vai/nodes/type-cast.h`](../../vai/nodes/type-cast.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 
@@ -1463,10 +1448,10 @@ Source: [`vai/nodes/unflatten.h`](../../vai/nodes/unflatten.h)
 
 **Slots**
 
-| Slot | Type | Notes |
-|---|---|---|
-| `in0` | Input |  |
-| `out0` | Output |  |
+| Slot | Notes |
+|---|---|
+| `out0` |  |
+| `in0` |  |
 
 **Config**
 

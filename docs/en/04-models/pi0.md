@@ -72,8 +72,8 @@ input("inState") - stateProj - output("outStateToken", config().oDefaultDtype);
 
 input("inStateToken")                                                       - "in0"/catStateActs;
 input("inActions") - actionProj              - actionTimeIn - actionTimeOut - "in1"/catStateActs;
-input("inActions") - stepTimeBias - "residual"/actionTimeIn;
-input("inActions")               - "residual"/velocityHead;
+input("inActions") - stepTimeBias - "bias"/actionTimeIn;
+input("inActions")                  - "shift"/velocityHead;
 catStateActs - actionDecoder - sliceActions - velocityHead - output("outActions");
 ```
 
@@ -88,11 +88,11 @@ The one graph holds two phases, each fed different inputs.
 
 **Decode** (`Net::decode`) takes the actions `[C, A]`, initialized with noise, runs `denoiseSteps` times, and writes the result back into the same tensor.
 
-- `actionProj` projects the actions to `[C, Da]`. `actionTimeIn` adds this step's time term (`stepTimeBias`) as its `residual` and applies SiLU, and `actionTimeOut` projects again.
+- `actionProj` projects the actions to `[C, Da]`. `actionTimeIn` adds this step's time term (`stepTimeBias`) as its `bias` and applies SiLU, and `actionTimeOut` projects again.
 - `catStateActs` puts the state token in front to form `[1 + C, Da]`, and `actionDecoder` computes over it with the prefix KV cache.
 - `sliceActions` drops the state token's row to leave `[C, Da]`, and `velocityHead` projects the velocity `v` to `[C, A]`.
 
-`velocityHead` takes the input actions as its `residual` and has `scalarScale` `-1 / denoiseSteps`, so its output is one Euler step, `x - v / denoiseSteps`. With no separate add node, it integrates from `t = 1` (noise) to `t = 0` (actions).
+`velocityHead` takes the input actions as its `shift`, and the loader fills its `scale` with `-1 / denoiseSteps`, so its output is one Euler step, `x - v / denoiseSteps`. With no separate add node, it integrates from `t = 1` (noise) to `t = 0` (actions).
 
 `visionEncoder`, `languageEncoder` and `actionDecoder` are the shared [`Transformer`](../../../vai/groups/transformer.h) group. It connects the blocks in order and ends with `finalNorm`.
 
@@ -146,25 +146,29 @@ cropRows - cropCols - splitPatches - perPatches - mergePatches - project;
 #### TransformerBlock
 
 ```cpp
-input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
-input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
+input - norm1 - mhAttn - lastRow - gate/"then" - norm2 - ffn;
+input - "shift"/mhAttn - lastRow - gate/"then" - "shift"/ffn;
 ```
 
-Instead of a separate `Add`, the last projection of each sublayer takes the residual through its `residual` slot and adds it within the kernel.
+Instead of a separate `Add`, the last projection of each sublayer takes the residual through its `shift` slot and adds it within the kernel.
 `lastRow` and `gate` are `optional` members created by configuration; when absent, they drop out of the connection. π0 does not use `lastRow`, and places `gate` only in `languageEncoder`'s last block.
 
 #### MultiHeadAttention
 
+Q, K, and V are computed with a single projection, `projQKV`. `attn` reads Q, and `cacheMgr` K and V, where each sits in the projection's token rows.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 - **`visionEncoder`**: Q, K and V all have 16 heads. It has neither RoPE nor a KV cache, so `cacheMgr` is not created.
-- **`languageEncoder`, `actionDecoder`**: with GQA, 8 query heads share 1 K/V head, and RoPE applies only to Q and K. With an input width of 1024, `actionDecoder`'s `projQ` maps 1024 -> 2048, `projK` and `projV` map 1024 -> 256, and `projOut` maps 2048 back to 1024.
+- **`languageEncoder`, `actionDecoder`**: with GQA, 8 query heads share 1 K/V head, and RoPE applies only to Q and K. With an input width of 1024, `actionDecoder`'s `projQKV` maps 1024 -> 2560 (Q 2048, K and V 256 each), and `projOut` maps 2048 back to 1024.
 
-None of the three uses QK normalization, so `normQ` and `normK` are not created. `projOut` receives the block residual through `residual` and adds it to the projection result.
+None of the three uses QK normalization, so `normQK` is not created and `qkv` is `splitHeads`. `projOut` receives the block residual through `shift` and adds it to the projection result.
 
 `Rope` reads the KV cache token counter, so in a decode the state and action tokens rotate by their absolute positions after the prefix.
 
@@ -176,7 +180,7 @@ The FFN of `visionEncoder`. It connects two `Linear` nodes, and GELU (tanh appro
 fc1 - fc2;   // 1152 -> 4304 -> 1152
 ```
 
-`fc2` receives the block residual through `residual`.
+`fc2` receives the block residual through `shift`.
 
 #### GatedFeedForward
 
@@ -187,7 +191,7 @@ gateValue - gatedMul - out;   // languageEncoder: 2048 -> 32768 -> 16384 -> 2048
                               // actionDecoder:   1024 -> 8192  -> 4096  -> 1024
 ```
 
-`out` also receives the block residual through `residual`.
+`out` also receives the block residual through `shift`.
 
 ### Nodes used
 

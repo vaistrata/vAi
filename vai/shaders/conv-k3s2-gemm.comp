@@ -28,16 +28,16 @@ layout(constant_id = 9) const bool shortcut = false;
 layout(constant_id = 10) const uint residualOrder = 0u;  // 0: after the activation, 1: before it
 // Keep accumulator arrays and their unrolled loops at a literal size of 8.
 // Specialization-constant array sizes or loop bounds regress NVIDIA codegen.
-layout(constant_id = SPEC_ID_TYPE_CI) const uint CI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_CO) const uint CO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_HI) const uint HI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_HO) const uint HO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_WI) const uint WI_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_WO) const uint WO_SPEC = 0u;
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0u;
-layout(constant_id = SPEC_ID_TYPE_P) const uint typeP = 0u;
+layout(constant_id = SPEC_ID_CONV_CI) const uint CI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_CO) const uint CO_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_HI) const uint HI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_HO) const uint HO_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_WI) const uint WI_SPEC = 0u;
+layout(constant_id = SPEC_ID_CONV_WO) const uint WO_SPEC = 0u;
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0u;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0u;
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0u;
+layout(constant_id = SPEC_ID_DTYPE_P) const uint dtypeP = 0u;
 layout(constant_id = SPEC_ID_HAS_SCALE) const uint hasScale = 0u;
 layout(constant_id = SPEC_ID_HAS_BIAS) const uint hasBias = 1u;
 
@@ -83,21 +83,21 @@ const uint A_TILE_ELEMS = wgK * A_STRIDE;
 const uint B_TILE_ELEMS = wgK * wgN;
 const uint TILE_BUFFERS = K_SPLIT
     ? 1u
-    : (typeW == DTYPE_F16 ? (FIRST_BK27 ? 1u : 2u) : 2u);
+    : (dtypeW == DTYPE_F16 ? (FIRST_BK27 ? 1u : 2u) : 2u);
 const uint SPLIT_AS_ELEMS = 2u * A_TILE_ELEMS;
 const uint SPLIT_SHARED_ALLOC =
-    K_SPLIT && typeW == DTYPE_F32
+    K_SPLIT && dtypeW == DTYPE_F32
         ? SPLIT_AS_ELEMS + 2u * B_TILE_ELEMS
         : 1u;
 const uint SPLIT_SHARED16_ALLOC =
-    K_SPLIT && typeW == DTYPE_F16
+    K_SPLIT && dtypeW == DTYPE_F16
         ? SPLIT_AS_ELEMS + 2u * B_TILE_ELEMS
         : 1u;
 
-shared float As[typeW == DTYPE_F32 ? TILE_BUFFERS : 1u][A_TILE_ELEMS];
-shared float Bs[typeW == DTYPE_F32 ? TILE_BUFFERS : 1u][B_TILE_ELEMS];
-shared float16_t As16[typeW == DTYPE_F16 ? TILE_BUFFERS : 1u][A_TILE_ELEMS];
-shared float16_t Bs16[typeW == DTYPE_F16 ? TILE_BUFFERS : 1u][B_TILE_ELEMS];
+shared float As[dtypeW == DTYPE_F32 ? TILE_BUFFERS : 1u][A_TILE_ELEMS];
+shared float Bs[dtypeW == DTYPE_F32 ? TILE_BUFFERS : 1u][B_TILE_ELEMS];
+shared float16_t As16[dtypeW == DTYPE_F16 ? TILE_BUFFERS : 1u][A_TILE_ELEMS];
+shared float16_t Bs16[dtypeW == DTYPE_F16 ? TILE_BUFFERS : 1u][B_TILE_ELEMS];
 shared float SharedSplit[SPLIT_SHARED_ALLOC];
 shared float16_t SharedSplit16[SPLIT_SHARED16_ALLOC];
 
@@ -105,16 +105,16 @@ shared float16_t SharedSplit16[SPLIT_SHARED16_ALLOC];
 uint imageInputBase = 0u;
 uint imageOutputBase = 0u;
 
-float readI(uint i) { i += imageInputBase; return typeI == DTYPE_F32 ? bI_f32[i] : float(bI_f16[i]); }
-float16_t readI16(uint i) { i += imageInputBase; return typeI == DTYPE_F32 ? float16_t(bI_f32[i]) : bI_f16[i]; }
+float readI(uint i) { i += imageInputBase; return dtypeI == DTYPE_F32 ? bI_f32[i] : float(bI_f16[i]); }
+float16_t readI16(uint i) { i += imageInputBase; return dtypeI == DTYPE_F32 ? float16_t(bI_f32[i]) : bI_f16[i]; }
 float readBias(uint m)
 {
     if (hasBias == 0u) return 0.0;
-    return typeP == DTYPE_F32 ? bBias_f32[m] : float(bBias_f16[m]);
+    return dtypeP == DTYPE_F32 ? bBias_f32[m] : float(bBias_f16[m]);
 }
-float readScale(uint m) { return typeP == DTYPE_F32 ? bScale_f32[m] : float(bScale_f16[m]); }
-float readW(uint i) { return typeW == DTYPE_F32 ? bW_f32[i] : float(bW_f16[i]); }
-float readResidual(uint i) { i += imageOutputBase; return typeI == DTYPE_F32 ? bRes_f32[i] : float(bRes_f16[i]); }
+float readScale(uint m) { return dtypeP == DTYPE_F32 ? bScale_f32[m] : float(bScale_f16[m]); }
+float readW(uint i) { return dtypeW == DTYPE_F32 ? bW_f32[i] : float(bW_f16[i]); }
+float readResidual(uint i) { i += imageOutputBase; return dtypeI == DTYPE_F32 ? bRes_f32[i] : float(bRes_f16[i]); }
 
 // The residual's first `count` elements from i; the rest read as 0.
 vec4 readResidual4(uint i, uint count)
@@ -128,12 +128,12 @@ vec4 readResidual4(uint i, uint count)
 // O's four elements from element i, a multiple of 4 with the image's base.
 void writeO4(uint i, vec4 v) {
     i = (imageOutputBase + i) >> 2u;
-    if (typeO == DTYPE_F32) bO_4f32[i] = v;
+    if (dtypeO == DTYPE_F32) bO_4f32[i] = v;
     else bO_4f16[i] = f16vec4(v);
 }
 void writeO(uint i, float v) {
     i += imageOutputBase;
-    if (typeO == DTYPE_F32) bO_f32[i] = v;
+    if (dtypeO == DTYPE_F32) bO_f32[i] = v;
     else bO_f16[i] = float16_t(v);
 }
 
@@ -149,7 +149,7 @@ uint splitBsIndex(uint buf, uint k, uint n)
 
 void writeShared(uint i, float v)
 {
-    if (typeW == DTYPE_F16)
+    if (dtypeW == DTYPE_F16)
         SharedSplit16[i] = float16_t(v);
     else
         SharedSplit[i] = v;
@@ -157,14 +157,14 @@ void writeShared(uint i, float v)
 
 float readShared(uint i)
 {
-    return typeW == DTYPE_F16
+    return dtypeW == DTYPE_F16
         ? float(SharedSplit16[i])
         : SharedSplit[i];
 }
 
 void writeTileA(uint buf, uint i, float v)
 {
-    if (typeW == DTYPE_F16)
+    if (dtypeW == DTYPE_F16)
         As16[buf][i] = float16_t(v);
     else
         As[buf][i] = v;
@@ -172,7 +172,7 @@ void writeTileA(uint buf, uint i, float v)
 
 void writeTileB(uint buf, uint i, float v)
 {
-    if (typeW == DTYPE_F16)
+    if (dtypeW == DTYPE_F16)
         Bs16[buf][i] = float16_t(v);
     else
         Bs[buf][i] = v;
@@ -180,14 +180,14 @@ void writeTileB(uint buf, uint i, float v)
 
 float readTileA(uint buf, uint i)
 {
-    return typeW == DTYPE_F16
+    return dtypeW == DTYPE_F16
         ? float(As16[buf][i])
         : As[buf][i];
 }
 
 float readTileB(uint buf, uint i)
 {
-    return typeW == DTYPE_F16
+    return dtypeW == DTYPE_F16
         ? float(Bs16[buf][i])
         : Bs[buf][i];
 }
@@ -278,7 +278,7 @@ void main()
 
     // Wide-M path for fully tiled FP32 plans. Keep the established acc[8]
     // paths below unchanged so their specialization codegen remains stable.
-    if (tM == 16u && typeW == DTYPE_F32 && alignM && alignN && alignK)
+    if (tM == 16u && dtypeW == DTYPE_F32 && alignM && alignN && alignK)
     {
         vec4 wideAcc[16];
         [[unroll]]
@@ -474,7 +474,7 @@ void main()
     uint nLoadBase = tileCol * wgN + innerColB;
 
     // Fully tiled FP32 path: no M/N/K tails and direct shared-memory access.
-    if (typeW == DTYPE_F32 && alignM && alignN && alignK)
+    if (dtypeW == DTYPE_F32 && alignM && alignN && alignK)
     {
         uint hOut = nLoadBase / Wo;
         uint wOut = nLoadBase % Wo;

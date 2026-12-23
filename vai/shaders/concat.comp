@@ -2,9 +2,10 @@
  concat.comp:
      O = concat(I0 .. I7) along one axis
 
- - up to 8 inputs; O (typeO) and I0..I7 (typeI, shared) are fp32 or fp16,
+ - up to 8 inputs; O (dtypeO) and I0..I7 (dtypeI, shared) are fp32 or fp16,
    accessed through same-binding buffer aliases.
- - Dispatch (host): dispatch2(totalElements) -- one thread per output element.
+ - Dispatch (host): one thread per output element, workgroups past the x limit
+   folded into y.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -13,8 +14,8 @@
 
 layout(local_size_x = 256) in;
 
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I0..I7 dtype (shared)
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I0..I7 dtype (shared)
 
 layout(set = 0, binding = 0) buffer O_BUF_F32  { float bO_f32[];  };
 layout(set = 0, binding = 0) buffer O_BUF_F16  { float16_t bO_f16[];  };
@@ -44,20 +45,20 @@ layout(push_constant) uniform PushConstants {
     uint prefixSum[8]; // prefixSum[i] = dim0 + dim1 + ... + dim_i (inclusive)
 };
 
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 float readInput(uint inputIdx, uint offset)
 {
     switch (inputIdx)
     {
-        case 0: return (typeI == DTYPE_F32) ? bI0_f32[offset] : float(bI0_f16[offset]);
-        case 1: return (typeI == DTYPE_F32) ? bI1_f32[offset] : float(bI1_f16[offset]);
-        case 2: return (typeI == DTYPE_F32) ? bI2_f32[offset] : float(bI2_f16[offset]);
-        case 3: return (typeI == DTYPE_F32) ? bI3_f32[offset] : float(bI3_f16[offset]);
-        case 4: return (typeI == DTYPE_F32) ? bI4_f32[offset] : float(bI4_f16[offset]);
-        case 5: return (typeI == DTYPE_F32) ? bI5_f32[offset] : float(bI5_f16[offset]);
-        case 6: return (typeI == DTYPE_F32) ? bI6_f32[offset] : float(bI6_f16[offset]);
-        case 7: return (typeI == DTYPE_F32) ? bI7_f32[offset] : float(bI7_f16[offset]);
+        case 0: return (dtypeI == DTYPE_F32) ? bI0_f32[offset] : float(bI0_f16[offset]);
+        case 1: return (dtypeI == DTYPE_F32) ? bI1_f32[offset] : float(bI1_f16[offset]);
+        case 2: return (dtypeI == DTYPE_F32) ? bI2_f32[offset] : float(bI2_f16[offset]);
+        case 3: return (dtypeI == DTYPE_F32) ? bI3_f32[offset] : float(bI3_f16[offset]);
+        case 4: return (dtypeI == DTYPE_F32) ? bI4_f32[offset] : float(bI4_f16[offset]);
+        case 5: return (dtypeI == DTYPE_F32) ? bI5_f32[offset] : float(bI5_f16[offset]);
+        case 6: return (dtypeI == DTYPE_F32) ? bI6_f32[offset] : float(bI6_f16[offset]);
+        case 7: return (dtypeI == DTYPE_F32) ? bI7_f32[offset] : float(bI7_f16[offset]);
     }
     return 0.0;
 }
@@ -87,7 +88,7 @@ uint srcOffsetOf(uint idx, out uint inputIdx)
 
 void main()
 {
-    uint idx = gl_GlobalInvocationID.x;            // one thread per output element
+    uint idx = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     if (idx >= totalElements) return;
 
     uint inputIdx;

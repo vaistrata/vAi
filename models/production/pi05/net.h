@@ -23,8 +23,8 @@
 namespace model::production::pi05 {
 
 
-using VisionEncoder = vai::group::Transformer<vai::TransformerType::Classic>;
-using LanguageEncoder = vai::group::Transformer<vai::TransformerType::Default>;
+using VisionEncoder = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
+using LanguageEncoder = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 
 
 struct ModelConfig
@@ -125,7 +125,6 @@ struct Net : public vai::NeuralNet
     , velocityHead({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.actionDim,
-          .scalarScale = -1.0f / runtimeCfg.denoiseSteps,
       })
     {
         // clang-format off
@@ -133,7 +132,7 @@ struct Net : public vai::NeuralNet
         input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
         catCamsPrompt - languageEncoder;
 
-        input("inActions") -                         "residual"/velocityHead;
+        input("inActions") -                            "shift"/velocityHead;
         input("inActions") - actionProj -       actionDecoder - velocityHead - output("outActions");
         input("inActions") - condTable - "cond"/actionDecoder;
         // clang-format on

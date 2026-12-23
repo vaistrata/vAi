@@ -16,7 +16,8 @@ namespace model::experimental::da3::group {
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // MultiHeadAttention - DINOv2's attention, the any-view half's QK norm and 2D RoPE as options
-// Input: in0 [..., T, embedDim]
+// Input: in0 [..., T, embedDim];
+//        optional shift of the same shape, optional scale [embedDim] (projOut's)
 // Output: out0 the shape of in0
 //
 // One projection over Q, K and V, a token row holding Q's heads, then K's, then V's, as
@@ -96,6 +97,10 @@ struct MultiHeadAttention : public vai::NodeGroup
         // clang-format on
 
         defineSlot("in0", projQKV.slot("in0"));
+
+        defineSlot("shift", projOut.slot("shift"));
+        defineSlot("scale", projOut.slot("scale"));
+
         defineSlot("out0", projOut.slot("out0"));
     }
 

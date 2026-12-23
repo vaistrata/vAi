@@ -87,11 +87,11 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                 loadLayerNorm(*block.mhAttn.normK, prefix + "attn.k_norm");
             }
             loadLin(block.mhAttn.projOut, prefix + "attn.proj");
-            block.ls1["scale"] = vai::Tensor(ckpt[prefix + "ls1.gamma"], normDt);
+            block.mhAttn.projOut["scale"] = vai::Tensor(ckpt[prefix + "ls1.gamma"], normDt);
 
             loadLin(block.ffn.fc1, prefix + "mlp.fc1");
             loadLin(block.ffn.fc2, prefix + "mlp.fc2");
-            block.ls2["scale"] = vai::Tensor(ckpt[prefix + "ls2.gamma"], normDt);
+            block.ffn.fc2["scale"] = vai::Tensor(ckpt[prefix + "ls2.gamma"], normDt);
         }
 
         // One closing norm, applied at each tapped block.

@@ -128,11 +128,11 @@ BatchNorm은 노드로 두지 않습니다. 로더가 BN 통계를 conv의 `scal
 DETR의 post-norm 블록입니다. 서브층을 지난 뒤 잔차를 더하고 정규화합니다.
 
 ```cpp
-input -            mhAttn - norm1 -            ffn - norm2;
-input - "residual"/mhAttn;  norm1 - "residual"/ffn;
+input -         mhAttn - norm1 -         ffn - norm2;
+input - "shift"/mhAttn;  norm1 - "shift"/ffn;
 ```
 
-별도 `Add`를 두지 않고 `mhAttn`과 `ffn`의 마지막 투영이 `residual` 슬롯으로 잔차를 받아 더한 뒤, `norm1`과 `norm2`가 정규화합니다.
+별도 `Add`를 두지 않고 `mhAttn`과 `ffn`의 마지막 투영이 `shift` 슬롯으로 잔차를 받아 더한 뒤, `norm1`과 `norm2`가 정규화합니다.
 
 #### MultiHeadAttention
 
@@ -166,8 +166,8 @@ ACT 디코더 블록 하나에서 cross-attention과 FFN 부분만 그래프로 
 query                                      - "Q"/attn;
 memory - projKV - splitKV - perKV - sliceK - "K"/attn;
                             perKV - sliceV - "V"/attn - mergeOut - projOut;
-projOut - norm1 -            ffn - norm2;
-          norm1 - "residual"/ffn;
+projOut - norm1 -         ffn - norm2;
+          norm1 - "shift"/ffn;
 // projKV [Tk, 2D] -> splitKV [Tk, 16, 64] -> perKV [16, Tk, 64] -> sliceK / sliceV [8, Tk, 64]
 // attn [C, 8, 64] -> mergeOut [C, D]
 ```

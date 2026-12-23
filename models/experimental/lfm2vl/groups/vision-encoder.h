@@ -7,7 +7,7 @@
 
 namespace model::experimental::lfm2vl::group {
 
-using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic>;
+using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -70,7 +70,7 @@ struct Connector : public vai::NodeGroup
 //
 // The patches come in already cut, as NaFlex's grid follows the image, so
 // patchEmbed is a plain Linear over the checkpoint's [Dv, P*P*C] patch weight;
-// the position rows ride in as its residual.
+// the position rows ride in as its shift.
 /////////////////////////////////////////////////////////////////////////////////////////
 struct VisionEncoder : public vai::NodeGroup
 {
@@ -107,7 +107,7 @@ struct VisionEncoder : public vai::NodeGroup
         // clang-format on
 
         defineSlot("in0", patchEmbed.slot("in0"));
-        defineSlot("position", patchEmbed.slot("residual"));
+        defineSlot("position", patchEmbed.slot("shift"));
         defineSlot("out0", connector.slot("out0"));
     }
 

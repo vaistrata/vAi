@@ -37,7 +37,7 @@ namespace model::experimental::whisper::group {
 /////////////////////////////////////////////////////////////////////////////////////////
 struct DecoderLayer : public vai::NodeGroup
 {
-    using MultiHeadAttention = vai::group::MultiHeadAttention<vai::QkvLayout::Separate>;
+    using MultiHeadAttention = vai::group::MultiHeadAttention<vai::QkvLayout::Fused>;
 
     vai::node::Identity input;
     vai::node::LayerNorm selfNorm;
@@ -77,7 +77,7 @@ struct DecoderLayer : public vai::NodeGroup
     {
         // clang-format off
         input - selfNorm - selfAttn - crossNorm - crossQ - splitQ - "Q"/crossAttn - mergeOut - crossOut - ffnNorm - ffn;
-        input - "residual"/selfAttn - "residual"/crossOut - "residual"/ffn;
+        input -    "shift"/selfAttn - "shift"/crossOut - "shift"/ffn;
         // clang-format on
 
         defineSlot("in0", input.slot("in0"));

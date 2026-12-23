@@ -72,8 +72,8 @@ inline RefViewSelect::RefViewSelect()
 inline RefViewSelect::RefViewSelect(Config config)
 : config_(config)
 {
-    addSlot("out0", vai::NodeSlot::Output);
-    addSlot("in0", vai::NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 
 inline void RefViewSelect::prepare()
@@ -92,8 +92,8 @@ inline void RefViewSelect::prepare()
         pipeParams_ = p;
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_DA3_SHADER_OUTPUT_DIR, "ref-view-select", {
-            eva::constant_id<0>(uint32_t(strategy)),   // strategy
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype)   // typeI
+            eva::constant_id<0>(uint32_t(strategy)),    // strategy
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)   // dtypeI
         });
         // clang-format on
         if (!descSet_)

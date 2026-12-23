@@ -2,7 +2,7 @@
  topk-sampling.comp: row-wise top-k sampling over a [M, N] logits tensor
      out[i] = sample(softmax(top-k(I[i, :]) / temperature), u)
 
-  - I    shape : [M, N]   (typeI logits)
+  - I    shape : [M, N]   (dtypeI logits)
   - out  shape : [M]      (one raw uint32 sampled index per row)
   - u    : uniform in [0, 1), hashed from (seed, draw): each sampled row takes the
            next draw off the counter, so no host write is needed per forward
@@ -46,7 +46,7 @@
 layout(constant_id = 0) const uint wgSize    = 512;          // threads per workgroup (= local_size_x)
 layout(constant_id = 1) const uint perThread = 8;            // register list length in use
 layout(constant_id = 2) const uint sgReduce  = 0;            // 1: subgroupMax/Min reduction, 0: shared tree
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;   // I (logits) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0; // I (logits) dtype
 
 layout(local_size_x_id = 0) in;
 
@@ -56,7 +56,7 @@ layout(local_size_x_id = 0) in;
 const uint L_MAX = 8u;
 const uint K_MAX = 128u;          // upper bound on k
 
-// Logits arrive as typeI same-binding aliases; cand carries pass-1 results.
+// Logits arrive as dtypeI same-binding aliases; cand carries pass-1 results.
 layout(set = 0, binding = 0) readonly buffer I_BUF_F32 { float bI_f32[]; };
 layout(set = 0, binding = 0) readonly buffer I_BUF_F16 { float16_t bI_f16[]; };
 layout(set = 0, binding = 1) writeonly buffer OUT_IDX  { uint  outIdx[];  };
@@ -86,7 +86,7 @@ shared uint  topI[K_MAX];
 
 const float NEG_INF = -3.4028235e38;   // -FLT_MAX: finite, so sentinel softmax terms stay NaN-free
 
-float readI(uint i) { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+float readI(uint i) { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
 
 // Strict ordering: a outranks b iff a.val > b.val, ties broken by smaller idx.
 bool outranks(float aVal, uint aIdx, float bVal, uint bIdx)

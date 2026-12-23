@@ -15,7 +15,7 @@
 
 layout(local_size_x = 512) in;
 layout(constant_id = 0) const uint K = 1;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_U32 { uint bO_u32[]; };
 layout(set = 0, binding = 0) writeonly buffer O_BUF_U16 { uint16_t bO_u16[]; };
@@ -38,9 +38,9 @@ shared uint radixSums[32];
 uint topkKey(uvec2 value)
 {
     if (value.y == 0xffffffffu) return 0;
-    uint sign = typeI == 1u ? 0x8000u : 0x80000000u;
-    uint mask = typeI == 1u ? 0xffffu : 0xffffffffu;
-    uint inf = typeI == 1u ? 0x7c00u : 0x7f800000u;
+    uint sign = dtypeI == 1u ? 0x8000u : 0x80000000u;
+    uint mask = dtypeI == 1u ? 0xffffu : 0xffffffffu;
+    uint inf = dtypeI == 1u ? 0x7c00u : 0x7f800000u;
     uint bits = value.x, magnitude = bits & (sign - 1u);
     if (magnitude > inf) return 0;
     if (magnitude == 0) bits = 0;
@@ -59,10 +59,10 @@ void main()
     if (index < N)
     {
         uint offset = row * N + index;
-        uint bits = typeI == 0u ? bI_u32[offset] : uint(bI_u16[offset]);
+        uint bits = dtypeI == 0u ? bI_u32[offset] : uint(bI_u16[offset]);
         value = uvec2(bits, index);
     }
-    uint keyBits = typeI == 1u ? 16u : 32u;
+    uint keyBits = dtypeI == 1u ? 16u : 32u;
     if (gl_SubgroupSize >= 16)
     {
         uint bins = 16 * gl_NumSubgroups;
@@ -129,7 +129,7 @@ void main()
     {
         if (groups == 1)
         {
-            if (typeI == 0u) bO_u32[row * K + tid] = value.x;
+            if (dtypeI == 0u) bO_u32[row * K + tid] = value.x;
             else bO_u16[row * K + tid] = uint16_t(value.x);
             bIdx_u32[row * K + tid] = value.y;
         }

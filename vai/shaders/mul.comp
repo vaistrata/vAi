@@ -2,9 +2,9 @@
  mul.comp:
      O = I0 * I1   (element-wise)
 
- - O (typeO) and I0 / I1 (typeI, shared) are fp32 or fp16, accessed through
-   same-binding buffer aliases. Dispatch (host): dispatch2(N) -- one thread
-   per element.
+ - O (dtypeO) and I0 / I1 (dtypeI, shared) are fp32 or fp16, accessed through
+   same-binding buffer aliases. Dispatch (host): one thread per element,
+   workgroups past the x limit folded into y.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -13,8 +13,8 @@
 
 layout(local_size_x = 64) in;
 
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I0 and I1 dtype (shared)
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I0 and I1 dtype (shared)
 
 layout(set = 0, binding = 0) buffer O_BUF_F32  { float bO_f32[];  };
 layout(set = 0, binding = 0) buffer O_BUF_F16  { float16_t bO_f16[];  };
@@ -27,13 +27,13 @@ layout(set = 0, binding = 2) buffer I1_BUF_F16 { float16_t bI1_f16[]; };
 
 layout(push_constant) uniform PushConstants { uint N; };
 
-float readI0(uint i) { return (typeI == DTYPE_F32) ? bI0_f32[i] : float(bI0_f16[i]); }
-float readI1(uint i) { return (typeI == DTYPE_F32) ? bI1_f32[i] : float(bI1_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readI0(uint i) { return (dtypeI == DTYPE_F32) ? bI0_f32[i] : float(bI0_f16[i]); }
+float readI1(uint i) { return (dtypeI == DTYPE_F32) ? bI1_f32[i] : float(bI1_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 void main()
 {
-    uint e = gl_GlobalInvocationID.x;
+    uint e = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     if (e >= N) return;
 
     writeO(e, readI0(e) * readI1(e));

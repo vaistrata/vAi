@@ -71,7 +71,7 @@ net({{"inTokenIds", tokenIds}}, {{"nextTokenId", &nextTokenId}});
 - Input and output keys must match the registered model input and output names.
 - Output pointers must not be null.
 - If no execution path reaches a requested output, the caller receives an empty `Tensor`.
-- Slot values of intermediate nodes, except `Persistent` ones, are cleared after recording. Results are received through model outputs.
+- Slot values of intermediate nodes that the recording filled are cleared after recording. Results are received through model outputs.
 
 The output of this example is the next token ID that `TopKSampling` produces from the scores over the vocabulary computed by `lmHead`.
 
@@ -168,7 +168,7 @@ Prefill processes the span of input tokens, and decode uses the previous result 
 | Values of the same input tensor | Changed values are uploaded without re-recording |
 | Combination of inputs passed | The call re-records |
 | Input shape, GPU buffer, or offset | The call re-records |
-| Storage of the output tensor | The call re-records |
+| Storage or offset of the output tensor | The call re-records |
 | Gate selection | `setOpen()` requests re-recording |
 | Profile tags | `enableProfile()` and `disableProfile()` request re-recording |
 | Calling `invalidateCommandBuffer()` | Re-recorded. The execution order stays the same |

@@ -66,7 +66,8 @@ namespace vai::node {
 /*=============================================================================
   Attention - causal attention (GQA) over K / V rows, split between five paths
   Input : Q [..., Tq, H, headDim], H = Hq or more;
-          K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim]
+          K / V [..., Hkv, kvRows, headDim] (kvHeadFirst), else [..., kvRows, H, headDim];
+          positions [Tq, 3] with MRoPE, uint32 in 4-byte slots
   Output: out0 attention [..., Tq, Hq, headDim]
 
   Leading axes are more sequences swept in one dispatch; they ride the grid,
@@ -74,7 +75,7 @@ namespace vai::node {
 
   Q, K, V arrive as three separate buffers (so callers can transform K but
   not V in between, e.g. CacheManager's RoPE). Supports GQA (numKVHeads <
-  numQHeads). Q and K / V may differ in dtype (typeI / typeKV).
+  numQHeads). Q and K / V may differ in dtype (dtypeI / dtypeKV).
 
   Q is token-major, the projection's own layout. Its heads lead each token
   row, which may run on (a fused projection's K / V after them). K / V come
@@ -84,7 +85,7 @@ namespace vai::node {
 
   Config::ropeCfg turns Q by RoPE here, at the positions its keys sit at: query
   t at keys - Tq + t (Sequential), its grid row and column (Grid2D,
-  setGridWidth()), or the rows setPositions() binds (MRoPE). The FA kernels
+  setGridWidth()), or its (t, h, w) row of positions (MRoPE). The FA kernels
   turn Q as they stage it; the naive and Xe3 paths, which read Q again per
   key, turn it first in a pass of its own (rope, into turnedQ).
 
@@ -158,7 +159,6 @@ class Attention : public vai::Node
 
     uint32_t kvRows_ = 0;   // K / V rows: every one a key, or with a key count the first keyCount
 
-    eva::Buffer positions_;            // Q's RoPE, MRoPE: (t, h, w) per query
     uint32_t gridWidth_ = 0;           // Q's RoPE, Grid2D: tokens per grid row
     eva::ComputePipeline pipeRopeQ_;   // the naive and Xe3 paths' Q rotation (rope)
     eva::DescriptorSet descSetRopeQ_;
@@ -252,7 +252,7 @@ public:
     // The keys are K / V's first keyCount rows, a uint read at dispatch time. Unset, every row is a key.
     void setKeyCount(eva::Buffer buffer) { keyCount_ = buffer; }
 
-    void setPositions(eva::Buffer buffer) { positions_ = buffer; }
+    void setPositions(Tensor positions);
     // A push constant, as Rope's: a new width re-records, as the new image size behind it does anyway.
     void setGridWidth(uint32_t width);
 
@@ -968,23 +968,24 @@ inline bool supportsFlashAttention(uint32_t Dh, eva::Device device)
 inline Attention::Attention(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("Q", NodeSlot::Input);
-    addSlot("K", NodeSlot::Input);
-    addSlot("V", NodeSlot::Input);
-    addSlot("partialO", NodeSlot::Temporary);   // split-K partials, assigned when kCount > 1
-    addSlot("partialML", NodeSlot::Temporary);
-    addSlot("xe3Kt",
-            NodeSlot::Temporary);   // Xe3 path: K and Q padded (odd head dims), V padded, S / P / 1 / sum of one chunk
-    addSlot("xe3V", NodeSlot::Temporary);
-    addSlot("xe3S", NodeSlot::Temporary);
-    addSlot("xe3P", NodeSlot::Temporary);
-    addSlot("xe3Q", NodeSlot::Temporary);
-    addSlot("xe3L", NodeSlot::Temporary);
+    addSlot("out0");
+    addSlot("Q");
+    addSlot("K");
+    addSlot("V");
+    addSlot("partialO");   // split-K partials, assigned when kCount > 1
+    addSlot("partialML");
+    addSlot("xe3Kt");   // Xe3 path: K and Q padded (odd head dims), V padded, S / P / 1 / sum of one chunk
+    addSlot("xe3V");
+    addSlot("xe3S");
+    addSlot("xe3P");
+    addSlot("xe3Q");
+    addSlot("xe3L");
     if (config_.ropeCfg)
     {
-        addSlot("freqs", NodeSlot::Persistent);
-        addSlot("turnedQ", NodeSlot::Temporary);   // the naive and Xe3 paths: Q turned by rope
+        addSlot("freqs");
+        addSlot("turnedQ");   // the naive and Xe3 paths: Q turned by rope
+        if (config_.ropeCfg->posType == RopePosType::MRoPE)
+            addSlot("positions");
         (*this)["freqs"] =
             Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
     }
@@ -992,6 +993,18 @@ inline Attention::Attention(Config config)
     Hkv = config_.numKVHeads;
     VAI_ASSERT(config_.numQHeads % Hkv == 0);
     groupSize_ = config_.numQHeads / Hkv;   // a leading batch axis scales both sides alike
+}
+
+// The recording binds the positions' buffer and checks them against Tq, so a change to either re-records.
+// One without a buffer is set before the first forward, which records anyway.
+inline void Attention::setPositions(Tensor positions)
+{
+    Tensor& current = (*this)["positions"];
+    if (current.gpuBufferBound() && positions.gpuBufferBound() &&
+        (current.buffer().buffer != positions.buffer().buffer || current.baseOffset() != positions.baseOffset() ||
+         current.shape() != positions.shape()))
+        ownedNet_->invalidateCommandBuffer();
+    current = std::move(positions);
 }
 
 inline void Attention::setGridWidth(uint32_t width)
@@ -1056,7 +1069,7 @@ inline void Attention::prepare()
     const auto ropeSection = rope ? rope->mropeSection : std::array<uint32_t, 3>{};
     const uint32_t ropeTileSize = rope ? rope->tileSize : 1u;
     if (rope && rope->posType == RopePosType::MRoPE)
-        VAI_ASSERT(positions_ && positions_.size() >= uint64_t(Tq) * 3 * sizeof(uint32_t));
+        VAI_ASSERT((*this)["positions"].isShapeOf(Tq, 3) && (*this)["positions"].dtype() == Dtype::Fp32);
     if (rope && rope->posType == RopePosType::Grid2D)
     {
         VAI_ASSERT(gridWidth_ > 0 && "Attention: setGridWidth() was never called");
@@ -1117,7 +1130,7 @@ inline void Attention::prepare()
                 eva::constant_id<3>(uint32_t(bool(keyCount_))), // hasKeyCount
                 eva::constant_id<4>(xe3Spans_),                // key spans a tile
                 eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),
-                eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
+                eva::constant_id<SPEC_ID_DTYPE_O>(oDtype)
             }, {
                 .requiredSubgroupSize = 16,
             });
@@ -1164,7 +1177,7 @@ inline void Attention::prepare()
                 eva::constant_id<12>(1u),                   // z = a product
                 eva::constant_id<13>(oPerm),                // rows scaled by the softmax pass's 1 / sum
                 eva::constant_id<14>(1u - oPerm),           // Q K^T: K as it lies, [key, Dh], loaded transposed
-                eva::constant_id<SPEC_ID_TYPE_O>(out)
+                eva::constant_id<SPEC_ID_DTYPE_O>(out)
             }, {
                 .requiredSubgroupSize = 16,
             });
@@ -1267,14 +1280,14 @@ inline void Attention::prepare()
                     eva::constant_id<10>(uint32_t(t.accF16)),
                     eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),         // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
-                    eva::constant_id<13>(iDtype),                              // typeI (Q)
-                    eva::constant_id<14>(kvDtype),                             // typeKV (K / V)
+                    eva::constant_id<13>(iDtype),                              // dtypeI (Q)
+                    eva::constant_id<14>(kvDtype),                             // dtypeKV (K / V)
                     eva::constant_id<15>(uint32_t(t.hasKeyCount)),             // hasKeyCount
                     eva::constant_id<SPEC_ID_ROPE_POS_TYPE>(ropePosType),      // Q's RoPE
                     eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
                     eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
                     eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(ropeTileSize),
-                    eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
+                    eva::constant_id<SPEC_ID_DTYPE_O>(oDtype)
                 }, { .requiredSubgroupSize = t.sgSize });
             else if (intelKernels && t.coopmat)   // Intel's coopmat kernel, as verified there
                 pipeFA = pipelinePool().request("attention-fa-cm-intel", {
@@ -1287,14 +1300,14 @@ inline void Attention::prepare()
                     eva::constant_id<10>(uint32_t(t.accF16)),
                     eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),         // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
-                    eva::constant_id<13>(iDtype),                              // typeI (Q)
-                    eva::constant_id<14>(kvDtype),                             // typeKV (K / V)
+                    eva::constant_id<13>(iDtype),                              // dtypeI (Q)
+                    eva::constant_id<14>(kvDtype),                             // dtypeKV (K / V)
                     eva::constant_id<15>(uint32_t(t.hasKeyCount)),             // hasKeyCount
                     eva::constant_id<SPEC_ID_ROPE_POS_TYPE>(ropePosType),      // Q's RoPE
                     eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
                     eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
                     eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(ropeTileSize),
-                    eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
+                    eva::constant_id<SPEC_ID_DTYPE_O>(oDtype)
                 }, { .requiredSubgroupSize = t.sgSize });
             else
                 pipeFA = pipelinePool().request(t.coopmat ? "attention-fa-cm" : "attention-fa", {
@@ -1311,9 +1324,9 @@ inline void Attention::prepare()
                     eva::constant_id<10>(uint32_t(t.accF16)),
                     eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),         // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
-                    eva::constant_id<13>(iDtype),                              // typeI (Q)
+                    eva::constant_id<13>(iDtype),                              // dtypeI (Q)
                     eva::constant_id<15>(uint32_t(t.hasKeyCount)),             // hasKeyCount
-                    eva::constant_id<16>(kvDtype),                             // typeKV (K / V)
+                    eva::constant_id<16>(kvDtype),                             // dtypeKV (K / V)
                     eva::constant_id<17>(uint32_t(t.skipEmptySplits)),         // skipEmptySplits
                     eva::constant_id<18>(uint32_t(t.persistentOAcc)),          // persistentOAcc (cm only)
                     eva::constant_id<19>(uint32_t(t.kvWideLoads)),             // kvWideLoads (cm only)
@@ -1326,7 +1339,7 @@ inline void Attention::prepare()
                     eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
                     eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
                     eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(ropeTileSize),
-                    eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
+                    eva::constant_id<SPEC_ID_DTYPE_O>(oDtype)
                 }, {
                     .requiredSubgroupSize = t.sgSize,   // 0 = not forced
                     .robustBufferAccess = t.directLoadPaddedDh,
@@ -1352,13 +1365,13 @@ inline void Attention::prepare()
                 if (r.intel)
                     pipeReduce = pipelinePool().request("attention-fa-reduce-intel", {
                         eva::constant_id<0>(r.blockSize),
-                        eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
+                        eva::constant_id<SPEC_ID_DTYPE_O>(oDtype)
                     });
                 else
                     pipeReduce = pipelinePool().request("attention-fa-reduce", {
                         eva::constant_id<0>(r.blockSize),
                         eva::constant_id<2>(uint32_t(r.skipEmptySplits)),
-                        eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
+                        eva::constant_id<SPEC_ID_DTYPE_O>(oDtype)
                     });
                 // clang-format on
                 if (!descSetReduce)
@@ -1374,11 +1387,11 @@ inline void Attention::prepare()
         // clang-format off
         pipeNaive = pipelinePool().request("attention", {
             eva::constant_id<0>(uint32_t(config_.ringKeys)),   // ringKeys
-            eva::constant_id<1>(iDtype),                       // typeI (Q)
+            eva::constant_id<1>(iDtype),                       // dtypeI (Q)
             eva::constant_id<3>(uint32_t(bool(keyCount_))),     // hasKeyCount
-            eva::constant_id<4>(K.dtype()),                    // typeKV
+            eva::constant_id<4>(K.dtype()),                    // dtypeKV
             eva::constant_id<11>(uint32_t(config_.kvHeadFirst)), // kvHeadFirst
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype)
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype)
         });
         // clang-format on
 
@@ -1392,8 +1405,8 @@ inline void Attention::prepare()
     {
         // clang-format off
         pipeRopeQ_ = pipelinePool().request("rope", {
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),            // typeI (Q)
-            eva::constant_id<SPEC_ID_TYPE_O>(iDtype),            // typeO (turnedQ)
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),           // dtypeI (Q)
+            eva::constant_id<SPEC_ID_DTYPE_O>(iDtype),           // dtypeO (turnedQ)
             eva::constant_id<SPEC_ID_ROPE_POS_TYPE>(ropePosType),
             eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
             eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
@@ -1424,7 +1437,7 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
     auto V = (*this)["V"].buffer();
     const bool mrope = config_.ropeCfg && config_.ropeCfg->posType == RopePosType::MRoPE;
     auto freqs = config_.ropeCfg ? (*this)["freqs"].buffer() : eva::Buffer();
-    auto positions = mrope ? positions_ : eva::Buffer();
+    auto positions = mrope ? (*this)["positions"].buffer() : eva::Buffer();
     // Q's token rows apart (turnedQ packs its heads), and the token-major K / V's first heads.
     uint32_t qStride = qStride_;
     const uint32_t kOffset = config_.kHeadOffset * config_.headDim, vOffset = config_.vHeadOffset * config_.headDim;
@@ -1534,7 +1547,8 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
                   kSrc(uint64_t(g0) * kRows * dh16 * 2u, uint64_t(products) * kRows * dh16 * 2u),
                   L,
                   L,
-                  L });   // 4 / 5: Linear's bias / residual, unread here
+                  L,
+                  L });   // 4 / 5 / 6: Linear's bias / shift / scale, unread here
             grid(xe3QkPick_, M, xe3KeyRows_, gx, gy);
             cmdBuff.bindPipeline(pipeXe3Qk_)
                 .bindDescSets({ descSetXe3Qk_[chunk] })
@@ -1566,6 +1580,7 @@ inline void Attention::run(eva::CommandBuffer cmdBuff)
                 { O,
                   P,
                   Vp(uint64_t(g0) * xe3KeyRows_ * ldv * 2u, uint64_t(products) * xe3KeyRows_ * ldv * 2u),
+                  L,
                   L,
                   L,
                   L });

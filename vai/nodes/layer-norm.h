@@ -9,12 +9,13 @@ namespace vai::node {
   LayerNorm - layer normalization over the feature axis, single kernel
   Input : activations [..., D]
   Output: normalized  [..., D]
-  scale / shift   [D] (or [1, D] as an input); parameters the loader fills, or
-                 inputs wired from upstream (e.g. DiT's adaLN). shift applies
-                 when present.
-  residual        [..., D] as out0, added to the output when wired.
+  scale           [D] (or [1, D] as an input)
+  shift           [D] (or [1, D] as an input), or out0's shape (e.g. the
+                 residual stream a post-norm adds back); applies when present
+                 Parameters the loader fills, or inputs wired from upstream (e.g.
+                 DiT's adaLN), each at its own dtype.
 
-  O[i, j] = (I[i, j] - mean(I[i, :])) * rsqrt(var(I[i, :]) + eps) * scale[j] + shift[j]
+  O[i, j] = (I[i, j] - mean(I[i, :])) * rsqrt(var(I[i, :]) + eps) * scale[j] + shift[i, j]
 
   One workgroup per row (layer-norm); the row statistics come from a
   shifted 1-pass reduction (Chan–Golub–LeVeque) accumulated in fp32
@@ -61,11 +62,10 @@ public:
 
     // The loader filled it, or the graph wires it.
     bool hasShift() const { return (*this)["shift"].validShape(); }
-    // The graph wires it.
-    bool hasResidual() const { return (*this)["residual"].validShape(); }
 
 private:
     PipeParams pipeParams;
+    uint32_t modShift_ = 0;   // shift elements before it repeats (0: out0's shape)
 };
 
 
@@ -96,11 +96,10 @@ inline LayerNorm::PipeParams lnTuning(uint32_t featSize, Dtype iDtype, Dtype wDt
 inline LayerNorm::LayerNorm(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("scale", NodeSlot::PersistentOrInput);
-    addSlot("shift", NodeSlot::PersistentOrInput);
-    addSlot("residual", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("scale");
+    addSlot("shift");
 }
 
 inline void LayerNorm::prepare()
@@ -116,26 +115,23 @@ inline void LayerNorm::prepare()
     VAI_ASSERT(inTen.shape().size() >= 2);
     // run() folds rows over grid x/y; x*y covers any int batch on spec-minimum
     // (65535 per axis) devices, so this is defense against a broken query.
-    VAI_ASSERT(uint64_t(batchSize) <= uint64_t(device().maxComputeWorkGroupCount()[0])
-                                      * device().maxComputeWorkGroupCount()[1]);
-    // scale / shift share typeW: the loader's dtype, or the producer's when wired.
+    VAI_ASSERT(
+        uint64_t(batchSize) <=
+        uint64_t(device().maxComputeWorkGroupCount()[0]) * device().maxComputeWorkGroupCount()[1]);
     const Dtype wDtype = scaleTen.dtype();
-    for (const Tensor* t : { &scaleTen, shiftTen })
-    {
-        if (!t)
-            continue;
-        VAI_ASSERT(t->dtype() == wDtype);
-        VAI_ASSERT(t->shape().back() == featSize && t->numElements() == featSize);
-    }
+    VAI_ASSERT(scaleTen.shape().back() == featSize && scaleTen.numElements() == featSize);
 
     const Dtype iDtype = inTen.dtype();
     if (config_.inPlace)   // in-place reads and writes the same buffer
         VAI_ASSERT(oDtype == iDtype);
-    if (hasResidual())
+
+    const Dtype shiftDtype = shiftTen ? shiftTen->dtype() : Dtype::None;
+    modShift_ = 0;
+    if (shiftTen)
     {
-        const Tensor& rTen = (*this)["residual"];
-        VAI_ASSERT(rTen.shape() == inTen.shape());
-        VAI_ASSERT(rTen.dtype() == iDtype);
+        const bool repeats = shiftTen->shape().back() == featSize && shiftTen->numElements() == featSize;
+        VAI_ASSERT(repeats || shiftTen->shape() == inTen.shape());
+        modShift_ = repeats ? featSize : 0u;
     }
 
     const PipeParams p = lnTuning(featSize, iDtype, wDtype, config_.inPlace ? iDtype : oDtype, device());
@@ -147,11 +143,11 @@ inline void LayerNorm::prepare()
             eva::constant_id<0>(p.wgSize),                      // wgSize
             eva::constant_id<1>(p.sgReduce ? 1u : 0u),          // sgReduce
             eva::constant_id<2>(shiftTen ? 1u : 0u),            // hasShift
-            eva::constant_id<3>(hasResidual() ? 1u : 0u),       // hasResidual
+            eva::constant_id<3>(shiftDtype),                    // dtypeShift
             eva::constant_id<4>(config_.inPlace ? 1u : 0u),     // inPlace
-            eva::constant_id<SPEC_ID_TYPE_O>(config_.inPlace ? iDtype : oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),           // typeI
-            eva::constant_id<SPEC_ID_TYPE_W>(wDtype),           // typeW (scale & shift)
+            eva::constant_id<SPEC_ID_DTYPE_O>(config_.inPlace ? iDtype : oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),          // dtypeI
+            eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),          // dtypeW (scale)
             eva::constant_id<SPEC_ID_ALIGNED>(p.aligned ? 1u : 0u)  // aligned (four-feature loads)
         }, { .requiredSubgroupSize = p.sgSize });
         // clang-format on
@@ -168,9 +164,8 @@ inline void LayerNorm::run(eva::CommandBuffer cmdBuff)
     auto inBuf = config_.inPlace ? eva::Buffer() : (*this)["in0"].buffer();
     auto scaleBuf = (*this)["scale"].buffer();
     auto shiftBuf = hasShift() ? (*this)["shift"].buffer() : eva::Buffer();
-    auto rBuf = hasResidual() ? (*this)["residual"].buffer() : (config_.inPlace ? outBuf : inBuf);
 
-    descSet.write({ outBuf, inBuf, scaleBuf, shiftBuf, rBuf });
+    descSet.write({ outBuf, inBuf, scaleBuf, shiftBuf });
 
     const auto& shape = (*this)["in0"].shape();
     uint32_t batchSize = outerSize(shape);
@@ -186,8 +181,8 @@ inline void LayerNorm::run(eva::CommandBuffer cmdBuff)
     struct {
         uint32_t batchSize, featSize;
         float eps;
-        uint32_t gridX;
-    } constants = { batchSize, featSize, config_.eps, gx };
+        uint32_t gridX, modShift;
+    } constants = { batchSize, featSize, config_.eps, gx, modShift_ };
 
     cmdBuff
         .bindPipeline(pipe)

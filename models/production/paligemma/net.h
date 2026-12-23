@@ -20,8 +20,8 @@
 namespace model::production::paligemma {
 
 
-using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic>;
-using LanguageTransformer = vai::group::Transformer<vai::TransformerType::Default>;
+using VisionTransformer = vai::group::Transformer<vai::TransformerType::Classic, vai::QkvLayout::Fused>;
+using LanguageTransformer = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 
 
 struct ModelConfig

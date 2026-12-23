@@ -76,7 +76,7 @@ so a view attends only to its own patches, as HF's padding mask has it. `inPosit
 #### VisionEncoder
 
 The SigLIP2 tower and its connector, in [`groups/vision-encoder.h`](../../../models/experimental/lfm2vl/groups/vision-encoder.h).
-`patchEmbed` is a `Linear` over the patch rows `processing.h` cuts, and takes the position rows as its residual (the `position` slot).
+`patchEmbed` is a `Linear` over the patch rows `processing.h` cuts, and takes the position rows as its shift (the `position` slot).
 
 ```cpp
 patchEmbed - encoder - connector;   // [N, 768] -> [N, Dv] -> [N, Dv] -> [N / 4, D]
@@ -94,8 +94,8 @@ The frame of `TransformerBlock<Default>`, with `ShortConvMixer` where the attent
 The mixer projects to three blocks `[B | C | x]`, and `node::ShortConv` computes `C * conv(B * x)` in one kernel.
 
 ```cpp
-input - norm1 -    mixer - lastRow - norm2 -    ffn;
-input - "residual"/mixer - lastRow - "residual"/ffn;
+input - norm1 - mixer - lastRow - norm2 - ffn;
+input - "shift"/mixer - lastRow - "shift"/ffn;
 ```
 
 #### Decoder

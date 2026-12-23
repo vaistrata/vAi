@@ -27,16 +27,16 @@ constexpr bool isGlobalBlock(uint64_t attentionBlocks, uint32_t block)
 
 // The decoder's attention blocks are a plain RMSNorm / SwiGLU block with per-head
 // Q / K norm and RoPE.
-using AttentionBlock = vai::group::TransformerBlock<vai::TransformerType::Default>;
+using AttentionBlock = vai::group::TransformerBlock<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // ShortConvMixer - LFM2 gated short convolution, the conv block's stand-in for attention
-// Input : in0 [T, D], residual [T, D]
+// Input : in0 [T, D], shift [T, D]
 // Output: out0 [T, D]
 //
 // B, C, x = split(in_proj(in0))        (one D -> 3D projection, columns [B | C | x])
-// out0 = out_proj(C * shortConv(B * x)) + residual
+// out0 = out_proj(C * shortConv(B * x)) + shift
 //
 // The split and both gates happen inside the conv kernel, which reads the
 // in_proj output as it is.
@@ -45,7 +45,7 @@ struct ShortConvMixer : public vai::NodeGroup
 {
     vai::node::Linear inProj;    // D -> 3D
     node::ShortConv shortConv;   // C * conv(B * x) (+ carried state)
-    vai::node::Linear outProj;   // D -> D, + residual
+    vai::node::Linear outProj;   // D -> D, + shift
 
     ShortConvMixer(uint32_t embedDim, uint32_t convLen)
     : inProj({ .inDim = embedDim, .outDim = 3 * embedDim })
@@ -55,7 +55,7 @@ struct ShortConvMixer : public vai::NodeGroup
         inProj - shortConv - outProj;
 
         defineSlot("in0", inProj.slot("in0"));
-        defineSlot("residual", outProj.slot("residual"));
+        defineSlot("shift", outProj.slot("shift"));
         defineSlot("out0", outProj.slot("out0"));
     }
 
@@ -98,8 +98,8 @@ struct ShortConvBlock : public vai::NodeGroup
             lastRow.emplace(vai::node::Slice::Config{ .axis = 0, .start = -1 });
 
         // clang-format off
-        input - norm1 -    mixer - lastRow - norm2 -    ffn;
-        input - "residual"/mixer - lastRow - "residual"/ffn;
+        input - norm1 - mixer - lastRow - norm2 - ffn;
+        input - "shift"/mixer - lastRow - "shift"/ffn;
         // clang-format on
 
         defineSlot("in0", input.slot("in0"));

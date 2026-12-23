@@ -11,7 +11,7 @@
    rows is interpolated along the columns first, then the four results along the
    rows. A gridH x gridW of S x S reads the grid as it is.
  - scaleH, scaleW are push constants the host computes in double, as torch does.
- - O (typeO) and table (typeW) are fp32 or fp16 through same-binding buffer
+ - O (dtypeO) and table (dtypeW) are fp32 or fp16 through same-binding buffer
    aliases; the sample is fp32.
 
  Dispatch (host): dispatch(ceil(D / 64), T, planes), x an element of a token,
@@ -25,9 +25,9 @@
 
 layout(local_size_x = 64) in;
 
-layout(constant_id = 0) const uint prefixTokens = 0u;        // tokens ahead of the grid
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;   // O (in place) dtype
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0;   // table dtype
+layout(constant_id = 0) const uint prefixTokens = 0u;          // tokens ahead of the grid
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;   // O (in place) dtype
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0;   // table dtype
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };   // O [planes, T, D]
 layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -44,9 +44,9 @@ layout(push_constant) uniform PushConstants {
     float scaleW;   // S / (gridW + 0.1)
 };
 
-float readO(uint i)          { return (typeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
-float readT(uint i)          { return (typeW == DTYPE_F32) ? bT_f32[i] : float(bT_f16[i]); }
+float readO(uint i)          { return (dtypeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readT(uint i)          { return (dtypeW == DTYPE_F32) ? bT_f32[i] : float(bT_f16[i]); }
 
 // Grid index i -> the first of its four table indices (unclamped) and the cubic weights.
 int taps(uint i, float scale, out vec4 w)

@@ -65,12 +65,12 @@ private:
 inline Activation::Activation(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 ```
 
-The constructor stores the configuration and registers slots. The meaning of each slot kind is described in [Node: Slots and tensors](../03-usage/node.md#1-slots-and-tensors). The default ReLU path needs `in0` and `out0`.
+The constructor stores the configuration and registers slots by name. The role of each slot is described in [Node: Slots and tensors](../03-usage/node.md#1-slots-and-tensors). The default ReLU path needs `in0` and `out0`.
 
 <a id="3-compute-values-in-the-kernel"></a>
 
@@ -88,8 +88,8 @@ A kernel is written in a `.comp` file. First, decide the unit that one GPU threa
 layout(local_size_x = 256) in;
 
 layout(constant_id = 0) const uint inPlace = 0;   // 0: separate out, 1: in-place
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I (input) dtype
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
@@ -98,9 +98,9 @@ layout(set = 0, binding = 1) buffer I_BUF_F16 { float16_t bI_f16[]; };
 
 layout(push_constant) uniform PushConstants { uint N; };
 
-float readI(uint i) { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
-float readO(uint i) { return (typeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readI(uint i) { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+float readO(uint i) { return (dtypeO == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 void main()
 {
@@ -147,8 +147,8 @@ inline void Activation::prepare()
         pipeParams = p;
         pipe = pipelinePool().request("activation", {
             eva::constant_id<0>(config_.inPlace ? 1u : 0u),      // inPlace
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),    // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),            // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),           // dtypeI
             eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t) config_.actType)   // actType
         });
         if (!descSet)
@@ -186,8 +186,8 @@ Values passed by the `Node` map to the following locations. Check both the numbe
 | First buffer in `descSet.write({outBuf, inBuf})` | `set = 0, binding = 0`: output |
 | Second buffer in the same list | `set = 0, binding = 1`: input |
 | `constant_id<0>(...)` | `constant_id = 0`: whether to operate in place |
-| `constant_id<SPEC_ID_TYPE_O>(...)` | `constant_id = SPEC_ID_TYPE_O`: output dtype |
-| `constant_id<SPEC_ID_TYPE_I>(...)` | `constant_id = SPEC_ID_TYPE_I`: input dtype |
+| `constant_id<SPEC_ID_DTYPE_O>(...)` | `constant_id = SPEC_ID_DTYPE_O`: output dtype |
+| `constant_id<SPEC_ID_DTYPE_I>(...)` | `constant_id = SPEC_ID_DTYPE_I`: input dtype |
 | `constant_id<SPEC_ID_ACT_TYPE>(...)` | `actType` in `common/activation.h`: activation function |
 | Push constant `uint32_t N` | `uint N` in `PushConstants` |
 
@@ -283,7 +283,7 @@ const float* result = y.getData<float>();
 
 ### 6.1 Weights, caches, and conditional slots
 
-The shape and dtype of a `Persistent` `Tensor` are set in the constructor or weight loader. Before the first `prepare()`, the engine assigns GPU buffers and uploads values from the CPU. A cache that requires initial values is filled with them before use.
+The shape and dtype of a `Tensor` kept between recordings (weights, caches) are set in the constructor or weight loader. Before the first `prepare()`, the engine assigns GPU buffers and uploads values from the CPU. A cache that requires initial values is filled with them before use. A value `prepare()` puts in an empty slot is cleared after that node is recorded, so a cache that must be created in `prepare()` is held in a node member and put in the slot on every `prepare()`.
 
 Only the slots needed for a configuration can be registered. The following code is taken from the constructor of `CacheManager`. It registers the cache slots only when a cache is used (`kvCacheSize > 0`), and creates those `Tensor` objects directly in the constructor.
 
@@ -296,20 +296,21 @@ if (caching)
         config_.headFirst
             ? std::vector<uint32_t>{ Hkv, rows, config_.headDim }
             : std::vector<uint32_t>{ rows, Hkv, config_.headDim };
-    addSlot("K_cache", NodeSlot::Persistent);
-    addSlot("V_cache", NodeSlot::Persistent);
+    addSlot("K_cache");
+    addSlot("V_cache");
     (*this)["K_cache"] = Tensor(shape, config_.kvCacheDtype);
     (*this)["V_cache"] = Tensor(shape, config_.kvCacheDtype);
 }
 ```
 
-An input that is used only when connected is registered unconditionally, and its shape tells whether it is connected. A parameter that is either filled from weights or received from a preceding node is registered as `PersistentOrInput`. The following is an excerpt from `Linear`.
+An input that is used only when connected is registered unconditionally, and its shape tells whether it is connected. A parameter that is either filled from weights or received from a preceding node is registered and checked the same way. The following is an excerpt from `Linear`.
 
 ```cpp
-addSlot("bias", NodeSlot::PersistentOrInput);
-addSlot("residual", NodeSlot::Input);
+addSlot("bias");
+addSlot("scale");
+addSlot("shift");
 
-bool hasResidual() const { return (*this)["residual"].validShape(); }
+bool hasShift() const { return (*this)["shift"].validShape(); }
 ```
 
 ### 6.2 In-place operation
@@ -349,7 +350,7 @@ The engine reuses recorded GPU commands, so `prepare()` and `run()` are called o
 | Cost | Upload through a staging buffer | Re-record | Wait for completion |
 | What it can hold | Tensors | Small values | Structs, masks, index tables |
 | Suited for | Values that change on every call | Values that rarely change | Values that rarely change, loops that wait for completion at every step |
-| Example | `inTokenIds` in GPT-2 | `Rope::setGridWidth()` | `imageCopy.setIndex()` in Gemma3 |
+| Example | `inTokenIds` in GPT-2 | `Rope::setGridWidth()` | `decoder.setCausalMask()` in Gemma3 |
 
 An **input tensor** is part of the graph, so the engine handles the upload and the reuse of recorded commands. If the shape and buffer stay the same, changing only the values does not trigger a re-record.
 
@@ -370,11 +371,9 @@ A method that changes a setting passed as a specialization constant works the sa
 A **CPU-written buffer** keeps the same binding, so changing its contents does not trigger a re-record. The method that receives the buffer is called before the first call. The GPU may still be reading that buffer, so before writing, wait for the previous inference to complete with the model's `sync()`. During this wait the CPU and GPU cannot work at the same time, so this method is not suited to values that change often. When the code waits anyway to read the result at every step, as in an LLM decode loop, there is almost no extra cost.
 
 ```cpp
-sync();   // The GPU may still be reading the masks and imageIndex.
-uint32_t* rows = imageIndex ? (uint32_t*)imageIndex.map() : nullptr;
-for (uint32_t start : chunkStarts)
-    for (uint32_t t = 0; t < tokensPerImage; ++t)
-        *rows++ = start + t;
+sync();   // The GPU may still be reading the masks.
+vai::writeCausalMask(causalMask, causalBits, blockEnd);
+vai::writeCausalMask(localMask, causalBits, blockEnd, modelCfg.slidingWindow);
 ```
 
 ## 7. Verify supported conditions and repeated runs

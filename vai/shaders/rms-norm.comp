@@ -1,6 +1,6 @@
 /*=============================================================================
  rms-norm.comp: RMS normalization over the feature axis
-     O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[j]) (+ R[i, j])
+     O[i, j] = I[i, j] * rsqrt(mean(I[i, :]^2) + eps) (* scale[j]) (+ shift[i, j])
 
  A workgroup normalizes one row: its wgSize threads accumulate strided
  partials of Σx², reduce them, then normalize + scale in parallel. RMS needs
@@ -9,17 +9,18 @@
  cancellation that forces LayerNorm's shifted form (layer-norm.comp)
  has no counterpart here.
 
- - O (typeO), I (typeI), scale (typeW) are fp32 or fp16 via same-binding buffer
-   aliases; accumulation is always fp32. scale and shift share typeW.
+ - O (dtypeO), I (dtypeI), scale (dtypeW) and shift (dtypeShift) are fp32 or fp16 via
+   same-binding buffer aliases; accumulation is always fp32.
  - reduction: subgroupAdd two-level (sgReduce == 1, host pins the
    subgroup size) or shared-memory tree fallback.
- - aligned == 1 (typeO == typeI == fp32, F % 4 == 0): direct vec4 I/O loads.
+ - aligned == 1 (dtypeO == dtypeI == fp32, F % 4 == 0): direct vec4 I/O loads.
  - hasScale / hasShift == 0: that term drops out and its binding is never read.
  - Rows: of I's blocks of `blockRows` rows, rowCount from rowOffset each (e.g.
    a fused projection's Q and K heads); every row with blockRows = rowCount = 1.
    O packs them, or with inPlace is I itself (binding 1 unbound), the rows left
    out untouched. Row k of a block reads scale row k (scaleStride = F), or all
-   rows one (0); shift likewise. R is O's shape.
+   rows one (0). shift repeats every modShift elements of the packed rows
+   (F, or rowCount * F), or with modShift 0 has O's shape.
  - Dispatch (host): one workgroup per row, rows folded over grid x/y as
    .dispatch(gridX, ceil(batchSize / gridX)) -- grid x alone caps at 65535
    on some devices (Intel), below a long prefill's row count.
@@ -34,12 +35,12 @@
 layout(constant_id = 0) const uint wgSize   = 256;             // threads per workgroup (host rmsTuning())
 layout(constant_id = 1) const uint sgReduce = 0;               // 1: subgroupAdd reduction, 0: shared tree
 layout(constant_id = 2) const uint hasScale = 1;               // 0: no scale (scale 1)
-layout(constant_id = 3) const uint hasShift  = 0;               // 0: no shift (shift 0)
-layout(constant_id = 4) const uint hasResidual = 0;            // 1: residual R of O's shape, in0's dtype
+layout(constant_id = 3) const uint hasShift   = 0;             // 0: no shift (shift 0)
+layout(constant_id = 4) const uint dtypeShift = 0;             // shift dtype
 layout(constant_id = 5) const uint inPlace = 0;                // 1: O is I (binding 1 unbound)
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;     // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;     // I (input) dtype
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0;     // scale (and shift) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;   // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;   // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0;   // scale (and shift) dtype
 layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 0;  // 1: vec4 I/O loads
 
 layout(local_size_x_id = 0) in;
@@ -57,9 +58,8 @@ layout(set = 0, binding = 2) restrict readonly buffer SCALE_BUF_F16 { float16_t 
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 3) restrict readonly buffer SHIFT_BUF_F32  { float bShift_f32[]; };
 layout(set = 0, binding = 3) restrict readonly buffer SHIFT_BUF_F16  { float16_t bShift_f16[]; };
-layout(set = 0, binding = 4) restrict readonly buffer RES_BUF_F32 { float bRes_f32[]; };
-layout(set = 0, binding = 4) restrict readonly buffer RES_BUF_F16 { float16_t bRes_f16[]; };
-layout(set = 0, binding = 4) restrict readonly buffer RES_BUF_4F32 { vec4 bRes_4f32[]; };
+layout(set = 0, binding = 3) restrict readonly buffer SHIFT_BUF_4F32 { vec4 bShift_4f32[]; };
+layout(set = 0, binding = 3) restrict readonly buffer SHIFT_BUF_4F16 { f16vec4 bShift_4f16[]; };
 
 layout(push_constant) uniform PushConstants {
     uint batchSize;     // rows normalized
@@ -69,28 +69,32 @@ layout(push_constant) uniform PushConstants {
     uint blockRows;     // rows of an I block
     uint rowOffset;     // rows of a block ahead of the first normalized
     uint rowCount;      // rows normalized a block
-    uint scaleStride;   // scale / shift elements from one row normalized to the next (0: shared)
+    uint scaleStride;   // scale elements from one row normalized to the next (0: shared)
+    uint modShift;      // shift elements before it repeats (0: O's shape)
 };
 
 float readI(uint i)
 {
-    if (inPlace != 0u) return (typeI == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]);
-    return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]);
+    if (inPlace != 0u) return (dtypeI == DTYPE_F32) ? bO_f32[i] : float(bO_f16[i]);
+    return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]);
 }
 vec4 readI4(uint i4) { return (inPlace != 0u) ? bO_4f32[i4] : bI_4f32[i4]; }   // aligned: fp32
 float readScale(uint j)
 {
     if (hasScale == 0u) return 1.0;
-    return (typeW == DTYPE_F32) ? bScale_f32[j] : float(bScale_f16[j]);
+    return (dtypeW == DTYPE_F32) ? bScale_f32[j] : float(bScale_f16[j]);
 }
-float readShift(uint j)
+float readShift(uint i)
 {
     if (hasShift == 0u) return 0.0;
-    return (typeW == DTYPE_F32) ? bShift_f32[j] : float(bShift_f16[j]);
+    return (dtypeShift == DTYPE_F32) ? bShift_f32[i] : float(bShift_f16[i]);
 }
-float readResidual(uint i) { return (hasResidual == 0u) ? 0.0 : ((typeI == DTYPE_F32) ? bRes_f32[i] : float(bRes_f16[i])); }
-vec4 readResidual4(uint i4) { return (hasResidual == 0u) ? vec4(0.0) : bRes_4f32[i4]; }   // aligned: fp32
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+vec4 readShift4(uint i4)
+{
+    if (hasShift == 0u) return vec4(0.0);
+    return (dtypeShift == DTYPE_F32) ? bShift_4f32[i4] : vec4(bShift_4f16[i4]);
+}
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 // Per-thread partial sums (spec-constant-sized) — with sgReduce == 1 only
 // the first gl_NumSubgroups (<= wgSize / sg) slots are used.
@@ -103,7 +107,7 @@ shared float gInvRms;
 // adjacent elements -> coalesced). Returns Σx² of this thread's elements.
 float accumAligned(uint base, uint F)
 {
-    // vec4 loads — typeI == fp32 && F % 4 == 0 (host-guaranteed)
+    // vec4 loads — dtypeI == fp32 && F % 4 == 0 (host-guaranteed)
     uint F4    = F / 4u;
     uint base4 = base / 4u;
     vec4 q4 = vec4(0.0);
@@ -127,26 +131,26 @@ float accumScalar(uint base, uint F)
 }
 
 // Phase 3: normalize + scale (+ shift) over the same strided slice: the row at base in I, at oBase in O,
-// its scale / shift at s.
-void normalizeAligned(uint base, uint oBase, uint s, uint F, float invRms)
+// its scale at s, its shift at t.
+void normalizeAligned(uint base, uint oBase, uint s, uint t, uint F, float invRms)
 {
     uint F4    = F / 4u;
     uint base4 = base / 4u;
     uint oBase4 = oBase / 4u;
+    uint t4 = t / 4u;
     for (uint j = gl_LocalInvocationID.x; j < F4; j += wgSize)
     {
         uint c = s + 4u * j;
         vec4 x4 = readI4(base4 + j);
         vec4 scale4 = vec4(readScale(c), readScale(c + 1u), readScale(c + 2u), readScale(c + 3u));
-        vec4 shift4 = vec4(readShift(c), readShift(c + 1u), readShift(c + 2u), readShift(c + 3u));
-        bO_4f32[oBase4 + j] = x4 * invRms * scale4 + shift4 + readResidual4(oBase4 + j);
+        bO_4f32[oBase4 + j] = x4 * invRms * scale4 + readShift4(t4 + j);
     }
 }
 
-void normalizeScalar(uint base, uint oBase, uint s, uint F, float invRms)
+void normalizeScalar(uint base, uint oBase, uint s, uint t, uint F, float invRms)
 {
     for (uint j = gl_LocalInvocationID.x; j < F; j += wgSize)
-        writeO(oBase + j, readI(base + j) * invRms * readScale(s + j) + readShift(s + j) + readResidual(oBase + j));
+        writeO(oBase + j, readI(base + j) * invRms * readScale(s + j) + readShift(t + j));
 }
 
 void main()
@@ -161,6 +165,7 @@ void main()
     uint base  = (g * blockRows + rowOffset + k) * F;
     uint oBase = (inPlace != 0u) ? base : row * F;
     uint s     = k * scaleStride;
+    uint t     = (modShift == 0u) ? oBase : (row % (modShift / F)) * F;
 
     // Phase 1: sum of squares (aligned: vec4 loads)
     float sumSq = (aligned != 0u) ? accumAligned(base, F) : accumScalar(base, F);
@@ -200,6 +205,6 @@ void main()
     float invRms_g = gInvRms;
 
     // Phase 3: normalize + scale (+ shift), parallel over features
-    if (aligned != 0u) normalizeAligned(base, oBase, s, F, invRms_g);
-    else               normalizeScalar(base, oBase, s, F, invRms_g);
+    if (aligned != 0u) normalizeAligned(base, oBase, s, t, F, invRms_g);
+    else               normalizeScalar(base, oBase, s, t, F, invRms_g);
 }

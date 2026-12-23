@@ -65,10 +65,11 @@ In vAi, a model is a DAG built by connecting nodes with `-`.
 ```cpp
 input("inTokenIds") - embedding -                           "in0"/imageCopy;
 input("inImages") - visionEncoder - projector - imageRows - "src"/imageCopy;
+input("inImageIndex") -                                     "index"/imageCopy;
 imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
-`visionEncoder` and `projector` are `optional` members created only for 4B and 12B. `imageRows` (`Reshape`) flattens the image tokens from `[B, 256, D]` to `[B * 256, D]`, and `imageCopy` (`IndexCopy`) writes them over the rows of the `<image_soft_token>` placeholders in the prompt; a step without images passes the embeddings through. `embedding` scales its output by `sqrt(D)`, and `lmHead` shares the embedding's weights.
+`visionEncoder` and `projector` are `optional` members created only for 4B and 12B. `imageRows` (`Reshape`) flattens the image tokens from `[B, 256, D]` to `[B * 256, D]`, and `imageCopy` (`IndexCopy`) writes them over the rows of the `<image_soft_token>` placeholders in the prompt. The rows change with each chunk, so they come in through the `inImageIndex` input; a step without images passes the embeddings through. `embedding` scales its output by `sqrt(D)`, and `lmHead` shares the embedding's weights.
 
 `decoder` is Gemma 3's own [`Transformer`](../../../models/production/gemma3/groups/transformer.h) group. It connects the blocks in order and ends with `finalNorm`.
 
@@ -92,23 +93,27 @@ Gemma 3 uses these [node groups](../03-usage/node-group.md). `Transformer`, `Tra
 
 ```cpp
 input - norm1 - mhAttn - norm2 - lastRow - gate/"then" - norm3 - ffn - norm4;
-input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
+input -          "shift"/norm2 - lastRow - gate/"then" -       "shift"/norm4;
 ```
 
-Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output (`norm2`, `norm4`). The output norms take the residual through their `residual` slot and add it after normalizing, within the kernel and without a separate `Add`.
+Each sublayer is normalized on both its input (`norm1`, `norm3`) and its output (`norm2`, `norm4`). The output norms take the residual through their `shift` slot and add it after normalizing, within the kernel and without a separate `Add`.
 `lastRow` and `gate` exist only in the last block. `lastRow` sends only the last row, which determines the next token, to the FFN. `gate` closes for a chunk that produces no token and skips the computation from `norm3` on.
 
 #### MultiHeadAttention
 
 With GQA, K and V are projected into fewer heads than the queries (`H == 8`, `Hkv == 4` in 4B). RoPE applies only to Q and K; V passes through unchanged.
 
+Q, K, and V are computed with a single `{D, (H + 2·Hkv)·Dh}` projection. `attn` reads Q, and `cacheMgr` K and V, where each sits in the projection's token rows.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-Gemma 3 creates `normQ` and `normK`, which RMS-normalize Q and K per head before RoPE. `projOut` does not take the residual; `norm2` adds it.
+Gemma 3 creates `normQK`, which RMS-normalizes Q's and K's heads in place before RoPE. `projOut` does not take the residual; `norm2` adds it.
 
 The model supplies the position of the first input token through `Rope::setStartPos()`. RoPE adds the index of each token within the input to that starting position.
 

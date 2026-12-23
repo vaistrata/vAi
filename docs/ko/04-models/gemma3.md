@@ -65,10 +65,11 @@ vAi에서 모델은 노드를 `-`로 이어 만든 DAG입니다.
 ```cpp
 input("inTokenIds") - embedding -                           "in0"/imageCopy;
 input("inImages") - visionEncoder - projector - imageRows - "src"/imageCopy;
+input("inImageIndex") -                                     "index"/imageCopy;
 imageCopy - decoder - lmHead - topkSampling - output("nextTokenId");
 ```
 
-`visionEncoder`와 `projector`는 4B와 12B에서만 생기는 `optional` 멤버입니다. `imageRows`(`Reshape`)가 이미지 토큰을 `[B, 256, D]`에서 `[B * 256, D]`로 펴고, `imageCopy`(`IndexCopy`)가 이를 프롬프트에서 `<image_soft_token>` 자리표시자가 있는 행 위에 덮어씁니다. 이미지가 없는 스텝에서는 임베딩을 그대로 넘깁니다. `embedding`은 출력에 `sqrt(D)`를 곱하고, `lmHead`는 임베딩 가중치를 함께 씁니다.
+`visionEncoder`와 `projector`는 4B와 12B에서만 생기는 `optional` 멤버입니다. `imageRows`(`Reshape`)가 이미지 토큰을 `[B, 256, D]`에서 `[B * 256, D]`로 펴고, `imageCopy`(`IndexCopy`)가 이를 프롬프트에서 `<image_soft_token>` 자리표시자가 있는 행 위에 덮어씁니다. 덮어쓸 행 번호는 청크마다 바뀌므로 `inImageIndex` 입력으로 받습니다. 이미지가 없는 스텝에서는 임베딩을 그대로 넘깁니다. `embedding`은 출력에 `sqrt(D)`를 곱하고, `lmHead`는 임베딩 가중치를 함께 씁니다.
 
 `decoder`는 Gemma 3 전용 [`Transformer`](../../../models/production/gemma3/groups/transformer.h) 그룹입니다. 블록을 차례로 잇고 마지막에 `finalNorm`을 둡니다.
 
@@ -92,23 +93,27 @@ Gemma 3가 사용하는 [노드그룹](../03-usage/node-group.md)입니다. `Tra
 
 ```cpp
 input - norm1 - mhAttn - norm2 - lastRow - gate/"then" - norm3 - ffn - norm4;
-input -       "residual"/norm2 - lastRow - gate/"then" -    "residual"/norm4;
+input -          "shift"/norm2 - lastRow - gate/"then" -       "shift"/norm4;
 ```
 
-각 서브층은 입력(`norm1`, `norm3`)과 출력(`norm2`, `norm4`) 양쪽에서 정규화합니다. 출력 쪽 norm이 `residual` 슬롯으로 잔차를 받아, 별도 `Add` 없이 커널 안에서 정규화한 뒤에 더합니다.
+각 서브층은 입력(`norm1`, `norm3`)과 출력(`norm2`, `norm4`) 양쪽에서 정규화합니다. 출력 쪽 norm이 `shift` 슬롯으로 잔차를 받아, 별도 `Add` 없이 커널 안에서 정규화한 뒤에 더합니다.
 `lastRow`와 `gate`는 마지막 블록에만 있습니다. `lastRow`는 다음 토큰을 정하는 마지막 행만 FFN으로 보내고, `gate`는 토큰을 내지 않는 조각에서 닫혀서 `norm3` 이후의 계산을 건너뜁니다.
 
 #### MultiHeadAttention
 
 GQA를 쓰기 때문에 K와 V는 쿼리보다 적은 수의 헤드로 투영됩니다(4B는 `H == 8`, `Hkv == 4`). RoPE는 Q와 K에만 적용되고 V는 그대로 통과합니다.
 
+Q, K, V를 `{D, (H + 2·Hkv)·Dh}` 투영 하나로 계산합니다. `attn`은 Q를, `cacheMgr`는 K와 V를 투영 결과의 토큰 행에서 각자 놓인 자리 그대로 읽습니다.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-Gemma 3에서는 `normQ`와 `normK`가 생겨 RoPE 전에 Q와 K를 헤드별로 RMS 정규화합니다. `projOut`은 잔차를 받지 않고, `norm2`가 더합니다.
+Gemma 3에서는 `normQK`가 생겨 RoPE 전에 Q와 K의 헤드를 제자리에서 RMS 정규화합니다. `projOut`은 잔차를 받지 않고, `norm2`가 더합니다.
 
 모델은 이번 입력의 첫 토큰 위치를 `Rope::setStartPos()`로 연결합니다. RoPE는 이 시작 위치에 입력 안의 토큰 인덱스를 더해 회전 위치를 구합니다.
 

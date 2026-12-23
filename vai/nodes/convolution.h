@@ -3911,13 +3911,13 @@ inline void withShape(eva::SpecializationConstant& specialization, const ShapeSp
 {
     if (includeChannels)
     {
-        specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_CI>(shape.ci));
-        specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_CO>(shape.co));
+        specialization.addConstant(eva::constant_id<SPEC_ID_CONV_CI>(shape.ci));
+        specialization.addConstant(eva::constant_id<SPEC_ID_CONV_CO>(shape.co));
     }
-    specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_HI>(shape.hi));
-    specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_HO>(shape.ho));
-    specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_WI>(shape.wi));
-    specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_WO>(shape.wo));
+    specialization.addConstant(eva::constant_id<SPEC_ID_CONV_HI>(shape.hi));
+    specialization.addConstant(eva::constant_id<SPEC_ID_CONV_HO>(shape.ho));
+    specialization.addConstant(eva::constant_id<SPEC_ID_CONV_WI>(shape.wi));
+    specialization.addConstant(eva::constant_id<SPEC_ID_CONV_WO>(shape.wo));
 }
 
 struct DTypeSpecConfig
@@ -3927,21 +3927,16 @@ struct DTypeSpecConfig
 };
 
 inline void withDTypes(
-    eva::SpecializationConstant& specialization,
-    Dtype oDtype,
-    Dtype iDtype,
-    Dtype paramType,
-    Dtype typeW,
-    uint32_t accType,
-    DTypeSpecConfig config)
+    eva::SpecializationConstant& specialization, Dtype oDtype, Dtype iDtype, Dtype paramType, Dtype wDtype,
+    uint32_t accType, DTypeSpecConfig config)
 {
-    specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_O>(oDtype));
-    specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_I>(iDtype));
+    specialization.addConstant(eva::constant_id<SPEC_ID_DTYPE_O>(oDtype));
+    specialization.addConstant(eva::constant_id<SPEC_ID_DTYPE_I>(iDtype));
     if (config.includeWeight)
-        specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_W>(typeW));
-    specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_P>(paramType));
+        specialization.addConstant(eva::constant_id<SPEC_ID_DTYPE_W>(wDtype));
+    specialization.addConstant(eva::constant_id<SPEC_ID_DTYPE_P>(paramType));
     if (config.includeAcc)
-        specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_ACC>(accType));
+        specialization.addConstant(eva::constant_id<SPEC_ID_DTYPE_ACC>(accType));
 }
 
 inline void withFusion(
@@ -3980,12 +3975,12 @@ inline eva::ComputePipeline k1s1CMPipeline(
             eva::constant_id<14>(plan.directOutput),
             eva::constant_id<15>(residual.enabled),
             eva::constant_id<16>(residual.order),
-            eva::constant_id<SPEC_ID_TYPE_CI>(plan.ciSpec),
-            eva::constant_id<SPEC_ID_TYPE_N>(plan.nSpec),
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),
-            eva::constant_id<SPEC_ID_TYPE_P>(paramType),
-            eva::constant_id<SPEC_ID_TYPE_ACC>(plan.accType),
+            eva::constant_id<SPEC_ID_CONV_CI>(plan.ciSpec),
+            eva::constant_id<SPEC_ID_CONV_N>(plan.nSpec),
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),
+            eva::constant_id<SPEC_ID_DTYPE_P>(paramType),
+            eva::constant_id<SPEC_ID_DTYPE_ACC>(plan.accType),
             eva::constant_id<SPEC_ID_ACT_TYPE>(actType),
             eva::constant_id<SPEC_ID_HAS_SCALE>(hasScale),
             eva::constant_id<SPEC_ID_HAS_BIAS>(hasBias),
@@ -4014,10 +4009,10 @@ inline eva::ComputePipeline k1s1Pipeline(
             eva::constant_id<8>(kPerSplit),
             eva::constant_id<9>(residual.enabled),
             eva::constant_id<10>(residual.order),
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),
-            eva::constant_id<SPEC_ID_TYPE_W>(wDtype),
-            eva::constant_id<SPEC_ID_TYPE_P>(paramDtype),
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),
+            eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),
+            eva::constant_id<SPEC_ID_DTYPE_P>(paramDtype),
             eva::constant_id<SPEC_ID_ACT_TYPE>(actType),
             eva::constant_id<SPEC_ID_HAS_SCALE>(hasScale),
             eva::constant_id<SPEC_ID_HAS_BIAS>(hasBias),
@@ -4119,18 +4114,18 @@ inline eva::ComputePipeline convK7S2DirectPipeline(
         eva::constant_id<1>(plan.wgSize / plan.wgN),
         eva::constant_id<2>(plan.tM),
         eva::constant_id<3>(workload.kernel),
-        eva::constant_id<SPEC_ID_TYPE_CI>(workload.ci),
-        eva::constant_id<SPEC_ID_TYPE_CO>(workload.co),
-        eva::constant_id<SPEC_ID_TYPE_P>(paramType),
-        eva::constant_id<SPEC_ID_TYPE_O>(workload.oDtype),
+        eva::constant_id<SPEC_ID_CONV_CI>(workload.ci),
+        eva::constant_id<SPEC_ID_CONV_CO>(workload.co),
+        eva::constant_id<SPEC_ID_DTYPE_P>(paramType),
+        eva::constant_id<SPEC_ID_DTYPE_O>(workload.oDtype),
     };
     withFusion(specialization, actType, hasScale, hasBias);
     return pool.request("conv-k7s2-direct", std::move(specialization));
 }
 
-inline eva::ComputePipeline convK7S2DirectWeightPipeline(PipelinePool& pool, Dtype typeW)
+inline eva::ComputePipeline convK7S2DirectWeightPipeline(PipelinePool& pool, Dtype wDtype)
 {
-    return pool.request("conv-k7s2-direct-weight", { eva::constant_id<SPEC_ID_TYPE_W>(typeW) });
+    return pool.request("conv-k7s2-direct-weight", { eva::constant_id<SPEC_ID_DTYPE_W>(wDtype) });
 }
 
 inline eva::ComputePipeline convCMPipeline(
@@ -4158,7 +4153,7 @@ inline eva::ComputePipeline convCMPipeline(
 // carries the full constant set regardless of the plan's split/shape state.
 inline eva::ComputePipeline k3s2SpecializedPipeline(
     PipelinePool& pool, const K3S2Plan& plan, uint32_t actType, Dtype paramType, uint32_t hasScale, uint32_t hasBias,
-    ResidualFusion residual, Dtype typeW, Dtype iDtype, Dtype oDtype, uint32_t requiredSubgroupSize,
+    ResidualFusion residual, Dtype wDtype, Dtype iDtype, Dtype oDtype, uint32_t requiredSubgroupSize,
     bool fp16Direct = false)
 {
     VAI_ASSERT(plan.valid() && !plan.cooperativeMatrix());
@@ -4228,7 +4223,7 @@ inline eva::ComputePipeline k3s2SpecializedPipeline(
         specialization.addConstant(eva::constant_id<6>(plan.splitK));
     if (values.includeSpatialShape || values.includeFullShape)
         withShape(specialization, plan.shape, values.includeFullShape);
-    withDTypes(specialization, oDtype, iDtype, paramType, typeW, 0u, {.includeWeight = true});
+    withDTypes(specialization, oDtype, iDtype, paramType, wDtype, 0u, { .includeWeight = true });
     if (values.includeActType)
         specialization.addConstant(eva::constant_id<SPEC_ID_ACT_TYPE>(actType));
     specialization.addConstant(eva::constant_id<9>(residual.enabled));
@@ -4250,39 +4245,32 @@ inline eva::ComputePipeline cmTransformPipeline(PipelinePool& pool, uint32_t mod
 }
 
 inline eva::ComputePipeline winogradFilterTransformPipeline(
-    PipelinePool& pool,
-    Dtype typeW,
-    bool reorder,
-    uint32_t requiredSubgroupSize)
+    PipelinePool& pool, Dtype wDtype, bool reorder, uint32_t requiredSubgroupSize)
 {
     return pool.request(
         "conv-k3s1-winograd-filter-transform",
         {
             eva::constant_id<3>(reorder),
-            eva::constant_id<SPEC_ID_TYPE_W>(typeW),
+            eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),
         },
-        {.requiredSubgroupSize = requiredSubgroupSize});
+        { .requiredSubgroupSize = requiredSubgroupSize });
 }
 
 inline eva::ComputePipeline winogradInputTransformPipeline(
-    PipelinePool& pool,
-    Dtype typeW,
-    Dtype iDtype,
-    uint32_t requiredSubgroupSize,
-    bool tileMajor = false)
+    PipelinePool& pool, Dtype wDtype, Dtype iDtype, uint32_t requiredSubgroupSize, bool tileMajor = false)
 {
     return pool.request(
         "conv-k3s1-winograd-input",
         {
             eva::constant_id<3>(tileMajor),
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),
-            eva::constant_id<SPEC_ID_TYPE_W>(typeW),
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),
+            eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),
         },
-        {.requiredSubgroupSize = requiredSubgroupSize});
+        { .requiredSubgroupSize = requiredSubgroupSize });
 }
 
 inline eva::ComputePipeline winogradOutputPipeline(
-    PipelinePool& pool, bool storeMode, Dtype typeW, Dtype paramType, uint32_t actType, ResidualFusion residual,
+    PipelinePool& pool, bool storeMode, Dtype wDtype, Dtype paramType, uint32_t actType, ResidualFusion residual,
     uint32_t hasScale, uint32_t hasBias, Dtype iDtype, Dtype oDtype, uint32_t requiredSubgroupSize)
 {
     const uint32_t localSize = storeMode ? 128u : 256u;
@@ -4293,10 +4281,10 @@ inline eva::ComputePipeline winogradOutputPipeline(
             eva::constant_id<3>(residual.enabled),
             eva::constant_id<4>(storeMode),
             eva::constant_id<5>(residual.order),
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype),
-            eva::constant_id<SPEC_ID_TYPE_W>(typeW),
-            eva::constant_id<SPEC_ID_TYPE_P>(paramType),
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),
+            eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),
+            eva::constant_id<SPEC_ID_DTYPE_P>(paramType),
             eva::constant_id<SPEC_ID_ACT_TYPE>(actType),
             eva::constant_id<SPEC_ID_HAS_SCALE>(hasScale),
             eva::constant_id<SPEC_ID_HAS_BIAS>(hasBias),
@@ -4305,7 +4293,7 @@ inline eva::ComputePipeline winogradOutputPipeline(
 }
 
 inline eva::ComputePipeline bnReducePipeline(
-    PipelinePool& pool, Dtype typeW, Dtype typeP, uint32_t hasScale, uint32_t hasBias, uint32_t actType,
+    PipelinePool& pool, Dtype wDtype, Dtype paramType, uint32_t hasScale, uint32_t hasBias, uint32_t actType,
     ResidualFusion residual, Dtype residualDtype, bool aligned4, Dtype oDtype, bool reorder = false)
 {
     eva::SpecializationConstant specialization{
@@ -4314,20 +4302,17 @@ inline eva::ComputePipeline bnReducePipeline(
         eva::constant_id<5>(residual.enabled),
         eva::constant_id<6>(residual.order),
     };
-    specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_O>(oDtype));
-    specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_I>(residualDtype));
-    specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_W>(typeW));
-    specialization.addConstant(eva::constant_id<SPEC_ID_TYPE_P>(typeP));
+    specialization.addConstant(eva::constant_id<SPEC_ID_DTYPE_O>(oDtype));
+    specialization.addConstant(eva::constant_id<SPEC_ID_DTYPE_I>(residualDtype));
+    specialization.addConstant(eva::constant_id<SPEC_ID_DTYPE_W>(wDtype));
+    specialization.addConstant(eva::constant_id<SPEC_ID_DTYPE_P>(paramType));
     withFusion(specialization, actType, hasScale, hasBias);
 
     return pool.request("bn-reduce", std::move(specialization));
 }
 
 inline eva::ComputePipeline winogradPipeline(
-    PipelinePool& pool,
-    const K3S1Plan& plan,
-    Dtype typeW,
-    uint32_t requiredSubgroupSize)
+    PipelinePool& pool, const K3S1Plan& plan, Dtype wDtype, uint32_t requiredSubgroupSize)
 {
     return pool.request(
         "conv-k3s1-winograd-gemm",
@@ -4344,9 +4329,9 @@ inline eva::ComputePipeline winogradPipeline(
             eva::constant_id<9>(plan.alignK),
             eva::constant_id<10>(plan.storeMode),
             eva::constant_id<11>(plan.loadMode),
-            eva::constant_id<SPEC_ID_TYPE_W>(typeW),
+            eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),
         },
-        {.requiredSubgroupSize = requiredSubgroupSize});
+        { .requiredSubgroupSize = requiredSubgroupSize });
 }
 
 inline eva::ComputePipeline winogradCMPipeline(
@@ -4375,7 +4360,7 @@ inline eva::ComputePipeline winogradCMPipeline(
         eva::constant_id<9>(swapXY),
         eva::constant_id<10>(nvidiaMode),
         eva::constant_id<12>(wgN),
-        eva::constant_id<SPEC_ID_TYPE_ACC>(plan.accType),
+        eva::constant_id<SPEC_ID_DTYPE_ACC>(plan.accType),
     };
     if (!nvidiaMode)
     {
@@ -4902,19 +4887,19 @@ inline Convolution::Convolution(Config config)
     VAI_ASSERT(config_.kernelSize != 0u && config_.kernelSize % 2u != 0u);
     VAI_ASSERT(config_.stride != 0u);
     VAI_ASSERT(config_.actType < vai::ActType::Max);
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("weight", NodeSlot::Persistent);
-    addSlot("bias", NodeSlot::Persistent);
-    addSlot("scale", NodeSlot::Persistent);
-    addSlot("residual", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("weight");
+    addSlot("bias");
+    addSlot("scale");
+    addSlot("residual");
 
     // Path-specific scratch tensors are assigned only when the selected plan
     // needs them. Registering the slots here keeps slot ownership in the
     // constructor without allocating inactive storage.
-    addSlot("winV", NodeSlot::Temporary);
-    addSlot("winM", NodeSlot::Temporary);
-    addSlot("split", NodeSlot::Temporary);
+    addSlot("winV");
+    addSlot("winM");
+    addSlot("split");
 }
 
 inline Workload Convolution::makeWorkload()

@@ -2,9 +2,9 @@
  linear-naive.comp:   Linear / fully-connected layer (NT)
      O[m, n] = activation( sum_k I[m, k] * W[n, k] + bias[n] )
 
- - O [M, N] (typeO), I [M, K] (typeI), W [N, K] / bias [N] (typeW) are each
+ - O [M, N] (dtypeO), I [M, K] (dtypeI), W [N, K] / bias [N] (dtypeW) are each
    fp32 or fp16, accessed through same-binding buffer aliases (scalar / vec4).
- - aligned == 1: K must be a multiple of 4 (any typeI / typeW). Wide path:
+ - aligned == 1: K must be a multiple of 4 (any dtypeI / dtypeW). Wide path:
    one vec4 / f16vec4 load each for I and W per iteration.
    aligned == 0: scalar loop, no alignment requirement on K.
  - One thread per output element. Dispatch (host): (N, M).
@@ -18,9 +18,9 @@
 layout(local_size_x = 32, local_size_y = 32) in;
 
 layout(constant_id = 0) const uint hasBias  = 1;  // 0: no bias, 1: bias[N]
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO    = 0;  // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI    = 0;  // I (input) dtype
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW    = 0;  // W (weight) and bias dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO  = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI  = 0;  // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW  = 0;  // W (weight) and bias dtype
 layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 1;  // 0: no alignment, 1: K is multiple of 4
 
 layout(set = 0, binding = 0) buffer O_BUF_F32   { float bO_f32[]; };
@@ -45,12 +45,12 @@ layout(push_constant) uniform PushConstants {
     uint N;
 };
 
-float readI(uint i)    { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
-vec4  readI4(uint i4)  { return (typeI == DTYPE_F32) ? bI_4f32[i4] : vec4(bI_4f16[i4]); }
-float readW(uint i)    { return (typeW == DTYPE_F32) ? bW_f32[i] : float(bW_f16[i]); }
-vec4  readW4(uint i4)  { return (typeW == DTYPE_F32) ? bW_4f32[i4] : vec4(bW_4f16[i4]); }
-float readBias(uint n) { return (hasBias == 0u) ? 0.0 : ((typeW == DTYPE_F32) ? bBias_f32[n] : float(bBias_f16[n])); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readI(uint i)    { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+vec4  readI4(uint i4)  { return (dtypeI == DTYPE_F32) ? bI_4f32[i4] : vec4(bI_4f16[i4]); }
+float readW(uint i)    { return (dtypeW == DTYPE_F32) ? bW_f32[i] : float(bW_f16[i]); }
+vec4  readW4(uint i4)  { return (dtypeW == DTYPE_F32) ? bW_4f32[i4] : vec4(bW_4f16[i4]); }
+float readBias(uint n) { return (hasBias == 0u) ? 0.0 : ((dtypeW == DTYPE_F32) ? bBias_f32[n] : float(bBias_f16[n])); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 void main()
 {

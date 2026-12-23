@@ -78,26 +78,30 @@ Llama 3 uses these [node groups](../03-usage/node-group.md). All of them are [sh
 #### TransformerBlock
 
 ```cpp
-input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
-input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
+input - norm1 - mhAttn - lastRow - gate/"then" - norm2 - ffn;
+input - "shift"/mhAttn - lastRow - gate/"then" - "shift"/ffn;
 ```
 
-The final projection in each sublayer takes the residual through its `residual` slot and adds it within the kernel, without a separate `Add`.
+The final projection in each sublayer takes the residual through its `shift` slot and adds it within the kernel, without a separate `Add`.
 `lastRow` and `gate` are `optional` members created by the configuration, and an absent one drops out of the connection. Llama 3 creates `lastRow` only in the last block, so only the last row, which determines the next token, reaches the FFN. `gate` is created in the last block when `prefillChunk` is set; it closes for a chunk that produces no token and skips the computation from the FFN on.
 
 #### MultiHeadAttention
 
 With GQA, K and V are projected into fewer heads than the queries (`H == 32`, `Hkv == 8`). RoPE applies only to Q and K; V passes through unchanged.
 
+Q, K, and V are computed with a single `{D, (H + 2·Hkv)·Dh}` projection. `attn` reads Q, and `cacheMgr` K and V, where each sits in the projection's token rows.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
-`normQ` and `normK` are `optional` members created only for models with QK normalization, so Llama 3 does not create them.
+`normQK` is an `optional` member that RMS-normalizes Q's and K's heads in place. Llama 3 uses no QK normalization, so it is not created and `qkv` is `splitHeads`.
 
-`projOut` receives the block's residual through `residual` and adds it to the projection result.
+`projOut` receives the block's residual through `shift` and adds it to the projection result.
 
 The model supplies the position of the first input token through `Rope::setStartPos()`. RoPE adds the index of each token within the input to that starting position.
 
@@ -109,7 +113,7 @@ Since `gate` and `value` read the same input and differ only in their weights, a
 gateValue - gatedMul - out;   // 2048 -> 16384 -> 8192 -> 2048
 ```
 
-`out` also receives the block's residual through `residual`.
+`out` also receives the block's residual through `shift`.
 
 ### Nodes used
 

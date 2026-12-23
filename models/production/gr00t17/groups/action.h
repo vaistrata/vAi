@@ -12,8 +12,8 @@
 #include "vai/nodes/reshape.h"
 #include "vai/nodes/slice.h"
 #include <array>
-#include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace model::production::gr00t17::group {
@@ -66,10 +66,10 @@ struct KvProjection : public vai::NodeGroup
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // CrossAttention - queries from the tokens, keys and values projected beforehand
-// Input: in0      [T, embedDim]
-//        K, V     [numQHeads, N, headDim], from KvProjection
-//        residual [T, embedDim]
-// Output: out0 [T, embedDim] = projOut(attention) + residual
+// Input: in0   [T, embedDim]
+//        K, V  [numQHeads, N, headDim], from KvProjection
+//        shift [T, embedDim]
+// Output: out0 [T, embedDim] = projOut(attention) + shift
 /////////////////////////////////////////////////////////////////////////////////////////
 struct CrossAttention : public vai::NodeGroup
 {
@@ -101,7 +101,7 @@ struct CrossAttention : public vai::NodeGroup
         defineSlot("in0", projQ.slot("in0"));
         defineSlot("K", attn.slot("K"));
         defineSlot("V", attn.slot("V"));
-        defineSlot("residual", projOut.slot("residual"));
+        defineSlot("shift", projOut.slot("shift"));
         defineSlot("out0", projOut.slot("out0"));
     }
 };
@@ -128,19 +128,34 @@ struct ActionDiTBlock : public vai::NodeGroup
         bool crossAttention;
     };
 
+    using SelfAttention = vai::group::MultiHeadAttention<vai::QkvLayout::Fused>;   // to_q, to_k, to_v stacked
+
     vai::node::Identity input;
     vai::node::Identity cond;
     std::array<vai::node::Slice, 2> condRows;   // [scale], [shift]
     vai::node::LayerNorm norm1;
-    std::optional<vai::group::MultiHeadAttention<vai::QkvLayout::Fused>> selfAttn;   // to_q, to_k, to_v stacked
-    std::optional<CrossAttention> crossAttn;
+    std::variant<SelfAttention, CrossAttention> attn;
     vai::node::LayerNorm norm3;
     vai::group::FeedForward ffn;
+
+    // The variant builds the alternative whose Config it is given, in place.
+    static std::variant<SelfAttention, CrossAttention> makeAttn(const Config& config)
+    {
+        if (config.crossAttention)
+            return CrossAttention::Config{ .base = config.base };
+        return SelfAttention::Config{
+            .embedDim = config.base.embedDim,
+            .headDim = config.base.headDim,
+            .numQHeads = config.base.numQHeads,
+            .numKVHeads = config.base.numKVHeads,
+        };
+    }
 
     ActionDiTBlock(Config config)
     : condRows{ { { { .start = 0 } },
                   { { .start = 1 } } }, }
     , norm1({ .eps = config.base.normEps })
+    , attn(makeAttn(config))
     , norm3({ .eps = config.base.normEps })
     , ffn({
           .inDim = config.base.embedDim,
@@ -149,31 +164,20 @@ struct ActionDiTBlock : public vai::NodeGroup
           .actType = config.base.ffnActType,
       })
     {
-        if (config.crossAttention)
-            crossAttn.emplace(CrossAttention::Config{ .base = config.base });
-        else
-            selfAttn.emplace(vai::MultiHeadAttentionConfig{
-                .embedDim = config.base.embedDim,
-                .headDim = config.base.headDim,
-                .numQHeads = config.base.numQHeads,
-                .numKVHeads = config.base.numKVHeads,
-            });
-
         // clang-format off
         cond - condRows[0] - "scale"/norm1;
         cond - condRows[1] - "shift"/norm1;
 
-        input - norm1 -    selfAttn -            crossAttn - norm3 -    ffn;
-        input - "residual"/selfAttn - "residual"/crossAttn - "residual"/ffn;
+        input - norm1 - attn - norm3 - ffn;
+        input - "shift"/attn - "shift"/ffn;
         // clang-format on
 
         defineSlot("in0", input.slot("in0"));
         defineSlot("cond", cond.slot("in0"));
-        if (crossAttn)
+        if (auto* cross = std::get_if<CrossAttention>(&attn))
         {
-            auto& cross = *crossAttn;
-            defineSlot("K", cross.slot("K"));
-            defineSlot("V", cross.slot("V"));
+            defineSlot("K", cross->slot("K"));
+            defineSlot("V", cross->slot("V"));
         }
         defineSlot("out0", ffn.slot("out0"));
     }

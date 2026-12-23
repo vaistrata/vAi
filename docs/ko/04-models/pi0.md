@@ -72,8 +72,8 @@ input("inState") - stateProj - output("outStateToken", config().oDefaultDtype);
 
 input("inStateToken")                                                       - "in0"/catStateActs;
 input("inActions") - actionProj              - actionTimeIn - actionTimeOut - "in1"/catStateActs;
-input("inActions") - stepTimeBias - "residual"/actionTimeIn;
-input("inActions")               - "residual"/velocityHead;
+input("inActions") - stepTimeBias - "bias"/actionTimeIn;
+input("inActions")                  - "shift"/velocityHead;
 catStateActs - actionDecoder - sliceActions - velocityHead - output("outActions");
 ```
 
@@ -88,11 +88,11 @@ catStateActs - actionDecoder - sliceActions - velocityHead - output("outActions"
 
 **decode**(`Net::decode`)는 노이즈로 초기화한 행동 `[C, A]`를 받아 `denoiseSteps`번 실행하고, 같은 텐서에 결과를 덮어씁니다.
 
-- `actionProj`가 행동을 `[C, Da]`로 투영합니다. `actionTimeIn`은 여기에 이번 스텝의 시간 항(`stepTimeBias`)을 `residual`로 더한 뒤 SiLU를 걸고, `actionTimeOut`이 다시 투영합니다.
+- `actionProj`가 행동을 `[C, Da]`로 투영합니다. `actionTimeIn`은 여기에 이번 스텝의 시간 항(`stepTimeBias`)을 `bias`로 더한 뒤 SiLU를 걸고, `actionTimeOut`이 다시 투영합니다.
 - `catStateActs`가 상태 토큰을 앞에 붙여 `[1 + C, Da]`를 만들고, `actionDecoder`가 프리픽스 KV 캐시를 참조해 계산합니다.
 - `sliceActions`가 상태 토큰 행을 떼어 `[C, Da]`만 남기고, `velocityHead`가 속도 `v`를 `[C, A]`로 투영합니다.
 
-`velocityHead`는 입력 행동을 `residual`로 받고 `scalarScale`이 `-1 / denoiseSteps`라서, 출력이 곧 Euler 한 스텝 `x - v / denoiseSteps`입니다. 별도 덧셈 노드 없이 `t = 1`(노이즈)에서 `t = 0`(행동)으로 적분합니다.
+`velocityHead`는 입력 행동을 `shift`로 받고 로더가 `scale`을 `-1 / denoiseSteps`로 채워서, 출력이 곧 Euler 한 스텝 `x - v / denoiseSteps`입니다. 별도 덧셈 노드 없이 `t = 1`(노이즈)에서 `t = 0`(행동)으로 적분합니다.
 
 `visionEncoder`, `languageEncoder`, `actionDecoder`는 공통 그룹 [`Transformer`](../../../vai/groups/transformer.h)입니다. 블록을 차례로 잇고 마지막에 `finalNorm`을 둡니다.
 
@@ -146,25 +146,29 @@ cropRows - cropCols - splitPatches - perPatches - mergePatches - project;
 #### TransformerBlock
 
 ```cpp
-input - norm1 -    mhAttn - lastRow - gate/"then" - norm2 -    ffn;
-input - "residual"/mhAttn - lastRow - gate/"then" - "residual"/ffn;
+input - norm1 - mhAttn - lastRow - gate/"then" - norm2 - ffn;
+input - "shift"/mhAttn - lastRow - gate/"then" - "shift"/ffn;
 ```
 
-별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `residual` 슬롯으로 받아 커널 안에서 더합니다.
+별도 `Add`를 두지 않고 각 서브층의 마지막 투영이 `shift` 슬롯으로 받아 커널 안에서 더합니다.
 `lastRow`와 `gate`는 설정에 따라 생기는 `optional` 멤버이고, 없으면 연결에서 빠집니다. π0는 `lastRow`를 쓰지 않고, `gate`는 `languageEncoder`의 마지막 블록에만 둡니다.
 
 #### MultiHeadAttention
 
+Q, K, V를 투영 하나(`projQKV`)로 계산합니다. `attn`은 Q를, `cacheMgr`는 K와 V를 투영 결과의 토큰 행에서 각자 놓인 자리 그대로 읽습니다.
+
 ```cpp
-input - projQ - splitQ - normQ                       - "Q"/attn;
-input - projK - splitK - normK - "K"/cacheMgr/"outK" - "K"/attn;
-input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
+projQKV - splitHeads - normQK;
+vai::Node& qkv = normQK ? static_cast<vai::Node&>(*normQK) : static_cast<vai::Node&>(splitHeads);
+qkv - "Q"/attn;
+qkv - "K"/cacheMgr/"outK" - "K"/attn;
+qkv - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - projOut;
 ```
 
 - **`visionEncoder`**: Q, K, V가 모두 16개 헤드입니다. RoPE도 KV 캐시도 없어 `cacheMgr`가 생기지 않습니다.
-- **`languageEncoder`, `actionDecoder`**: GQA로 쿼리 8개 헤드가 K/V 1개 헤드를 공유하고, RoPE는 Q와 K에만 적용됩니다. `actionDecoder`는 입력 폭이 1024라 `projQ`가 1024 → 2048, `projK`와 `projV`가 1024 → 256으로 투영하고, `projOut`이 2048 → 1024로 되돌립니다.
+- **`languageEncoder`, `actionDecoder`**: GQA로 쿼리 8개 헤드가 K/V 1개 헤드를 공유하고, RoPE는 Q와 K에만 적용됩니다. `actionDecoder`는 입력 폭이 1024라 `projQKV`가 1024 → 2560(Q 2048, K·V 각 256)으로 투영하고, `projOut`이 2048 → 1024로 되돌립니다.
 
-세 스택 모두 QK 정규화를 쓰지 않으므로 `normQ`, `normK`는 생기지 않습니다. `projOut`이 블록의 잔차를 `residual`로 받아 투영 결과에 더합니다.
+세 스택 모두 QK 정규화를 쓰지 않으므로 `normQK`는 생기지 않고, `qkv`는 `splitHeads`입니다. `projOut`이 블록의 잔차를 `shift`로 받아 투영 결과에 더합니다.
 
 `Rope`는 KV 캐시 토큰 카운터를 읽으므로, decode의 상태 토큰과 행동 토큰은 프리픽스 뒤의 절대 위치로 회전합니다.
 
@@ -176,7 +180,7 @@ input - projV - splitV         - "V"/cacheMgr/"outV" - "V"/attn - mergeOut - pro
 fc1 - fc2;   // 1152 -> 4304 -> 1152
 ```
 
-`fc2`는 블록의 잔차를 `residual`로 받습니다.
+`fc2`는 블록의 잔차를 `shift`로 받습니다.
 
 #### GatedFeedForward
 
@@ -187,7 +191,7 @@ gateValue - gatedMul - out;   // languageEncoder: 2048 -> 32768 -> 16384 -> 2048
                               // actionDecoder:   1024 -> 8192  -> 4096  -> 1024
 ```
 
-`out`도 블록의 잔차를 `residual`로 받습니다.
+`out`도 블록의 잔차를 `shift`로 받습니다.
 
 ### 사용 노드
 

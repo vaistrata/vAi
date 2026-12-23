@@ -117,11 +117,10 @@ struct DecodeNet : public vai::NeuralNet
     , velocityHead({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.actionDim,
-          .scalarScale = -1.0f / runtimeCfg.denoiseSteps,
       })
     {
         // clang-format off
-        input("inActions") -                         "residual"/velocityHead;
+        input("inActions") -                            "shift"/velocityHead;
         input("inActions") - actionProj -       actionDecoder - velocityHead - output("outActions");
         input("inActions") - condTable - "cond"/actionDecoder;
         // clang-format on

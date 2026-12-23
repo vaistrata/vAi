@@ -50,8 +50,8 @@ inline NearestUpsample::NearestUpsample(uint32_t scaleFactor, Config config)
 {
     VAI_ASSERT(scale > 1u);
 
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 }
 
 inline void NearestUpsample::prepare()
@@ -68,8 +68,8 @@ inline void NearestUpsample::prepare()
         // clang-format off
         pipe = pipelinePool().request("upsample", {
             eva::constant_id<0>(scale),
-            eva::constant_id<SPEC_ID_TYPE_O>(oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype)            // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)    // dtypeI
         });
         // clang-format on
         if (!descSet)

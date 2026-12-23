@@ -18,7 +18,7 @@
      PermuteN (or Rows) buffer, I from its buffer or through `stages`
      shared-memory copies. fp16 operands and output, fp32 accumulation, and
      the whole shape baked in (specM / specN / specK / specSplit). `fused`
-     adds a residual covering O.
+     adds a shift covering O.
      NOTE: here the coopmat A operand is I and B is W (globalA, globalB),
      the reverse of cooperativeGemm.
 
@@ -28,7 +28,7 @@
      the operands swapped; N and K baked in as specN / specK). `schedule`
      picks the load order on Fragments, groupM the dispatch order, `aligned`
      the K-tail masking, and `fused` applies linear-reduce.comp's epilogue
-     here (bias / activation / residual / scale; K not split).
+     here (bias / activation / shift / scale; K not split).
 
  A quantized W (IS_QUANTIZED(quantize)) is Rows on the cooperative schedule,
  dequantized as it is staged (quantize_io.h), on the 8-wide loads only: its K
@@ -54,28 +54,30 @@
 
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;   // = wgSize (same SpecId)
 
-layout(constant_id = 0)  const uint wgSize   = 128;  // threads per workgroup (= local_size_x)
-layout(constant_id = 1)  const uint sgSize   = 32;   // device subgroup size (full subgroups required)
-layout(constant_id = 2)  const uint wgM      = 128;  // workgroup tile size along M
-layout(constant_id = 3)  const uint wgN      = 128;  // workgroup tile size along N
-layout(constant_id = 4)  const uint wgK      = 32;   // k-block size
-layout(constant_id = 5)  const uint sgM      = 64;   // subgroup tile size along M
-layout(constant_id = 6)  const uint sgN      = 64;   // subgroup tile size along N
-layout(constant_id = 7)  const uint tM       = 16;   // coopmat tile along M (= device coopmat N)
-layout(constant_id = 8)  const uint tN       = 16;   // coopmat tile along N (= device coopmat M)
-layout(constant_id = 9)  const uint tK       = 16;   // coopmat tile along K (= device coopmat K)
-layout(constant_id = 10) const uint typeB    = DTYPE_NONE;   // bias dtype
-layout(constant_id = 11) const uint accType  = 0;    // accumulator dtype (0: fp32, 1: fp16)
+layout(constant_id = 0)  const uint wgSize    = 128;  // threads per workgroup (= local_size_x)
+layout(constant_id = 1)  const uint sgSize    = 32;   // device subgroup size (full subgroups required)
+layout(constant_id = 2)  const uint wgM       = 128;  // workgroup tile size along M
+layout(constant_id = 3)  const uint wgN       = 128;  // workgroup tile size along N
+layout(constant_id = 4)  const uint wgK       = 32;   // k-block size
+layout(constant_id = 5)  const uint sgM       = 64;   // subgroup tile size along M
+layout(constant_id = 6)  const uint sgN       = 64;   // subgroup tile size along N
+layout(constant_id = 7)  const uint tM        = 16;   // coopmat tile along M (= device coopmat N)
+layout(constant_id = 8)  const uint tN        = 16;   // coopmat tile along N (= device coopmat M)
+layout(constant_id = 9)  const uint tK        = 16;   // coopmat tile along K (= device coopmat K)
+layout(constant_id = 10) const uint dtypeBias = DTYPE_NONE;   // bias dtype
+layout(constant_id = 11) const uint accType   = 0;    // accumulator dtype (0: fp32, 1: fp16)
 layout(constant_id = 12) const uint robustBufferAccess  = 0;    // robust buffer access (0: disabled, 1: enabled)
-layout(constant_id = 13) const uint groupM   = 0;    // dispatch order (0: N tiles fastest, g: groups of g M tiles fastest)
+layout(constant_id = 13) const uint groupM    = 0;    // dispatch order (0: N tiles fastest, g: groups of g M tiles fastest)
 
 layout(constant_id = 14) const uint weightLayout = 0;   // LAYOUT_* below
-layout(constant_id = 15) const uint fused         = 0;   // 1: apply bias / activation / residual / scale here (splitSize == K)
-layout(constant_id = 16) const uint hasBias       = 0;   // 1: bias at binding 3 (typeB)
-layout(constant_id = 17) const uint biasElems     = 0;   // 0: the bias covers O; else it repeats every biasElems
-layout(constant_id = 18) const uint hasResidual   = 0;   // 1: residual at binding 4 (O dtype)
-layout(constant_id = 19) const uint residualElems = 0;   // 0: the residual covers O; else it repeats every residualElems
-layout(constant_id = 21) const uint scaleBits     = 0x3f800000u;   // scalar scale as float bits (1.0)
+layout(constant_id = 15) const uint fused         = 0;   // 1: apply bias / activation / shift / scale here (splitSize == K)
+layout(constant_id = 16) const uint hasBias       = 0;   // 1: bias at binding 3 (dtypeBias)
+layout(constant_id = 17) const uint modBias       = 0;   // 0: the bias covers O; else it repeats every modBias
+layout(constant_id = 18) const uint hasShift      = 0;   // 1: shift at binding 4 (O dtype)
+layout(constant_id = 19) const uint modShift      = 0;   // 0: the shift covers O; else it repeats every modShift
+layout(constant_id = 20) const uint hasScale      = 0;   // 1: scale at binding 5 (dtypeScale)
+layout(constant_id = 21) const uint modScale      = 0;   // 0: the scale covers O; else it repeats every modScale
+layout(constant_id = 29) const uint dtypeScale    = DTYPE_NONE;   // scale dtype
 
 layout(constant_id = 22) const uint schedule      = 0;   // SCHEDULE_* bits below (Fragments weights, aligned == 1)
 
@@ -106,9 +108,9 @@ const bool laneFragments = specM != 0u;
 const bool fragmentWeights = weightLayout == LAYOUT_FRAGMENTS;
 const bool knWeight = weightLayout == LAYOUT_KN;
 
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 0;  // W (weight) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 0;  // W (weight) dtype
 layout(constant_id = SPEC_ID_QUANTIZE) const uint quantize = DTYPE_NONE;  // W's quantized dtype (DTYPE_NONE: float)
 layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 1;  // 1: whole K blocks; 2: masked 8-wide; 3: masked 4-wide; 0: scalar masked
 
@@ -156,8 +158,10 @@ layout(set = 0, binding = 2) readonly buffer W_BUF_I32  { int bW_i32[]; };      
 
 layout(set = 0, binding = 3) readonly buffer BIAS_BUF_F32 { float bBias_f32[]; };
 layout(set = 0, binding = 3) readonly buffer BIAS_BUF_F16 { float16_t bBias_f16[]; };
-layout(set = 0, binding = 4) readonly buffer R_BUF_F32    { float bR_f32[]; };
-layout(set = 0, binding = 4) readonly buffer R_BUF_F16    { float16_t bR_f16[]; };
+layout(set = 0, binding = 4) readonly buffer SHIFT_BUF_F32 { float bShift_f32[]; };
+layout(set = 0, binding = 4) readonly buffer SHIFT_BUF_F16 { float16_t bShift_f16[]; };
+layout(set = 0, binding = 5) readonly buffer S_BUF_F32    { float bS_f32[]; };
+layout(set = 0, binding = 5) readonly buffer S_BUF_F16    { float16_t bS_f16[]; };
 
 layout(push_constant) uniform PushConstants {
     uint M;
@@ -174,34 +178,39 @@ uint matrixK() { return knWeight ? specK : K; }
 // straddles a scale block. The product is fp32: an fp16 one flushes a subnormal scale on some devices.
 float readWScale(uint e) { return float(bW_f16[SCALE_INDEX(bW_f16, N, K, e)]); }
 
-f16mat2x4 readI8(uint i8) { return (typeI == DTYPE_F32) ? f16mat2x4(bI_8f32[i8]) : bI_8f16[i8]; }
+f16mat2x4 readI8(uint i8) { return (dtypeI == DTYPE_F32) ? f16mat2x4(bI_8f32[i8]) : bI_8f16[i8]; }
 f16mat2x4 readW8(uint i8)
 {
     return IS_QUANTIZED(quantize) ? f16mat2x4(READ_8QUANTS(quantize, bW_i32, 8u * i8) * readWScale(8u * i8))
-         : (typeW == DTYPE_F32)   ? f16mat2x4(bW_8f32[i8]) : bW_8f16[i8];
+         : (dtypeW == DTYPE_F32)  ? f16mat2x4(bW_8f32[i8]) : bW_8f16[i8];
 }
-float16_t readI(uint i)   { return (typeI == DTYPE_F32) ? float16_t(bI_f32[i]) : bI_f16[i]; }
-f16vec4 readI4(uint i4)   { return (typeI == DTYPE_F32) ? f16vec4(bI_4f32[i4]) : bI_4f16[i4]; }
-f16vec4 readW4(uint i4)   { return (typeW == DTYPE_F32) ? f16vec4(bW_4f32[i4]) : bW_4f16[i4]; }
-float16_t readW(uint i)   { return (typeW == DTYPE_F32) ? float16_t(bW_f32[i]) : bW_f16[i]; }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float16_t readI(uint i)   { return (dtypeI == DTYPE_F32) ? float16_t(bI_f32[i]) : bI_f16[i]; }
+f16vec4 readI4(uint i4)   { return (dtypeI == DTYPE_F32) ? f16vec4(bI_4f32[i4]) : bI_4f16[i4]; }
+f16vec4 readW4(uint i4)   { return (dtypeW == DTYPE_F32) ? f16vec4(bW_4f32[i4]) : bW_4f16[i4]; }
+float16_t readW(uint i)   { return (dtypeW == DTYPE_F32) ? float16_t(bW_f32[i]) : bW_f16[i]; }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
 float epi(uint i, float v)
 {
     if (fused == 0u) return v;
     if (hasBias != 0u)
     {
-        const uint bi = (biasElems == 0u) ? i : i % biasElems;
-        v += (typeB == DTYPE_F32) ? bBias_f32[bi] : float(bBias_f16[bi]);
+        const uint bi = (modBias == 0u) ? i : i % modBias;
+        v += (dtypeBias == DTYPE_F32) ? bBias_f32[bi] : float(bBias_f16[bi]);
     }
-    float r = 0.0;
-    if (hasResidual != 0u)
+    float s = 1.0;
+    if (hasScale != 0u)
     {
-        const uint ri = (residualElems == 0u) ? i : i % residualElems;
-        r = (typeO == DTYPE_F32) ? bR_f32[ri] : float(bR_f16[ri]);
+        const uint si = (modScale == 0u) ? i : i % modScale;
+        s = (dtypeScale == DTYPE_F32) ? bS_f32[si] : float(bS_f16[si]);
     }
-    const float s = uintBitsToFloat(scaleBits);
-    return s * applyActivation(v) + r;
+    float t = 0.0;
+    if (hasShift != 0u)
+    {
+        const uint ti = (modShift == 0u) ? i : i % modShift;
+        t = (dtypeO == DTYPE_F32) ? bShift_f32[ti] : float(bShift_f16[ti]);
+    }
+    return s * applyActivation(v) + t;
 }
 
 const uint inputVectorLds = schedule & (SCHEDULE_VECTOR_INPUT | SCHEDULE_INPUT_STREAM);
@@ -713,7 +722,7 @@ void cooperativeGemm()
     const uint m0   = mTile * wgM + sg_m * sgM;   // this subgroup's first output along M (global)
     const uint zOff = gl_WorkGroupID.z * M * matrixN();
 
-    const bool oAligned = (typeO == DTYPE_F32) ? (matrixN() % 4u == 0u && tN % 4u == 0u)
+    const bool oAligned = (dtypeO == DTYPE_F32) ? (matrixN() % 4u == 0u && tN % 4u == 0u)
                                         : (matrixN() % 8u == 0u && tN % 8u == 0u);
 
     const uint storeStride = sgSize / tN;              // lanes striding one staged tile: sgSize = tN * storeStride
@@ -721,11 +730,14 @@ void cooperativeGemm()
     const uint storeC = gl_SubgroupInvocationID / tN;  // this lane's m offset within a pass
     const uint stageBase = warpIdx * tN * tM;          // this subgroup's cmStage slice
 
-    const bool epiDirect = (hasBias == 0u || biasElems == 0u || biasElems == matrixN())
-                        && (hasResidual == 0u || residualElems == 0u || residualElems == matrixN());
+    const bool epiDirect = (hasBias == 0u || modBias == 0u || modBias == matrixN())
+                        && (hasScale == 0u || modScale == 0u || modScale == matrixN())
+                        && (hasShift == 0u || modShift == 0u || modShift == matrixN());
 
     [[unroll]] for (uint a = 0; a < cmsN; a++)
     {
+        // An operand that repeats along N depends on n alone: loaded at b = 0, kept for every b.
+        accT32 bv = accT32(0.0), sv = accT32(1.0), tv = accT32(0.0);
         [[unroll]] for (uint b = 0; b < cmsM; b++)
         {
             const uint n = n0 + a * tN;
@@ -739,33 +751,38 @@ void cooperativeGemm()
                     accT32 v;
                     if (accType == DTYPE_F32) v = sums_f32[b * cmsN + a];
                     else               v = accT32(sums_f16[b * cmsN + a]);
-                    if (hasBias != 0u)
+                    if (hasBias != 0u && (b == 0u || modBias == 0u))
                     {
-                        const uint bOff = (biasElems == 0u) ? m * matrixN() + n : n;
-                        const uint bStride = (biasElems == 0u) ? matrixN() : 0u;
-                        accT32 bv;
-                        if (typeB == DTYPE_F32) coopMatLoad(bv, bBias_f32, bOff, bStride, gl_CooperativeMatrixLayoutColumnMajor);
+                        const uint bOff = (modBias == 0u) ? m * matrixN() + n : n;
+                        const uint bStride = (modBias == 0u) ? matrixN() : 0u;
+                        if (dtypeBias == DTYPE_F32) coopMatLoad(bv, bBias_f32, bOff, bStride, gl_CooperativeMatrixLayoutColumnMajor);
                         else { accT16 bh; coopMatLoad(bh, bBias_f16, bOff, bStride, gl_CooperativeMatrixLayoutColumnMajor); bv = accT32(bh); }
+                    }
+                    if (hasBias != 0u)
                         v = v + bv;
-                    }
-                    accT32 rv = accT32(0.0);
-                    if (hasResidual != 0u)
+                    if (hasScale != 0u && (b == 0u || modScale == 0u))
                     {
-                        const uint rOff = (residualElems == 0u) ? m * matrixN() + n : n;
-                        const uint rStride = (residualElems == 0u) ? matrixN() : 0u;
-                        if (typeO == DTYPE_F32) coopMatLoad(rv, bR_f32, rOff, rStride, gl_CooperativeMatrixLayoutColumnMajor);
-                        else { accT16 rh; coopMatLoad(rh, bR_f16, rOff, rStride, gl_CooperativeMatrixLayoutColumnMajor); rv = accT32(rh); }
+                        const uint sOff = (modScale == 0u) ? m * matrixN() + n : n;
+                        const uint sStride = (modScale == 0u) ? matrixN() : 0u;
+                        if (dtypeScale == DTYPE_F32) coopMatLoad(sv, bS_f32, sOff, sStride, gl_CooperativeMatrixLayoutColumnMajor);
+                        else { accT16 sh; coopMatLoad(sh, bS_f16, sOff, sStride, gl_CooperativeMatrixLayoutColumnMajor); sv = accT32(sh); }
                     }
-                    const float sc = uintBitsToFloat(scaleBits);
+                    if (hasShift != 0u && (b == 0u || modShift == 0u))
+                    {
+                        const uint tOff = (modShift == 0u) ? m * matrixN() + n : n;
+                        const uint tStride = (modShift == 0u) ? matrixN() : 0u;
+                        if (dtypeO == DTYPE_F32) coopMatLoad(tv, bShift_f32, tOff, tStride, gl_CooperativeMatrixLayoutColumnMajor);
+                        else { accT16 th; coopMatLoad(th, bShift_f16, tOff, tStride, gl_CooperativeMatrixLayoutColumnMajor); tv = accT32(th); }
+                    }
                     [[unroll]] for (uint e = 0; e < v.length(); e++)
-                        v[e] = sc * applyActivation(v[e]);
-                    v = v + rv;
-                    if (typeO == DTYPE_F32)
+                        v[e] = sv[e] * applyActivation(v[e]);
+                    v = v + tv;
+                    if (dtypeO == DTYPE_F32)
                         coopMatStore(v, bO_f32, zOff + m * matrixN() + n, matrixN(), gl_CooperativeMatrixLayoutColumnMajor);
                     else
                         coopMatStore(accT16(v), bO_f16, zOff + m * matrixN() + n, matrixN(), gl_CooperativeMatrixLayoutColumnMajor);
                 }
-                else if (typeO == DTYPE_F32)
+                else if (dtypeO == DTYPE_F32)
                 {
                     accT32 v;
                     if (accType == DTYPE_F32) v = sums_f32[b * cmsN + a];
@@ -1109,7 +1126,7 @@ void laneGemm()
             {
                 // Match the FP16 partial stored by the separate reduce pass.
                 [[unroll]] for (uint col = 0; col < cmsN; ++col)
-                    value[col] = value[col] + bR_f16[index + col];
+                    value[col] = value[col] + bShift_f16[index + col];
             }
             if (cmsN == 1u) bO_f16[index] = value.x;
             else if (specN % 2u == 0u) bO_2f16[index / 2u] = value;

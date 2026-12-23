@@ -67,9 +67,9 @@ layout(constant_id = 10) const uint bandTiles = 1;   // row tiles per band of th
 layout(constant_id = 11) const uint accType   = 1;   // accumulator dtype (0: fp32, 1: fp16)
 layout(constant_id = 12) const uint glu       = 0;   // 1: O = activation(gate) * up (see above)
 
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;  // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;  // I (input) dtype
-layout(constant_id = SPEC_ID_TYPE_W) const uint typeW = 1;  // W (weight) dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I (input) dtype
+layout(constant_id = SPEC_ID_DTYPE_W) const uint dtypeW = 1;  // W (weight) dtype
 
 const uint SIMD = 16u;
 const uint OSV  = 32u;   // columns per subgroup = the packed block
@@ -92,21 +92,22 @@ layout(push_constant) uniform PushConstants {
     uint splitSize;   // K span per workgroup z (= K without splitting), a multiple of 16
 };
 
-float     readI(uint i)  { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
-float16_t readIh(uint i) { return (typeI == DTYPE_F32) ? float16_t(bI_f32[i]) : bI_f16[i]; }
-float     readW(uint i)  { return (typeW == DTYPE_F32) ? bW_f32[i] : float(bW_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float     readI(uint i)  { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+float16_t readIh(uint i) { return (dtypeI == DTYPE_F32) ? float16_t(bI_f32[i]) : bI_f16[i]; }
+float     readW(uint i)  { return (dtypeW == DTYPE_F32) ? bW_f32[i] : float(bW_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
-// The epilogue (bias / activation / scale / residual, the GLU) when K is not split.
+// The epilogue (bias / activation / scale / shift, the GLU) when K is not split.
 #define LINEAR_STORE_BIAS_BINDING 3
-#define LINEAR_STORE_RESIDUAL_BINDING 4
+#define LINEAR_STORE_SHIFT_BINDING 4
+#define LINEAR_STORE_SCALE_BINDING 5
 #include "common/linear-store.h"
 
 // A lane's 4 weights of packed slot v (= (block * kPairs + pair) * 16 + lane),
 // [k][column group], in the accumulator's dtype: one 8 B load for fp16 W.
 void readW4(uint v, out float16_t w16[TKO], out float w32[TKO])
 {
-    if (typeW == DTYPE_F16)
+    if (dtypeW == DTYPE_F16)
     {
         const uvec2 u = bW_4f16[v];
         const f16vec2 a = unpackFloat2x16(u.x), b = unpackFloat2x16(u.y);

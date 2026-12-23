@@ -44,11 +44,11 @@ inline TopK::TopK(Config config)
 {
     VAI_ASSERT(config_.k >= 1 && config_.k <= 512);
 
-    addSlot("in0", vai::NodeSlot::Input);
-    addSlot("values", vai::NodeSlot::Output);
-    addSlot("indices", vai::NodeSlot::Output);
-    addSlot("scratch0", vai::NodeSlot::Temporary);
-    addSlot("scratch1", vai::NodeSlot::Temporary);
+    addSlot("in0");
+    addSlot("values");
+    addSlot("indices");
+    addSlot("scratch0");
+    addSlot("scratch1");
 }
 
 inline void TopK::prepare()
@@ -58,12 +58,12 @@ inline void TopK::prepare()
     blockPipe_ = pipelinePool().request(
         EXPERIMENTAL_RTDETRV2_SHADER_OUTPUT_DIR,
         "topk-block",
-        { eva::constant_id<0>(config_.k), eva::constant_id<SPEC_ID_TYPE_I>(input.dtype()) },
+        { eva::constant_id<0>(config_.k), eva::constant_id<SPEC_ID_DTYPE_I>(input.dtype()) },
         {});
     mergePipe_ = pipelinePool().request(
         EXPERIMENTAL_RTDETRV2_SHADER_OUTPUT_DIR,
         "topk-merge",
-        { eva::constant_id<0>(config_.k), eva::constant_id<SPEC_ID_TYPE_I>(input.dtype()) },
+        { eva::constant_id<0>(config_.k), eva::constant_id<SPEC_ID_DTYPE_I>(input.dtype()) },
         {});
     if (!blockDs_)
         blockDs_ = vai::gVaiDestSetPool(blockPipe_.descSetLayout(0));

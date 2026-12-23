@@ -6,7 +6,7 @@
    divisions are by constants.
  - hasScale / hasShift == 0: that term drops out (scale = 1, shift = 0) and its binding
    is never read, so an add or a multiply costs what a plain one does.
- - O (typeO), I (typeI), scale (typeScale) and shift (typeShift) are fp32 or fp16 each,
+ - O (dtypeO), I (dtypeI), scale (dtypeScale) and shift (dtypeShift) are fp32 or fp16 each,
    accessed through same-binding buffer aliases.
  - aligned == 1: one thread per vec4. An operand with inner % 4 == 0 holds one
    value across the vec4 and is read once; one with inner == 1 runs along it
@@ -27,10 +27,10 @@ layout(constant_id = 2) const uint shiftInner = 1;
 layout(constant_id = 3) const uint shiftCount = 0;            // 0: no modulo
 layout(constant_id = 4) const uint hasScale = 1;              // 0: no scale
 layout(constant_id = 5) const uint hasShift = 1;              // 0: no shift
-layout(constant_id = 6) const uint typeScale = 0;             // scale dtype
-layout(constant_id = 7) const uint typeShift = 0;             // shift dtype
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0;    // O (output) dtype
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0;    // I (input) dtype
+layout(constant_id = 6) const uint dtypeScale = 0;            // scale dtype
+layout(constant_id = 7) const uint dtypeShift = 0;            // shift dtype
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I (input) dtype
 layout(constant_id = SPEC_ID_ALIGNED) const uint aligned = 0; // 1: vec4 threads
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32  { float bO_f32[]; };
@@ -64,26 +64,26 @@ uint bcast(uint e, uint inner, uint count)
     return (count == 0u) ? i : i % count;
 }
 
-float readI(uint i)     { return (typeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
-float readScale(uint i) { return (typeScale == DTYPE_F32) ? bScale_f32[i] : float(bScale_f16[i]); }
-float readShift(uint i) { return (typeShift == DTYPE_F32) ? bShift_f32[i] : float(bShift_f16[i]); }
-void writeO(uint i, float v) { if (typeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
+float readI(uint i)     { return (dtypeI == DTYPE_F32) ? bI_f32[i] : float(bI_f16[i]); }
+float readScale(uint i) { return (dtypeScale == DTYPE_F32) ? bScale_f32[i] : float(bScale_f16[i]); }
+float readShift(uint i) { return (dtypeShift == DTYPE_F32) ? bShift_f32[i] : float(bShift_f16[i]); }
+void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = float16_t(v); }
 
-vec4 readI4(uint i) { return (typeI == DTYPE_F32) ? bI_4f32[i] : vec4(bI_4f16[i]); }
-void writeO4(uint i, vec4 v) { if (typeO == DTYPE_F32) bO_4f32[i] = v; else bO_4f16[i] = f16vec4(v); }
+vec4 readI4(uint i) { return (dtypeI == DTYPE_F32) ? bI_4f32[i] : vec4(bI_4f16[i]); }
+void writeO4(uint i, vec4 v) { if (dtypeO == DTYPE_F32) bO_4f32[i] = v; else bO_4f16[i] = f16vec4(v); }
 
 // The vec4 e4 covers elements 4 * e4 .. 4 * e4 + 3.
 vec4 readScale4(uint e4)
 {
     if (scaleInner % 4u == 0u) return vec4(readScale(bcast(4u * e4, scaleInner, scaleCount)));
     uint i = bcast(e4, 1u, scaleCount / 4u);
-    return (typeScale == DTYPE_F32) ? bScale_4f32[i] : vec4(bScale_4f16[i]);
+    return (dtypeScale == DTYPE_F32) ? bScale_4f32[i] : vec4(bScale_4f16[i]);
 }
 vec4 readShift4(uint e4)
 {
     if (shiftInner % 4u == 0u) return vec4(readShift(bcast(4u * e4, shiftInner, shiftCount)));
     uint i = bcast(e4, 1u, shiftCount / 4u);
-    return (typeShift == DTYPE_F32) ? bShift_4f32[i] : vec4(bShift_4f16[i]);
+    return (dtypeShift == DTYPE_F32) ? bShift_4f32[i] : vec4(bShift_4f16[i]);
 }
 
 void main()

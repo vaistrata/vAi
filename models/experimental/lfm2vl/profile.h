@@ -23,9 +23,7 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     for (auto& b : ve.encoder.blocks)
     {
         tag(b.norm1, "Vision.LayerNorm");
-        tag(b.mhAttn.projQ, lin("Vision", Dv, Dv));
-        tag(b.mhAttn.projK, lin("Vision", Dv, Dv));
-        tag(b.mhAttn.projV, lin("Vision", Dv, Dv));
+        tag(b.mhAttn.projQKV, lin("Vision", Dv, 3 * Dv));
         tag(b.mhAttn.attn, "Vision.Attn");
         tag(b.mhAttn.projOut, lin("Vision", Dv, Dv));
         tag(b.norm2, "Vision.LayerNorm");
@@ -53,11 +51,8 @@ inline void Net::defineProfileTags<"profile0">(vai::ProfileTagger& tag)
     for (auto& b : decoder.attnBlocks)
     {
         tag(b.norm1, "Text.RmsNorm");
-        tag(b.mhAttn.projQ, lin("Text", D, Dq));
-        tag(b.mhAttn.projK, lin("Text", D, Dkv));
-        tag(b.mhAttn.projV, lin("Text", D, Dkv));
-        tagOptional(b.mhAttn.normQ, "Text.QKNorm");
-        tagOptional(b.mhAttn.normK, "Text.QKNorm");
+        tag(b.mhAttn.projQKV, lin("Text", D, Dq + 2 * Dkv));
+        tagOptional(b.mhAttn.normQK, "Text.QKNorm");
         tagOptional(b.mhAttn.cacheMgr, "Text.CacheManager");
         tag(b.mhAttn.attn, "Text.Attn");
         tag(b.mhAttn.projOut, lin("Text", Dq, D));

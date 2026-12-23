@@ -17,7 +17,7 @@
 namespace model::production::llama3 {
 
 
-using Transformer = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Separate>;
+using Transformer = vai::group::Transformer<vai::TransformerType::Default, vai::QkvLayout::Fused>;
 
 
 struct ModelConfig

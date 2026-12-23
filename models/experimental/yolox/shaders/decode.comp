@@ -16,8 +16,8 @@ layout(local_size_x = 256) in;
 
 layout(constant_id = 0) const uint imageSize = 0u;
 layout(constant_id = 1) const uint numClasses = 0u;
-layout(constant_id = SPEC_ID_TYPE_O) const uint typeO = 0u;
-layout(constant_id = SPEC_ID_TYPE_I) const uint typeI = 0u;
+layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0u;
+layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0u;
 
 layout(set = 0, binding = 0) readonly buffer P3_REGOBJ_BUF_F32 { float bP3RegObj_f32[]; };
 layout(set = 0, binding = 0) readonly buffer P3_REGOBJ_BUF_F16 { float16_t bP3RegObj_f16[]; };
@@ -54,7 +54,7 @@ float sigmoid(float value)
 
 float readRegObj(uint scale, uint idx)
 {
-    if (typeI == 0u)
+    if (dtypeI == 0u)
     {
         if (scale == 0u) return bP3RegObj_f32[idx];
         if (scale == 1u) return bP4RegObj_f32[idx];
@@ -67,7 +67,7 @@ float readRegObj(uint scale, uint idx)
 
 float readCls(uint scale, uint idx)
 {
-    if (typeI == 0u)
+    if (dtypeI == 0u)
     {
         if (scale == 0u) return bP3Cls_f32[idx];
         if (scale == 1u) return bP4Cls_f32[idx];
@@ -80,7 +80,7 @@ float readCls(uint scale, uint idx)
 
 void writeO(uint idx, float value)
 {
-    if (typeO == 0u) bO_f32[idx] = value;
+    if (dtypeO == 0u) bO_f32[idx] = value;
     else bO_f16[idx] = float16_t(value);
 }
 

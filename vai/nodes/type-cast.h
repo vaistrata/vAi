@@ -47,8 +47,8 @@ private:
 inline TypeCast::TypeCast(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
+    addSlot("out0");
+    addSlot("in0");
 
     VAI_ASSERT(config_.oDtype != Dtype::None);
 }
@@ -72,8 +72,8 @@ inline void TypeCast::prepare()
         pipeParams = p;
         // clang-format off
         pipe = pipelinePool().request("cast", {
-            eva::constant_id<SPEC_ID_TYPE_O>(config_.oDtype),   // typeO
-            eva::constant_id<SPEC_ID_TYPE_I>(iDtype)            // typeI
+            eva::constant_id<SPEC_ID_DTYPE_O>(config_.oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)            // dtypeI
         });
         // clang-format on
         if (!descSet)

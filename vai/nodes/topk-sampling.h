@@ -138,9 +138,9 @@ inline TopKSampling::TopKSampling() : TopKSampling(Config()) {}
 inline TopKSampling::TopKSampling(Config config)
 : config_(config)
 {
-    addSlot("out0", NodeSlot::Output);
-    addSlot("in0", NodeSlot::Input);
-    addSlot("cands", NodeSlot::Temporary);   // pass-1 partial top-k, assigned when numGroups > 1
+    addSlot("out0");
+    addSlot("in0");
+    addSlot("cands");   // pass-1 partial top-k, assigned when numGroups > 1
 
     VAI_ASSERT(config_.k >= 1 && config_.k <= maxK);
 
@@ -183,7 +183,7 @@ inline void TopKSampling::prepare()
             eva::constant_id<0>(p.wgSize),                      // wgSize (= local_size_x)
             eva::constant_id<1>(p.perThread),                   // perThread (register list)
             eva::constant_id<2>(p.sgReduce ? 1u : 0u),          // sgReduce
-            eva::constant_id<SPEC_ID_TYPE_I>(p.iDtype)          // typeI (logits)
+            eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype)         // dtypeI (logits)
         }, { .requiredSubgroupSize = p.sgSize });   // 0 = not forced
         // clang-format on
         if (!descSet)

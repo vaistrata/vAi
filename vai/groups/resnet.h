@@ -70,7 +70,6 @@ struct ConvNorm : public vai::NodeGroup
             norm.emplace(vai::node::GroupNorm::Config{
                 .groups = outChannels / config.groupNormWidth,
                 .eps = config.normEps,
-                .residualOrder = vai::ResidualOrder::BeforeActivation,
                 .actType = actType,
                 .inPlace = true,
             });

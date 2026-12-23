@@ -46,7 +46,7 @@ The included `data/audio/jfk.wav` should transcribe to:
 
 `whisper::Net` is one `NeuralNet` built from two groups, `group::Encoder` and `group::Decoder`. The encoder runs once per 30 s window and the decoder once per token: each call feeds only one side's inputs, so only that side runs. The encoder's cross K / V come out as outputs and go back in as the decoder's inputs, so they stay on the GPU.
 
-- **Encoder.** `Conv1d(k=3, pad=1)` runs as a 2D `Convolution` over a `[numMels, 1, 3000]` image. The loader places each 1D kernel in the middle row of a 3x3 kernel whose other rows are zero. The blocks are `vai::group::Transformer<Classic, Separate>` with an all-zero causal mask, which makes them bidirectional. Each decoder layer's cross K / V projections run on the encoder output.
+- **Encoder.** `Conv1d(k=3, pad=1)` runs as a 2D `Convolution` over a `[numMels, 1, 3000]` image. The loader places each 1D kernel in the middle row of a 3x3 kernel whose other rows are zero. The blocks are `vai::group::Transformer<Classic, Fused>` with an all-zero causal mask, which makes them bidirectional. Each decoder layer's cross K / V projections run on the encoder output.
 - **Decoder.** Each layer is causal self-attention with a KV cache, then cross-attention over the encoder's K / V, then an MLP. Cross-attention is `vai::node::Attention` with no KV cache and no causal mask: the K / V carry the encoder's length (1500) and every query attends all of them.
 - **Accumulation.** `Linear` accumulates in fp16 by default. Whisper's activation outliers make fp16 sums lose accuracy, so the `"base"` dtype set the constructor picks makes every `Linear` accumulate in fp32.
 
