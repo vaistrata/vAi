@@ -1,6 +1,6 @@
 #include "tensor.h"
 #include "neural-net.h"   // getVaiDevice(), getVaiPool()
-#include "quantize.h"     // quantizeBlocks(), quantizeBlock
+#include "quantize.h"     // quantize()
 #include <atomic>
 #include <bit>
 #include <algorithm>
@@ -190,36 +190,36 @@ void transpose2d(const void* src, void* dst, size_t rows, size_t cols, size_t el
 }
 
 
-// Quantizes `count` fp32 (float) or fp16 (uint16_t) values, the cores splitting the blocks.
+// Quantizes `count` fp32 (float) or fp16 (uint16_t) values, the cores splitting them between scales.
 // fp16 is widened a piece at a time, so the piece stays in cache.
 template <typename T>
 static void quantizeFloats(const T* src, void* dst, Dtype dstDtype, size_t count)
 {
-    VAI_ASSERT(count % quantizeBlock == 0);
+    const size_t per = size_t(perScale(dstDtype));
+    VAI_ASSERT(count % per == 0);
 
-    const uint32_t bits = quantBits(dstDtype);
     std::atomic<bool> finite{ true };
-    auto quantize = [&](size_t begin, size_t end) {
-        const size_t first = begin * quantizeBlock, last = end * quantizeBlock;
+    auto quantizeChunk = [&](size_t begin, size_t end) {
+        const size_t first = begin * per, last = end * per;
         if constexpr (std::is_same_v<T, float>)
         {
-            if (!quantizeBlocks(bits, src + first, last - first, dst, count, first))
+            if (!quantize(dstDtype, src + first, last - first, dst, count, first))
                 finite = false;
         }
         else
         {
-            constexpr size_t piece = 8192;
-            float wide[piece];
+            const size_t piece = std::max<size_t>(8192 / per, 1) * per;   // whole scales, about 8192 values
+            std::vector<float> wide(piece);
             for (size_t e = first; e < last; e += piece)
             {
                 const size_t m = std::min(piece, last - e);
-                std::transform(src + e, src + e + m, wide, halfToFloat);
-                if (!quantizeBlocks(bits, wide, m, dst, count, e))
+                std::transform(src + e, src + e + m, wide.data(), halfToFloat);
+                if (!quantize(dstDtype, wide.data(), m, dst, count, e))
                     finite = false;
             }
         }
     };
-    parallelChunks(count / quantizeBlock, quantize, (size_t(1) << 20) / quantizeBlock);
+    parallelChunks(count / per, quantizeChunk, std::max<size_t>((size_t(1) << 20) / per, 1));
 
     if (!finite)
         throw std::runtime_error("convertDtype: a value to quantize is not finite");
@@ -512,7 +512,7 @@ Tensor convert(const Tensor& src, Dtype dtype)
 {
     VAI_ASSERT(src.hasHostData());   // an uploaded tensor's host data is gone
     VAI_ASSERT(src.baseOffset_ == 0 && src.scaleOffset_ == 0 && !isQuantDtype(src.dtype()));
-    if (isQuantDtype(dtype) && (src.shape_.size() != 2 || src.shape_[1] % quantizeBlock != 0))
+    if (!quantizable(dtype, src.shape_))
         dtype = Dtype::Fp16;   // what a quantized dtype cannot hold
     if (src.dtype() == dtype)
         return src;
@@ -541,7 +541,7 @@ Tensor& Tensor::setFloats(std::vector<float>&& inData)
 Tensor& Tensor::setFloats(const float* inData)
 {
     VAI_ASSERT(validShape() && baseOffset_ == 0 && scaleOffset_ == 0);
-    VAI_ASSERT(!isQuantDtype(data_->dtype_) || (shape_.size() == 2 && shape_[1] % quantizeBlock == 0));
+    VAI_ASSERT(quantizable(data_->dtype_, shape_));
     const size_t count = numElements();
 
     data_->lastSubmission_ = {nullptr, 0};
