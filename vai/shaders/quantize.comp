@@ -38,13 +38,6 @@ layout(push_constant) uniform PushConstants {
 
 vec4 readI4(uint i4) { return (dtypeI == DTYPE_F32) ? bI_4f32[i4] : vec4(bI_4f16[i4]); }
 
-// Four integral values in [-127, 127] into one word, the lowest first.
-int pack4(vec4 q)
-{
-    const ivec4 c = ivec4(q);
-    return (c.x & 0xFF) | ((c.y & 0xFF) << 8) | ((c.z & 0xFF) << 16) | (c.w << 24);
-}
-
 shared float laneMax[128];   // each thread's absmax over its vec4 (one per local_size_x)
 
 void main()
@@ -74,8 +67,8 @@ void main()
     precise float d  = amax / 127.0;
     precise float id = (d != 0.0) ? 1.0 / d : 0.0;   // amax 0: every quant 0 either way
 
-    const vec4 q = roundEven(x * id);
-    bInQuant[block * 8u + lane] = pack4(q);
+    const ivec4 q = ivec4(roundEven(x * id));
+    bInQuant[block * 8u + lane] = PACK_4I8(q);
     if (lane == 0u)
         bInScale[SCALE_INDEX(DTYPE_Q8, bInScale, numBlocks, 32u, block * 32u)] = float16_t(d);   // inQuant as numBlocks rows of one block
 }

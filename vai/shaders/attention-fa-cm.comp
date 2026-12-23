@@ -59,6 +59,7 @@
 #extension GL_KHR_memory_scope_semantics : enable
 #extension GL_KHR_cooperative_matrix : require
 #include "common/spec_constants.h"
+#include "common/quantize_io.h"
 
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;   // = wgSize (same SpecId)
 
@@ -96,6 +97,10 @@ layout(set = 0, binding = 3) readonly buffer V_BUF_F16 { f16vec4 bV_f16[]; };
 // 16-byte views of the f16 K/V sources (kvWideLoads).
 layout(set = 0, binding = 2) readonly buffer K_BUF_U4      { uvec4 bK_u4[]; };
 layout(set = 0, binding = 3) readonly buffer V_BUF_U4      { uvec4 bV_u4[]; };
+layout(set = 0, binding = 2) readonly buffer K_BUF_I32   { int bK_i32[]; };         // a quantized K / V (quantize_io.h): its quants,
+layout(set = 0, binding = 2) readonly buffer K_BUF_SCALE { float16_t bKScale[]; };   // ... and its scales
+layout(set = 0, binding = 3) readonly buffer V_BUF_I32   { int bV_i32[]; };
+layout(set = 0, binding = 3) readonly buffer V_BUF_SCALE { float16_t bVScale[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 4) uniform UB { uint keyCountValue; };   // hasKeyCount only
 //////////////////////////////////////////////////////////////////////////////
@@ -124,6 +129,10 @@ layout(push_constant) uniform PushConstants {
 #define CAUSAL_MASK_BINDING 7
 #include "common/causal_mask.h"
 
+// A quantized K / V of one sequence (host): elements 4 i .. 4 i + 3 as their values.
+vec4 dequantK4(uint i) { return DEQUANTIZE_4I8(dtypeKV, bK_i32, bKScale, kvRows, kvStride, i); }
+vec4 dequantV4(uint i) { return DEQUANTIZE_4I8(dtypeKV, bV_i32, bVScale, kvRows, kvStride, i); }
+
 uint keyCount() { return (hasKeyCount != 0u) ? keyCountValue : kvRows; }
 
 // Queries and keys align at their ends: query t sits at key keyCount - Tq + t
@@ -147,8 +156,8 @@ uint spanOrigin(uint t)
 
 vec4 readQ4(uint i) { return (dtypeI == DTYPE_F32) ? bQ_f32[i] : vec4(bQ_f16[i]); }
 // Direct-to-f16 staging readers: f16 sources copy without a f32 roundtrip.
-f16vec4 readK4h(uint i) { return (dtypeKV == DTYPE_F32) ? f16vec4(bK_f32[i]) : bK_f16[i]; }
-f16vec4 readV4h(uint i) { return (dtypeKV == DTYPE_F32) ? f16vec4(bV_f32[i]) : bV_f16[i]; }
+f16vec4 readK4h(uint i) { return IS_QUANT_DTYPE(dtypeKV) ? f16vec4(dequantK4(i)) : (dtypeKV == DTYPE_F32) ? f16vec4(bK_f32[i]) : bK_f16[i]; }
+f16vec4 readV4h(uint i) { return IS_QUANT_DTYPE(dtypeKV) ? f16vec4(dequantV4(i)) : (dtypeKV == DTYPE_F32) ? f16vec4(bV_f32[i]) : bV_f16[i]; }
 void writeO4(uint i, vec4 v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f16[i] = f16vec4(v); }
 
 const uint MAT           = 16u;                               // cooperative-matrix dimension (16x16x16)
@@ -215,8 +224,8 @@ shared f16vec4 s_kv[SMALL_KV ? wgKv * VS_STRIDE : wgKv * KV_STRIDE];   // one he
 shared vec4 s_s[SS_SIZE];                   // S^T, then the P.V drain (f32)
 shared f16vec4 s_p[wgKv * P_STRIDE];        // P^T = exp2(S * log2(e) - m) exchange
 
-// Direct global coopMatLoad for unstaged full f16 tiles; f32-source tiles
-// stage instead (an f32 A/B coopmat is a shape no device reports). kvStep (here and
+// Direct global coopMatLoad for unstaged full f16 tiles; f32-source and quantized
+// tiles stage instead (an f32 A/B coopmat is a shape no device reports). kvStep (here and
 // below): vec4s from one key row to the next.
 coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> loadKDirect(uint off, uint kvStep)
 {
@@ -347,7 +356,7 @@ f16vec4 readKv4h(bool isV, uint i) { return isV ? readV4h(i) : readK4h(i); }
 // K or V tile, head-dim part p -> s_kv, its rows clamped to the keys (see the header).
 void stageKvPart(bool isV, uint jBase, uint p, uint rows, uint tileBase, uint kvStep, uint tid)
 {
-    if (WIDE_KV && dtypeKV != DTYPE_F32)
+    if (WIDE_KV && dtypeKV == DTYPE_F16)
         stageWide(isV, tileBase + jBase * kvStep, kvStep, p, tid, rows);
     else
         [[unroll]] for (uint idx0 = 0u; idx0 < wgKv * DH4_PART; idx0 += wgSize)
@@ -469,7 +478,7 @@ void main()
             const uint shift = (ringKeys != 0u) ? jBase - jBase % kvRows : 0u;
             const uint kTile = kBase - shift * kvStep, vTile = vBase - shift * kvStep;
             // Tile classes (workgroup-uniform): staged = vendor policy, any
-            // padded-Dh shape, an f32 source, or the tail tile; unstaged full
+            // padded-Dh shape, a source that is not f16, or the tail tile; unstaged full
             // tiles skip s_kv entirely.
             const bool fullTile   = jBase + wgKv <= keys;
             // directLoadPaddedDh: without a key count only (a row past the count may be unwritten), and not the
@@ -477,9 +486,9 @@ void main()
             // buffer may be longer than its tensor, so those bytes are neither out of bounds nor zero.
             const bool lastTile = kvHead + 1u == gl_NumWorkGroups.z * Hkv && jBase + wgKv == kvRows;
             const bool directLoadTile = (directLoadPaddedDh != 0u) && hasKeyCount == 0u && fullTile && !lastTile
-                                    && dtypeKV != DTYPE_F32;
+                                    && dtypeKV == DTYPE_F16;
             const bool stagedTile = (shmemStaging != 0u) || ((DH4_PAD != DH4) && !directLoadTile)
-                                  || !(fullTile && dtypeKV != DTYPE_F32);
+                                  || !(fullTile && dtypeKV == DTYPE_F16);
             const uint tileRows   = min(wgKv, keys - jBase);
 
             // (a) K tile, part 0 -> s_kv (the rest inside GEMM1); SMALL_KV
@@ -494,7 +503,7 @@ void main()
                 barrier();   // previous tile's s_s reads done
 
             // prefetchV: issue this tile's V part-0 loads now (f16 tiles only).
-            const bool vEarly = PREFETCH_V && dtypeKV != DTYPE_F32;
+            const bool vEarly = PREFETCH_V && dtypeKV == DTYPE_F16;
             uvec4 vpre[WIDE_PER_THREAD];
             if (vEarly) loadWideV(vTile + jBase * kvStep, kvStep, tid, tileRows, vpre);
 

@@ -5,7 +5,7 @@
      O[nq, h, dh] = sum_j softmax(Q[h, nq] · K(h/groupSize, j) * scale)[j] * V(h/groupSize, j, dh)
 
      O is token-major [B, Tq, Hq, Dh]; O (dtypeO), Q (dtypeI) and K / V
-     (dtypeKV) are fp32 or fp16. The interface (bindings, push constants,
+     (dtypeKV) are fp32 or fp16, K / V also quantized. The interface (bindings, push constants,
      Q / K / V layouts, key count, split-K partials, causal blocks, span,
      ring) is attention-fa.comp's.
 
@@ -44,6 +44,7 @@
 #extension GL_KHR_shader_subgroup_ballot : require
 #extension GL_EXT_shader_subgroup_extended_types_float16 : require
 #include "common/spec_constants.h"
+#include "common/quantize_io.h"
 
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;   // = wgSize (same SpecId)
 
@@ -69,6 +70,10 @@ layout(set = 0, binding = 2) readonly buffer K2_BUF_F32 { vec2 bK2_f32[]; };   /
 layout(set = 0, binding = 2) readonly buffer K2_BUF_F16 { f16vec2 bK2_f16[]; };
 layout(set = 0, binding = 3) readonly buffer V_BUF_F32 { vec4 bV_f32[]; };     // value V [B, Hkv, kvRows, Dh] (kvHeadFirst)
 layout(set = 0, binding = 3) readonly buffer V_BUF_F16 { f16vec4 bV_f16[]; };
+layout(set = 0, binding = 2) readonly buffer K_BUF_I32   { int bK_i32[]; };         // a quantized K / V (quantize_io.h): its quants,
+layout(set = 0, binding = 2) readonly buffer K_BUF_SCALE { float16_t bKScale[]; };   // ... and its scales
+layout(set = 0, binding = 3) readonly buffer V_BUF_I32   { int bV_i32[]; };
+layout(set = 0, binding = 3) readonly buffer V_BUF_SCALE { float16_t bVScale[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 4) uniform UB { uint keyCountValue; };   // hasKeyCount only
 //////////////////////////////////////////////////////////////////////////////
@@ -93,6 +98,10 @@ layout(push_constant) uniform PushConstants {
 
 #define CAUSAL_MASK_BINDING 7
 #include "common/causal_mask.h"
+
+// A quantized K / V of one sequence (host): elements 4 i .. 4 i + 3 as their values.
+vec4 dequantK4(uint i) { return DEQUANTIZE_4I8(dtypeKV, bK_i32, bKScale, kvRows, kvStride, i); }
+vec4 dequantV4(uint i) { return DEQUANTIZE_4I8(dtypeKV, bV_i32, bVScale, kvRows, kvStride, i); }
 
 uint keyCount() { return (hasKeyCount != 0u) ? keyCountValue : kvRows; }
 
@@ -141,10 +150,11 @@ f16vec4 acc16[(accF16 != 0u) ? TMP : 1u];
 uint keyRow(uint j) { return min(j, keys - 1u) - blockShift; }
 uint kPair(uint j, uint p) { return kBase + keyRow(j) * 2u * kvStep + p; }
 uint v4(uint j, uint d) { return vBase + keyRow(j) * kvStep + d; }
-f16vec2 kPairH(uint j, uint p) { return (dtypeKV == DTYPE_F32) ? f16vec2(bK2_f32[kPair(j, p)]) : bK2_f16[kPair(j, p)]; }
-vec2 kPairF(uint j, uint p) { return (dtypeKV == DTYPE_F32) ? bK2_f32[kPair(j, p)] : vec2(bK2_f16[kPair(j, p)]); }
-f16vec4 v4H(uint j, uint d) { return (dtypeKV == DTYPE_F32) ? f16vec4(bV_f32[v4(j, d)]) : bV_f16[v4(j, d)]; }
-vec4 v4F(uint j, uint d) { return (dtypeKV == DTYPE_F32) ? bV_f32[v4(j, d)] : vec4(bV_f16[v4(j, d)]); }
+vec2 kPairQ(uint j, uint p) { const uint i = kPair(j, p); const vec4 v = dequantK4(i >> 1); return (i & 1u) == 0u ? v.xy : v.zw; }
+f16vec2 kPairH(uint j, uint p) { return IS_QUANT_DTYPE(dtypeKV) ? f16vec2(kPairQ(j, p)) : (dtypeKV == DTYPE_F32) ? f16vec2(bK2_f32[kPair(j, p)]) : bK2_f16[kPair(j, p)]; }
+vec2 kPairF(uint j, uint p) { return IS_QUANT_DTYPE(dtypeKV) ? kPairQ(j, p) : (dtypeKV == DTYPE_F32) ? bK2_f32[kPair(j, p)] : vec2(bK2_f16[kPair(j, p)]); }
+f16vec4 v4H(uint j, uint d) { return IS_QUANT_DTYPE(dtypeKV) ? f16vec4(dequantV4(v4(j, d))) : (dtypeKV == DTYPE_F32) ? f16vec4(bV_f32[v4(j, d)]) : bV_f16[v4(j, d)]; }
+vec4 v4F(uint j, uint d) { return IS_QUANT_DTYPE(dtypeKV) ? dequantV4(v4(j, d)) : (dtypeKV == DTYPE_F32) ? bV_f32[v4(j, d)] : vec4(bV_f16[v4(j, d)]); }
 
 // S = Q K^T for my row and my KG keys of the block at jBase.
 void scoreBlock(uint jBase)
