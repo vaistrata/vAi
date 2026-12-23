@@ -27,6 +27,7 @@
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : enable
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_arithmetic : enable
@@ -100,9 +101,6 @@ void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f
 // the first gl_NumSubgroups (<= wgSize / sg) slots are used.
 shared float sSumSq[wgSize];
 
-// Final reduced statistic, broadcast to all threads in the workgroup
-shared float gInvRms;
-
 // Phase 1: per-thread sum of squares over a strided slice (adjacent lanes read
 // adjacent elements -> coalesced). Returns Σx² of this thread's elements.
 float accumAligned(uint base, uint F)
@@ -153,6 +151,37 @@ void normalizeScalar(uint base, uint oBase, uint s, uint t, uint F, float invRms
         writeO(oBase + j, readI(base + j) * invRms * readScale(s + j) + readShift(t + j));
 }
 
+float rowInvRms(float sumSq, uint F)
+{
+    uint tid = gl_LocalInvocationID.x;
+    if (sgReduce != 0u)
+    {
+        sumSq = subgroupAdd(sumSq);
+        if (gl_NumSubgroups > 1u)
+        {
+            if (subgroupElect()) sSumSq[gl_SubgroupID] = sumSq;
+            barrier();
+            sumSq = 0.0;
+            [[unroll]] for (uint i = 0u; i < gl_NumSubgroups; ++i)
+                sumSq += sSumSq[i];
+        }
+    }
+    else
+    {
+        sSumSq[tid] = sumSq;
+        barrier();
+        for (uint stride = wgSize / 2u; stride > 0u; stride >>= 1)
+        {
+            if (tid < stride)
+                sSumSq[tid] += sSumSq[tid + stride];
+            barrier();
+        }
+        sumSq = sSumSq[0];
+    }
+
+    return inversesqrt(sumSq / float(F) + eps);
+}
+
 void main()
 {
     uint row = gl_WorkGroupID.y * gridX + gl_WorkGroupID.x;
@@ -167,44 +196,26 @@ void main()
     uint s     = k * scaleStride;
     uint t     = (modShift == 0u) ? oBase : (row % (modShift / F)) * F;
 
-    // Phase 1: sum of squares (aligned: vec4 loads)
+    if (sgReduce != 0u && aligned == 0u && F == wgSize * 4u)
+    {
+        vec4 x;
+        float sumSq = 0.0;
+        [[unroll]] for (uint i = 0u; i < 4u; ++i)
+        {
+            x[i] = readI(base + tid + i * wgSize);
+            sumSq += x[i] * x[i];
+        }
+        float invRms = rowInvRms(sumSq, F);
+        [[unroll]] for (uint i = 0u; i < 4u; ++i)
+        {
+            uint j = tid + i * wgSize;
+            writeO(oBase + j, x[i] * invRms * readScale(s + j) + readShift(t + j));
+        }
+        return;
+    }
+
     float sumSq = (aligned != 0u) ? accumAligned(base, F) : accumScalar(base, F);
-
-    // Phase 2: reduction — subgroupAdd two-level or shared-memory tree (spec-selected)
-    if (sgReduce != 0u)
-    {
-        sumSq = subgroupAdd(sumSq);
-        if (subgroupElect())
-            sSumSq[gl_SubgroupID] = sumSq;
-        barrier();
-        if (tid == 0u)
-        {
-            float q = 0.0;
-            for (uint i = 0u; i < gl_NumSubgroups; ++i)
-                q += sSumSq[i];
-            sSumSq[0] = q;
-        }
-        barrier();
-    }
-    else
-    {
-        sSumSq[tid] = sumSq;
-        barrier();
-        for (uint stride = wgSize / 2u; stride > 0u; stride >>= 1)
-        {
-            if (tid < stride)
-                sSumSq[tid] += sSumSq[tid + stride];
-            barrier();
-        }
-    }
-
-    if (tid == 0u)
-        gInvRms = inversesqrt(sSumSq[0] / float(F) + eps);
-    barrier();
-
-    float invRms_g = gInvRms;
-
-    // Phase 3: normalize + scale (+ shift), parallel over features
-    if (aligned != 0u) normalizeAligned(base, oBase, s, t, F, invRms_g);
-    else               normalizeScalar(base, oBase, s, t, F, invRms_g);
+    float invRms = rowInvRms(sumSq, F);
+    if (aligned != 0u) normalizeAligned(base, oBase, s, t, F, invRms);
+    else               normalizeScalar(base, oBase, s, t, F, invRms);
 }
