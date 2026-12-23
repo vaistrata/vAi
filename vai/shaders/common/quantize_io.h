@@ -2,27 +2,37 @@
 // quantize_io.h - read a quantized [R, K]: a weight, or the activation
 // quantize.comp makes for the integer kernels.
 //
-// One buffer holds every element's quant, row-major, then an fp16 scale per
-// block of QUANTIZE_BLOCK elements along a row (vai/engine/quantize.h). A
-// kernel reads it through two aliases: the quants as int words (Q8: four per
-// word, Q4: eight) and the scales as float16_t.
+// One buffer holds every element's quant, row-major, then the fp16 scales, one
+// per PER_SCALE elements along a row (vai/engine/quantize.h). A kernel reads it
+// through two aliases: the quants as int words (Q8: four per word, Q4: eight)
+// and the scales as float16_t. Q below is the buffer's dtype.
+//     value = scale * quant              or, under HAS_OFFSET(Q),
+//     value = scale * quant + offset     an fp16 offset after each scale
 // =============================================================================
 #ifndef VAI_COMMON_QUANTIZE_IO_H
 #define VAI_COMMON_QUANTIZE_IO_H
 
-// K elements a scale covers (vai::quantizeBlock).
-#define QUANTIZE_BLOCK 32u
+// What Q holds (vai::makeQuantDtype()): DTYPE_Q8 or DTYPE_Q4, the elements a scale covers, and the
+// fp16s a scale takes, 2 with an offset.
+#define SCALE_BITS(Q)  (((Q) >> 9) & 0x7FFFFu)
+#define QUANT_NAME(Q)  ((Q) & 0xFFu)
+#define PER_SCALE(Q)   (SCALE_BITS(Q) == 0u ? 32u : SCALE_BITS(Q))
+#define SCALE_FP16S(Q) (1u + (((Q) >> 8) & 1u))
+#define HAS_OFFSET(Q)  ((((Q) >> 8) & 1u) != 0u)
 
-// Whether dtype `t` is a quantized one: a float dtype and DTYPE_NONE are not.
-#define IS_QUANT_DTYPE(t) ((t) == DTYPE_Q8 || (t) == DTYPE_Q4)
+// The scales n elements have: vai::scaleCount().
+#define SCALE_COUNT(Q, n) ((n) / PER_SCALE(Q))
+
+// Whether dtype `t` is a quantized one: those are numbered after the float dtypes and DTYPE_NONE.
+#define IS_QUANT_DTYPE(t) ((t) >= DTYPE_Q8)
 
 // The scale of element `e` of a quantized [R, K], as an index into `scales`, the float16_t
-// alias of its binding: the R * K / QUANTIZE_BLOCK scales end the bound range, which a view's
-// quants do not reach. The range is bound in whole 4-byte words, as a driver may round it up
-// to them, so an odd number of scales ends one fp16 short of it. K is whole blocks, so blocks
-// follow element order.
-#define SCALE_INDEX(scales, R, K, e) \
-    (uint((scales).length()) - (((R) * (K) / QUANTIZE_BLOCK + 1u) & ~1u) + (e) / QUANTIZE_BLOCK)
+// alias of its binding: the scales end the bound range, which a view's quants do not reach.
+// The range is bound in whole 4-byte words, as a driver may round it up to them, so an odd
+// number of scales ends one fp16 short of it. K is a multiple of PER_SCALE, so scales follow element order.
+#define SCALE_INDEX(Q, scales, R, K, e) \
+    (uint((scales).length()) - ((SCALE_COUNT(Q, (R) * (K)) * SCALE_FP16S(Q) + 1u) & ~1u) + \
+     (e) / PER_SCALE(Q) * SCALE_FP16S(Q))
 
 // Read quant `e` from an int[] buffer of int8 quants as float.
 #define READ_I8(buf, e) float(bitfieldExtract((buf)[(e) >> 2], int(8u * ((e) & 3u)), 8))
@@ -50,11 +60,20 @@
 #define I4_HI_BYTES(w) int(((((uint(w) >> 4) & 0x0F0F0F0Fu) | 0x80808080u) - 0x08080808u) ^ 0x80808080u)
 
 // Read quant `e` of a W of format Q as the float its scale multiplies.
-#define READ_QUANT(Q, buf, e) ((Q) == DTYPE_Q4 ? READ_I4(buf, e) : READ_I8(buf, e))
+#define READ_QUANT(Q, buf, e) (QUANT_NAME(Q) == DTYPE_Q4 ? READ_I4(buf, e) : READ_I8(buf, e))
 
 // The same for the eight quants at `e` (a multiple of 8): the first four and the last four.
 #define READ_8QUANTS(Q, buf, e) \
-    ((Q) == DTYPE_Q4 ? mat2x4(READ_4I4_LO((buf)[(e) >> 3]), READ_4I4_HI((buf)[(e) >> 3])) \
-                     : mat2x4(READ_4I8((buf)[(e) >> 2]), READ_4I8((buf)[((e) >> 2) + 1u])))
+    (QUANT_NAME(Q) == DTYPE_Q4 ? mat2x4(READ_4I4_LO((buf)[(e) >> 3]), READ_4I4_HI((buf)[(e) >> 3])) \
+                               : mat2x4(READ_4I8((buf)[(e) >> 2]), READ_4I8((buf)[((e) >> 2) + 1u])))
+
+// The scale of element `e` and its offset (0 without one) as vec2. The two fill one word, read
+// through `words`, the int alias of the binding.
+#define READ_SCALE(Q, words, scales, R, K, e) \
+    (HAS_OFFSET(Q) ? unpackHalf2x16(uint((words)[SCALE_INDEX(Q, scales, R, K, e) >> 1])) \
+                   : vec2(float((scales)[SCALE_INDEX(Q, scales, R, K, e)]), 0.0))
+
+// Quants `q` (a float or a matrix) under one scale as their values, `s` that scale's READ_SCALE.
+#define DEQUANTIZE(Q, q, s) (HAS_OFFSET(Q) ? (q) * (s).x + (s).y : (q) * (s).x)
 
 #endif // VAI_COMMON_QUANTIZE_IO_H

@@ -176,13 +176,18 @@ uint matrixK() { return knWeight ? specK : K; }
 
 // A quantized W is dequantized as it is read. One scale serves an 8-wide load, which never
 // straddles a scale block. The product is fp32: an fp16 one flushes a subnormal scale on some devices.
-float readWScale(uint e) { return float(bW_f16[SCALE_INDEX(bW_f16, N, K, e)]); }
+vec2 readWScale(uint e) { return READ_SCALE(quantize, bW_i32, bW_f16, N, K, e); }
 
 f16mat2x4 readI8(uint i8) { return (dtypeI == DTYPE_F32) ? f16mat2x4(bI_8f32[i8]) : bI_8f16[i8]; }
 f16mat2x4 readW8(uint i8)
 {
-    return IS_QUANT_DTYPE(quantize) ? f16mat2x4(READ_8QUANTS(quantize, bW_i32, 8u * i8) * readWScale(8u * i8))
-         : (dtypeW == DTYPE_F32)  ? f16mat2x4(bW_8f32[i8]) : bW_8f16[i8];
+    if (IS_QUANT_DTYPE(quantize))
+    {
+        const mat2x4 q = READ_8QUANTS(quantize, bW_i32, 8u * i8);
+        const vec2 s = readWScale(8u * i8);
+        return f16mat2x4(DEQUANTIZE(quantize, q, s));
+    }
+    return (dtypeW == DTYPE_F32) ? f16mat2x4(bW_8f32[i8]) : bW_8f16[i8];
 }
 float16_t readI(uint i)   { return (dtypeI == DTYPE_F32) ? float16_t(bI_f32[i]) : bI_f16[i]; }
 f16vec4 readI4(uint i4)   { return (dtypeI == DTYPE_F32) ? f16vec4(bI_4f32[i4]) : bI_4f16[i4]; }

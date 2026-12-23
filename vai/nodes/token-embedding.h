@@ -35,6 +35,7 @@ class TokenEmbedding : public vai::Node
 public:
     struct PipeParams {
         bool batched = false;
+        vai::Dtype wDtype = vai::Dtype::None;
 
         bool operator==(const PipeParams&) const = default;
     };
@@ -96,7 +97,7 @@ inline void TokenEmbedding::prepare()
 
     // Only more than one sequence makes a position wrap. The flag is baked in, so
     // a lone sequence runs the kernel it always did.
-    const PipeParams p = { .batched = seqCount > 1 };
+    const PipeParams p = { .batched = seqCount > 1, .wDtype = wTen.dtype() };
     if (!pipe || p != pipeParams)
     {
         pipeParams = p;

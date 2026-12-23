@@ -2802,10 +2802,12 @@ inline bool intelBlock2dDriver()
 // Xe3 with coopmat, the fork's 2D block loads, fp16 W, K in whole 16-k steps.
 // I is fp16, or fp32 that Linear casts to fp16 ahead of the product (xe3CastInput_):
 // the matrix engine takes fp16 only.
-// A quantized W needs K in whole 128s (4 scales a load).
+// A quantized W needs the default scheme and K in whole 128s (4 scales a load).
 inline bool useXe3Cm(eva::Device device, Dtype iDtype, Dtype wDtype, uint32_t K)
 {
-    const bool weightOk = isQuantDtype(wDtype) ? K % 128u == 0u : wDtype == Dtype::Fp16 && K % 16u == 0u;
+    const bool defaultScheme = wDtype == quantName(wDtype);
+    const bool weightOk =
+        isQuantDtype(wDtype) ? defaultScheme && K % 128u == 0u : wDtype == Dtype::Fp16 && K % 16u == 0u;
     return device.vendorID() == eva::VENDOR_ID::INTEL && device.architectureID() == eva::Architecture::INTEL_XE3 &&
            ggmlCoopmatShape(device).valid() && intelBlock2dDriver() &&
            (iDtype == Dtype::Fp16 || iDtype == Dtype::Fp32) && weightOk;
@@ -3114,10 +3116,13 @@ inline bool useIntegerDot(eva::Device device, Dtype quantDtype, uint32_t M, uint
     if (!device.supportsDot4x8PackedSignedAccelerated() || device.subgroupSize() < 8u)
         return false;
 
+    if (K % quantizeBlock != 0u)   // they quantize the activation a block at a time
+        return false;
+
     if (M > 1)
         return true;
 
-    const bool qint8 = quantDtype == Dtype::Qint8;
+    const bool qint8 = quantBits(quantDtype) == 8u;
     switch (device.vendorID())
     {
     case eva::VENDOR_ID::NVIDIA:
@@ -3136,7 +3141,7 @@ inline uint32_t quantSlabWgN(eva::Device device, Dtype quantDtype)
 {
     VAI_ASSERT(isQuantDtype(quantDtype));
 
-    const uint32_t rows = quantDtype == Dtype::Qint8 ? 1u : 2u;
+    const uint32_t rows = quantBits(quantDtype) == 8u ? 1u : 2u;
     if (device.vendorID() == eva::VENDOR_ID::INTEL)
         return 2u * rows;
     if (device.architectureID() == eva::Architecture::AMD_GCN)
@@ -3440,10 +3445,11 @@ inline void Linear::permuteGluRows(uint32_t G)
     auto set = gVaiDestSetPool(pipe.descSetLayout(0));
     set.write({ permuted.buffer(), weight.buffer() });   // 0 = W', 1 = W
 
-    // One invocation per element; for a quantized W, per word of quants and per scale.
+    // One invocation per element; for a quantized W, per word of quants and per fp16 of its scales.
     const Dtype wDtype = weight.dtype();
-    const uint32_t units =
-        isQuantDtype(wDtype) ? N * K / (wDtype == Dtype::Qint8 ? 4u : 8u) + N * K / quantizeBlock : N * K;
+    uint32_t units = N * K;
+    if (isQuantDtype(wDtype))
+        units = uint32_t(quantBytes(wDtype, units) / 4 + scaleBytes(wDtype, units) / 2);
     const uint32_t groups = CEIL_DIV(units, 256u), maxX = device().maxComputeWorkGroupCount()[0];
     const uint32_t gy = CEIL_DIV(groups, maxX), gx = CEIL_DIV(groups, gy);
     const uint32_t constants[] = { N, K, G };
@@ -3740,7 +3746,7 @@ inline void Linear::prepare()
                 accDtype == Dtype::Fp16 && !ggmlCoopmatShape(device()).accF16 ? Dtype::Fp32 : accDtype;
             const bool fuseGlu = config_.glu && plainOutput() && storeAllowed_;
             const bool fp16Io = iDtype == Dtype::Fp16 && wDtype == Dtype::Fp16 && oDtype == Dtype::Fp16;
-            // A quantized W splits on its scale blocks: the size given is rounded up to them.
+            // A quantized W splits on whole blocks: the size given is rounded up to them.
             splitSize = quant ? ROUNDUP_POW2(config_.splitSize, quantizeBlock) : config_.splitSize;
 
             // A quantized W leaves the epilogue to the reduce pass.
@@ -3760,9 +3766,9 @@ inline void Linear::prepare()
                 pickedSplits = amdLinearSplitCount(M, N, K, t, device());
             }
 
-            // The integer GEMM runs on the scalar warptile, whose k-block equals one
-            // scale block. A coopmat tile keeps the float kernel, which is faster there.
-            intDot_ = useIntDot && t.tK == 0;
+            // The integer GEMM runs on the scalar warptile and takes one scale for a k-block,
+            // so a scale covers whole ones. A coopmat tile keeps the float kernel, which is faster there.
+            intDot_ = useIntDot && t.tK == 0 && perScale(wDtype) % int(quantizeBlock) == 0;
 
             if (splitSize > 0)
             {
@@ -3776,7 +3782,7 @@ inline void Linear::prepare()
                 if (t.kTailMasked)
                     splitSize = nvSplitSpan(K, splitCount, t);
             }
-            VAI_ASSERT(!quant || splitSize % quantizeBlock == 0);   // a split starts on a scale block
+            VAI_ASSERT(!quant || splitCount == 1 || splitSize % quantizeBlock == 0);   // a split starts on a block
 
             std::optional<RadvPick> radv;   // a lane tile or a linear-cm geometry to lay over t
 
@@ -4187,7 +4193,7 @@ inline void Linear::run(eva::CommandBuffer cmdBuff)
     if (intDot_)
     {
         constexpr uint32_t quantWgSize = 128;   // = local_size_x of quantize
-        const uint32_t numBlocks = M * K / quantizeBlock;
+        const uint32_t numBlocks = M * K / uint32_t(perScale(Dtype::Qint8));
 
         // Eight threads per block. A count past the device's X limit folds into z, as
         // the slab dispatch below does; a long prefill gets there.
