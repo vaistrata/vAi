@@ -74,6 +74,10 @@ inline Dtype dtypeFromString(const std::string& s)
     return Dtype::Fp32;
 }
 
+// The tensor dtype a checkpoint tensor is stored as: the quantized dtype of a weight stored quantized,
+// else what dtypeFromString() gives its type.
+Dtype dtypeFromRef(const SafetensorRef& ref);
+
 
 // Element-wise dtype conversion of `count` elements (host-side).
 // Handles all fp32 / fp16 combinations and fp32 / fp16 to a quantized dtype; same-dtype is a memcpy.
@@ -103,7 +107,7 @@ Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targe
 Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype);
 
 
-// A float tensor's host data converted to dtype, in a new tensor; src itself when it is already dtype.
+// A float tensor's host data converted to dtype, in a new tensor; src itself when it is already dtype or quantized.
 // A shape a quantized dtype cannot hold converts to Fp16 instead.
 Tensor convert(const Tensor& src, Dtype dtype);
 

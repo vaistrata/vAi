@@ -1,6 +1,6 @@
 #include "tensor.h"
 #include "neural-net.h"   // getVaiDevice(), getVaiPool()
-#include "quantize.h"     // quantize()
+#include "quantize.h"     // quantize(), storeScales(), storePackedQuants(), packedQuant()
 #include <atomic>
 #include <bit>
 #include <algorithm>
@@ -281,23 +281,39 @@ static void convertStored(const char* src, const std::string& storedType, char* 
 }
 
 
-// Reads srcBytes of ref from byteOffset into dst as dstDtype. Worker threads take
-// parts of it in turn and each converts the part it just read, so the drive keeps
-// several reads in flight and conversion runs while other parts are being read.
-// The per-worker staging buffers belong to the calling thread and are reused
-// across loads, so their pages fault in once.
-static void loadInto(
-    const SafetensorRef& ref, size_t byteOffset, size_t srcBytes, const std::string& storedType, char* dst,
-    Dtype dstDtype)
+// Stored quantized: quants [N, K] of 8 or 4 bits under float scales.
+Dtype dtypeFromRef(const SafetensorRef& ref)
+{
+    const std::optional<QuantParams> params = ref.getQuantParams();
+    if (!params)
+        return dtypeFromString(ref.getDataType());
+
+    const std::vector<uint32_t> shape = ref.getShape();
+    if (shape.size() != 2)
+        throw std::runtime_error(ref.key + ": stored quantized, but not as [N, K]");
+
+    const int per = params->perScale();
+    if (per == 0)
+        throw std::runtime_error(ref.key + ": its scales do not fit it");
+
+    const Dtype name = params->bits == 8 ? Dtype::Qint8 : Dtype::Qint4;
+    const Dtype dtype = makeQuantDtype(name, { .perScale = per, .offset = bool(params->zeroPoints) });
+    if ((params->bits != 8 && params->bits != 4) || !quantizable(dtype, shape))
+        throw std::runtime_error(ref.key + ": no dtype holds it as it is stored");
+    return dtype;
+}
+
+
+// Worker threads take the parts of srcBytes in turn: part(buf, pos, n) reads the n bytes at pos and
+// places them, so the drive keeps several reads in flight and a part is placed while other parts are
+// being read. buf is the worker's staging buffer, sized for a part when `staged`. The staging buffers
+// belong to the calling thread and are reused across loads, so their pages fault in once.
+template <typename Part>
+static void readParts(size_t srcBytes, bool staged, Part part)
 {
     constexpr size_t kPartBytes = size_t(8) << 20;
     constexpr unsigned kWorkers = 8;
 
-    VAI_ASSERT(!isQuantDtype(dstDtype));   // a load does not quantize
-
-    const bool same = storedType != "BF16" && dtypeFromString(storedType) == dstDtype;
-    const size_t srcElem = (storedType == "BF16") ? 2 : bytesPerElement(dtypeFromString(storedType));
-    const size_t dstElem = bytesPerElement(dstDtype);
     const size_t parts = (srcBytes + kPartBytes - 1) / kPartBytes;
     const unsigned workers = unsigned(std::min<size_t>(kWorkers, parts));
 
@@ -305,25 +321,18 @@ static void loadInto(
     char* buf[kWorkers];
     for (unsigned w = 0; w < workers; ++w)
     {
-        if (!same && staging[w].size() < kPartBytes)
+        if (staged && staging[w].size() < kPartBytes)
             staging[w].resize(kPartBytes);
         buf[w] = staging[w].data();
     }
 
-    std::atomic<size_t> next{0};
+    std::atomic<size_t> next{ 0 };
     auto work = [&](unsigned w)
     {
         for (size_t i; (i = next++) < parts;)
         {
             const size_t pos = i * kPartBytes;
-            const size_t n = std::min(kPartBytes, srcBytes - pos);
-            if (same)
-                ref.readInto(dst + pos, byteOffset + pos, n);
-            else
-            {
-                ref.readInto(buf[w], byteOffset + pos, n);
-                convertStored(buf[w], storedType, dst + pos / srcElem * dstElem, dstDtype, n / srcElem);
-            }
+            part(buf[w], pos, std::min(kPartBytes, srcBytes - pos));
         }
     };
 
@@ -336,10 +345,106 @@ static void loadInto(
 }
 
 
+// Reads srcBytes of ref, a float tensor, from byteOffset into dst as dstDtype. A part that is not
+// stored as dstDtype is converted by the worker that read it.
+static void loadInto(
+    const SafetensorRef& ref, size_t byteOffset, size_t srcBytes, const std::string& storedType, char* dst,
+    Dtype dstDtype)
+{
+    if (!ref.storedFloat())
+        throw std::runtime_error(ref.key + ": an integer tensor without scales");
+    VAI_ASSERT(!isQuantDtype(dstDtype));   // a load does not quantize
+
+    const bool same = storedType != "BF16" && dtypeFromString(storedType) == dstDtype;
+    const size_t srcElem = ref.bytesPerStored(), dstElem = bytesPerElement(dstDtype);
+    readParts(srcBytes, !same, [&](char* buf, size_t pos, size_t n) {
+        if (same)
+            ref.readInto(dst + pos, byteOffset + pos, n);
+        else
+        {
+            ref.readInto(buf, byteOffset + pos, n);
+            convertStored(buf, storedType, dst + pos / srcElem * dstElem, dstDtype, n / srcElem);
+        }
+    });
+}
+
+
+// The scales of a weight stored quantized, into a buffer of `dtype` laid out for `total` elements,
+// the weight's from `first`.
+static void loadScales(const SafetensorRef& ref, char* dst, Dtype dtype, size_t total, size_t first)
+{
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access): called only for a weight stored quantized
+    const QuantParams params = *ref.getQuantParams();
+    const std::vector<uint32_t> shape = ref.getShape();
+    const size_t N = shape[0], K = shape[1];
+    VAI_ASSERT(dtype == dtypeFromRef(ref));
+
+    // The scales the file holds, as fp32.
+    const std::string scaleType = params.scales.getDataType();
+    HostBuffer bytes(params.scales.byteSize());
+    params.scales.readInto(bytes.data());
+
+    std::vector<float> scales(bytes.size() / params.scales.bytesPerStored()), offsets;
+    convertStored(bytes.data(), scaleType, reinterpret_cast<char*>(scales.data()), Dtype::Fp32, scales.size());
+    const bool oneScale = scales.size() == 1;   // one in the file for it all
+
+    // A scale's zero point becomes its offset: scale * (quant - zero) is scale * quant - scale * zero.
+    if (params.zeroPoints)
+    {
+        HostBuffer zeros(params.zeroPoints->byteSize());
+        params.zeroPoints->readInto(zeros.data());
+
+        const size_t perStored = ref.elementsPerStored(), G = oneScale ? 1 : scales.size() / N;
+        offsets.resize(scales.size());
+        for (size_t i = 0; i < scales.size(); ++i)
+        {
+            const int zero = perStored == 1 ? int8_t(zeros.data()[i]) : packedQuant(zeros.data(), params.bits, G, i);
+            offsets[i] = scales[i] * float(-zero);
+        }
+    }
+
+    // One scale for it all goes to every row.
+    if (oneScale)
+    {
+        const size_t count = scaleCount(dtype, N * K);
+        const float scale = scales[0], offset = offsets.empty() ? 0.0f : offsets[0];
+        scales.assign(count, scale);
+        if (!offsets.empty())
+            offsets.assign(count, offset);
+    }
+
+    if (!storeScales(
+            dtype, scales.data(), offsets.empty() ? nullptr : offsets.data(), scales.size(), dst, total, first))
+        throw std::runtime_error(ref.key + ": a scale is not finite");
+}
+
+
+// Reads a weight stored quantized into a buffer of `dtype` laid out for `total` elements, the weight's
+// from `first`: its quants, which the file holds an int8 each or packed in 32-bit words, then its scales.
+static void loadQuantizedInto(const SafetensorRef& ref, char* dst, Dtype dtype, size_t total, size_t first)
+{
+    const size_t srcElem = ref.bytesPerStored(), perStored = ref.elementsPerStored();
+    const bool packed = perStored > 1;
+    readParts(ref.byteSize(), packed, [&](char* buf, size_t pos, size_t n) {
+        if (!packed)   // an int8 is a quant as the buffer holds it
+            ref.readInto(dst + quantBytes(dtype, first) + pos, pos, n);
+        else
+        {
+            ref.readInto(buf, pos, n);
+            storePackedQuants(dtype, buf, n / srcElem * perStored, dst, first + pos / srcElem * perStored);
+        }
+    });
+
+    loadScales(ref, dst, dtype, total, first);
+}
+
+
 Tensor::Tensor(const SafetensorRef& ref, Dtype targetDtype)
-: data_(std::make_shared<TensorData>(targetDtype==Dtype::None ? dtypeFromString(ref.getDataType()) : targetDtype))
+: data_(std::make_shared<TensorData>(targetDtype == Dtype::None ? dtypeFromRef(ref) : targetDtype))
 {
     shape_ = ref.getShape();
+    if (ref.storedQuantized() && dtype() != dtypeFromRef(ref))
+        throw std::runtime_error(ref.key + ": stored quantized, loads only as its dtypeFromRef()");
 
     const std::string storedType = ref.getDataType();
     const size_t count    = numElements();
@@ -347,7 +452,10 @@ Tensor::Tensor(const SafetensorRef& ref, Dtype targetDtype)
     const size_t dstBytes = tensorBytes(dtype(), count);
 
     data_->hostData_.resize(dstBytes);
-    loadInto(ref, 0, srcBytes, storedType, data_->hostData_.data(), dtype());
+    if (ref.storedQuantized())
+        loadQuantizedInto(ref, data_->hostData_.data(), dtype(), count, 0);
+    else
+        loadInto(ref, 0, srcBytes, storedType, data_->hostData_.data(), dtype());
 }
 
 
@@ -363,9 +471,10 @@ Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype)
     VAI_ASSERT(refs.size() > 0);
     VAI_ASSERT(targetDtype != Dtype::None);
 
-    const std::string storedType = refs.begin()->getDataType();
+    const SafetensorRef& head = refs.front();
+    const std::string storedType = head.getDataType();
 
-    std::vector<uint32_t> shape = refs.begin()->getShape();
+    std::vector<uint32_t> shape = head.getShape();
     VAI_ASSERT(!shape.empty());
     shape[0] = 0;
 
@@ -376,7 +485,10 @@ Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype)
 
     for (const SafetensorRef& ref : refs)
     {
-        VAI_ASSERT(ref.getDataType() == storedType);
+        if (ref.getDataType() != storedType)
+            throw std::runtime_error(head.key + " and " + ref.key + " are not stored alike");
+        if (ref.storedQuantized() && targetDtype != dtypeFromRef(ref))
+            throw std::runtime_error(ref.key + ": stored quantized, loads only as its dtypeFromRef()");
 
         const std::vector<uint32_t> part = ref.getShape();
         VAI_ASSERT(part.size() == shape.size());
@@ -392,13 +504,17 @@ Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype)
     host.resize(out.numBytes());
 
     // Each part lands at its own offset of the one buffer.
-    const size_t srcElem = (storedType == "BF16") ? 2 : bytesPerElement(dtypeFromString(storedType));
+    const size_t srcElem = head.bytesPerStored();
+    const size_t total = out.numElements();
     size_t first = 0;
     size_t i = 0;
     for (const SafetensorRef& ref : refs)
     {
-        loadInto(ref, 0, sizes[i], storedType, host.data() + first * bytesPerElement(targetDtype), targetDtype);
-        first += sizes[i++] / srcElem;
+        if (ref.storedQuantized())
+            loadQuantizedInto(ref, host.data(), targetDtype, total, first);
+        else
+            loadInto(ref, 0, sizes[i], storedType, host.data() + first * bytesPerElement(targetDtype), targetDtype);
+        first += sizes[i++] / srcElem * ref.elementsPerStored();
     }
 
     return out;
@@ -409,6 +525,8 @@ Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype)
 Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targetDtype)
 {
     VAI_ASSERT(targetDtype != Dtype::None);
+    if (ref.storedQuantized())
+        throw std::runtime_error(ref.key + ": slice() of a weight stored quantized is not supported");
 
     std::vector<uint32_t> shape = ref.getShape();
     VAI_ASSERT(!shape.empty());
@@ -511,7 +629,9 @@ Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype)
 Tensor convert(const Tensor& src, Dtype dtype)
 {
     VAI_ASSERT(src.hasHostData());   // an uploaded tensor's host data is gone
-    VAI_ASSERT(src.baseOffset_ == 0 && src.scaleOffset_ == 0 && !isQuantDtype(src.dtype()));
+    if (isQuantDtype(src.dtype()))
+        return src;
+    VAI_ASSERT(src.baseOffset_ == 0 && src.scaleOffset_ == 0);
     if (!quantizable(dtype, src.shape_))
         dtype = Dtype::Fp16;   // what a quantized dtype cannot hold
     if (src.dtype() == dtype)

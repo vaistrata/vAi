@@ -1,7 +1,11 @@
 #include "safetensors-parser.h"
 #include "vai/utils/tiny-json.h"
+#include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -18,6 +22,7 @@ struct TensorMeta
     std::string dtype;
     std::vector<uint32_t> shape;
     size_t dataOffset[2]; // start, end
+    std::optional<QuantParams> quant;   // of a weight stored quantized: what attachQuantParams() gave it
 };
 
 
@@ -173,6 +178,26 @@ struct SafetensorsParserImpl
 };
 
 
+size_t SafetensorRef::bytesPerStored() const
+{
+    const std::string storedType = getDataType();
+    if (storedType == "F32" || storedType == "I32")
+        return 4;
+    if (storedType == "F16" || storedType == "BF16")
+        return 2;
+    if (storedType == "I8")
+        return 1;
+    return 0;
+}
+
+
+bool SafetensorRef::storedFloat() const
+{
+    const std::string storedType = getDataType();
+    return storedType == "F32" || storedType == "F16" || storedType == "BF16";
+}
+
+
 SafetensorsParser::~SafetensorsParser() = default;
 SafetensorsParser::SafetensorsParser(const char* safetensorsFilePath)
     : pImpl_(std::make_unique<SafetensorsParserImpl>(safetensorsFilePath))
@@ -192,7 +217,8 @@ std::vector<std::string> SafetensorsParser::getTensorNames() const
 
 std::vector<uint32_t> SafetensorsParser::getShape(std::string_view key) const
 {
-    return pImpl_->getMeta(key).shape;
+    const TensorMeta& meta = pImpl_->getMeta(key);
+    return meta.quant ? meta.quant->weightShape : meta.shape;
 }
 
 
@@ -208,18 +234,11 @@ size_t SafetensorsParser::byteSize(std::string_view key) const
     const size_t bytes = meta.dataOffset[1] - meta.dataOffset[0];
 
     const size_t numElements = std::accumulate(meta.shape.begin(), meta.shape.end(), size_t(1), std::multiplies<size_t>());
-    if (meta.dtype == "F32")
-    {
-        if (bytes != numElements * sizeof(float))
-            throw std::runtime_error("Data size mismatch for F32 tensor.");
-    }
-    else if (meta.dtype == "F16" || meta.dtype == "BF16")
-    {
-        if (bytes != numElements * 2)
-            throw std::runtime_error("Data size mismatch for F16/BF16 tensor.");
-    }
-    else
+    const size_t elemBytes = (*this)[key].bytesPerStored();
+    if (elemBytes == 0)
         throw std::runtime_error("Unsupported dtype: " + meta.dtype);
+    if (bytes != numElements * elemBytes)
+        throw std::runtime_error("Data size mismatch for " + meta.dtype + " tensor.");
 
     return bytes;
 }
@@ -235,6 +254,199 @@ void SafetensorsParser::readInto(
     std::string_view key, void* dst, size_t byteOffset, size_t byteCount) const
 {
     pImpl_->readInto(pImpl_->getMeta(key), dst, byteOffset, byteCount);
+}
+
+
+std::optional<QuantDeclaration> declaredQuantization(const std::string& dir)
+{
+    const std::string path = dir + "/config.json";
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return std::nullopt;
+
+    std::string text{ std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+    if (text.find("\"quantization") == std::string::npos)
+        return std::nullopt;
+
+    std::string method, format;
+    std::vector<uint32_t> weightBits;
+    bool declared = false;
+    bool transforms = false;
+
+    sj_Reader r = sj_reader(text.data(), text.size());
+    sj_Value root = sj_read(&r), key, config;
+    while (root.type == SJ_OBJECT && sj_iter_object(&r, root, &key, &config))
+    {
+        const std::string name(key.start, key.end);
+        if (config.type != SJ_OBJECT || (name != "quantization" && name != "quantization_config"))
+            continue;
+
+        declared = true;
+        if (name == "quantization")
+        {
+            method = "mlx";   // MLX's key: refused below as a method that is not read
+            continue;
+        }
+
+        sj_Value k, v;
+        while (sj_iter_object(&r, config, &k, &v))
+        {
+            const std::string field(k.start, k.end);
+            if (field == "quant_method" && v.type == SJ_STRING)
+                method = std::string(v.start, v.end);
+            else if (field == "format" && v.type == SJ_STRING)
+                format = std::string(v.start, v.end);
+            else if (field == "transform_config" && v.type == SJ_OBJECT)
+            {
+                sj_Value k2, groups, k3, group;
+                while (sj_iter_object(&r, v, &k2, &groups))
+                    if (std::string(k2.start, k2.end) == "config_groups" && groups.type == SJ_OBJECT)
+                        while (sj_iter_object(&r, groups, &k3, &group))
+                            transforms = true;
+            }
+            else if (field == "config_groups" && v.type == SJ_OBJECT)
+            {
+                sj_Value k2, group, k3, v3, k4, v4;
+                while (sj_iter_object(&r, v, &k2, &group))
+                    while (group.type == SJ_OBJECT && sj_iter_object(&r, group, &k3, &v3))
+                        if (std::string(k3.start, k3.end) == "weights" && v3.type == SJ_OBJECT)
+                            while (sj_iter_object(&r, v3, &k4, &v4))
+                                if (std::string(k4.start, k4.end) == "num_bits" && v4.type == SJ_NUMBER)
+                                    std::from_chars(v4.start, v4.end, weightBits.emplace_back());
+            }
+        }
+    }
+    if (r.error)
+        throw std::runtime_error("JSON parse error in " + path + ": " + r.error);
+    if (!declared)
+        return std::nullopt;
+
+    std::string unread;
+    if (method != "compressed-tensors")
+        unread = "method \"" + method + "\"";
+    else if (transforms)   // matrices to multiply by as the model runs
+        unread = "transform_config";
+    else if (format != "dense" && format != "int-quantized" && format != "pack-quantized")
+        unread = "format \"" + format + "\"";
+    if (!unread.empty())
+        throw std::runtime_error("Unsupported quantization in " + path + ": " + unread);
+    if (format == "dense")
+        return std::nullopt;
+    return QuantDeclaration{ std::move(method), std::move(format), std::move(weightBits) };
+}
+
+
+// The one of the declared widths that packs K quants a row into `columns` words: 0 if none or several do.
+static uint32_t packedBits(const std::vector<uint32_t>& weightBits, uint32_t K, uint32_t columns)
+{
+    uint32_t bits = 0, fits = 0;
+    for (uint32_t b = 1; b <= 8; ++b)
+        if (std::ranges::count(weightBits, b) && (uint64_t(K) + 32 / b - 1) / (32 / b) == columns)
+            bits = b, ++fits;
+    return fits == 1 ? bits : 0;
+}
+
+
+// The weight's [N, K] from its <name>_shape tensor: empty if that is not there, or its rows are not the words'.
+static std::vector<uint32_t> packedShape(const std::optional<SafetensorRef>& dims, const std::vector<uint32_t>& words)
+{
+    int64_t shape[2] = {};
+    if (dims && dims->getDataType() == "I64" && dims->getShape() == std::vector<uint32_t>{ 2 })
+        dims->readInto(shape);
+    if (words.size() != 2 || shape[0] != words[0] || shape[1] < 1 || shape[1] > UINT32_MAX)
+        return {};
+    return { uint32_t(shape[0]), uint32_t(shape[1]) };
+}
+
+
+// int-quantized: a weight's quants are the I8 tensor <name>. pack-quantized: they are 32-bit words under
+// <name>_packed, its shape is under <name>_shape, and <name> becomes a tensor of this file.
+std::vector<std::string> SafetensorsParser::attachQuantParams(
+    const QuantDeclaration& declared, const std::unordered_map<std::string, const SafetensorsParser*>& tensors)
+{
+    auto refuse = [&](const std::string& name, const char* why) {
+        throw std::runtime_error("Unsupported quantization in " + pImpl_->path + ": " + name + why);
+    };
+
+    std::vector<std::string> names;
+    const std::string_view suffix = "_packed";
+    for (const std::string& key : getTensorNames())
+    {
+        if (tensors.at(key) != this)   // another file serves this key
+            continue;
+
+        const SafetensorRef ref = (*this)[key];
+        const std::string type = ref.getDataType();
+        const bool packed = type == "I32" && key.ends_with(suffix);
+        if (type != "I8" && !packed)
+            continue;
+
+        const std::string name = packed ? key.substr(0, key.size() - suffix.size()) : key;
+        auto part = [&](const char* of) -> std::optional<SafetensorRef> {
+            const auto it = tensors.find(name + of);
+            return it == tensors.end() ? std::nullopt : std::optional((*it->second)[name + of]);
+        };
+        const auto scales = part("_scale");
+        if (!scales)
+            continue;
+        if (!scales->storedFloat())
+            refuse(name, " has scales that are not floats");
+
+        std::vector<uint32_t> shape = ref.getShape();
+        uint32_t bits = 8;
+        if (packed)
+        {
+            const std::vector<uint32_t> words = shape;
+            shape = packedShape(part("_shape"), words);
+            if (shape.empty())
+                refuse(name, " is not packed as [N, K]");
+            bits = packedBits(declared.weightBits, shape[1], words[1]);
+            if (bits == 0)
+                refuse(name, " fits none, or several, of the declared bit widths");
+        }
+
+        // Zero points: one a scale, stored as the quants are, a stored element holding that many rows
+        // of a column.
+        const auto zeroPoints = part("_zero_point");
+        if (zeroPoints)
+        {
+            const size_t perStored = packed ? 32 / bits : 1;
+            std::vector<uint32_t> zeroShape = scales->getShape();
+            if (!zeroShape.empty())
+                zeroShape[0] = uint32_t((zeroShape[0] + perStored - 1) / perStored);
+            if (zeroPoints->getDataType() != type || zeroPoints->getShape() != zeroShape)
+                refuse(name, " has zero points that do not fit it");
+        }
+
+        // The weight takes the header facts of the tensor that holds its quants, so its type, bytes and reads
+        // are that tensor's; only its shape is its own.
+        TensorMeta weight = pImpl_->getMeta(key);
+        weight.quant = QuantParams{ *scales, zeroPoints, shape, bits };
+        pImpl_->tensors.insert_or_assign(name, std::move(weight));
+        names.push_back(name);
+    }
+    return names;
+}
+
+
+std::optional<QuantParams> SafetensorsParser::getQuantParams(std::string_view key) const
+{
+    return pImpl_->getMeta(key).quant;
+}
+
+
+int QuantParams::perScale() const
+{
+    if (weightShape.size() != 2)
+        return 0;
+
+    const std::vector<uint32_t> scaleShape = scales.getShape();
+    if (scaleShape.size() == 2 && scaleShape[0] == weightShape[0] && scaleShape[1] != 0 &&
+        weightShape[1] % scaleShape[1] == 0)
+        return int(weightShape[1] / scaleShape[1]);
+    if (std::all_of(scaleShape.begin(), scaleShape.end(), [](uint32_t d) { return d == 1; }))
+        return int(weightShape[1]);   // one scale for it all covers a row, and every row
+    return 0;
 }
 
 

@@ -84,6 +84,19 @@ constexpr size_t scaleBytes(Dtype dtype, size_t count) noexcept
 // quantized `count` fp32 values. Returns false if a value is not finite.
 bool quantize(Dtype dtype, const float* src, size_t count, void* buffer, size_t total, size_t first);
 
+// Stores `count` fp32 scales, element `first`'s on, with their offsets under a dtype that has them (else
+// null). False if one is not finite.
+bool storeScales(
+    Dtype dtype, const float* scales, const float* offsets, size_t count, void* buffer, size_t total, size_t first);
+
+// Quant `i` of [rows, columns] values packed in 32-bit words: `bits` each from the low end and plus half
+// its range, 32 / bits rows of a column to a word.
+int packedQuant(const void* words, uint32_t bits, size_t columns, size_t i);
+
+// Stores `count` quants that 32-bit words hold in order, each from the low end and plus half its range, as a
+// buffer's elements `first` on.
+void storePackedQuants(Dtype dtype, const void* words, size_t count, void* buffer, size_t first);
+
 // Copies `count` elements, quants and scales, from element `srcFirst` of `src`, a buffer laid out for
 // `srcTotal`, to elements `first` on of a buffer laid out for `total`.
 void copyQuantized(

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -186,6 +187,64 @@ bool quantize(Dtype dtype, const float* src, size_t count, void* buffer, size_t 
         storeScale(dtype, scales, b, scale, offset);
     }
     return finite;
+}
+
+
+bool storeScales(
+    Dtype dtype, const float* scales, const float* offsets, size_t count, void* buffer, size_t total, size_t first)
+{
+    VAI_ASSERT(isQuantDtype(dtype) && hasOffset(dtype) == bool(offsets) && startsScale(dtype, first));
+    VAI_ASSERT(scaleCount(dtype, first) + count <= scaleCount(dtype, total));
+
+    uint16_t* at = scaleAt(dtype, buffer, total, first);
+    bool finite = true;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const float offset = offsets ? offsets[i] : 0.0f;
+        finite &= std::isfinite(scales[i]) && std::isfinite(offset);
+        storeScale(dtype, at, i, scales[i], offset);
+    }
+    return finite;
+}
+
+
+// Quant `j` of word `w` of 32-bit words that hold `bits` each from the low end, plus half its range.
+static inline int wordQuant(const void* words, size_t w, uint32_t bits, size_t j) noexcept
+{
+    uint32_t word;
+    std::memcpy(&word, static_cast<const char*>(words) + w * 4, 4);
+    return int(word >> (bits * j) & ((1u << bits) - 1)) - (1 << (bits - 1));
+}
+
+
+int packedQuant(const void* words, uint32_t bits, size_t columns, size_t i)
+{
+    VAI_ASSERT(bits >= 1 && bits <= 8 && columns != 0);
+
+    const size_t perWord = 32 / bits, row = i / columns, column = i % columns;
+    return wordQuant(words, row / perWord * columns + column, bits, row % perWord);
+}
+
+
+void storePackedQuants(Dtype dtype, const void* words, size_t count, void* buffer, size_t first)
+{
+    VAI_ASSERT(isQuantDtype(dtype) && count % 8 == 0 && first % 8 == 0);
+
+    int8_t* q = quantsAt(dtype, buffer, first);
+    if (quantBits(dtype) == 8)   // four a word
+    {
+        for (size_t i = 0; i < count; ++i)
+            q[i] = int8_t(wordQuant(words, i / 4, 8, i % 4));
+        return;
+    }
+
+    for (size_t w = 0; w < count / 8; ++w)   // eight a word
+    {
+        int c[8];
+        for (size_t j = 0; j < 8; ++j)
+            c[j] = wordQuant(words, w, 4, j) + 8;
+        storeNibbles(q + w * 4, c);
+    }
 }
 
 

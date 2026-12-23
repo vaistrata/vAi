@@ -45,6 +45,12 @@ public:
 
         if (owner_.empty())
             throw std::runtime_error("no *.safetensors under " + dir);
+
+        // The weights the folder's config.json declares stored quantized: each shard finds its own.
+        if (const std::optional<vai::QuantDeclaration> declared = vai::declaredQuantization(dir))
+            for (const auto& shard : shards_)
+                for (const std::string& name : shard->attachQuantParams(*declared, owner_))
+                    owner_.insert_or_assign(name, shard.get());
     }
 
     bool contains(std::string_view key) const { return owner_.contains(std::string(key)); }
