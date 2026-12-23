@@ -13,16 +13,17 @@ namespace common = bench::gr00t17;
 
 void usage(const char* argv0)
 {
-    fprintf(stderr, "usage: %s [--comparison NAME] [--showActions] [--atol N] [--rtol N]\n", argv0);
+    fprintf(stderr, "usage: %s [--comparison NAME] [--showActions] [--inferenceOnly] [--atol N] [--rtol N]\n", argv0);
     fprintf(
         stderr,
-        "  --comparison   the configuration of the framework compared with (default: %s), one of:",
+        "  --comparison     the configuration of the framework compared with (default: %s), one of:",
         common::comparisons[0].name);
     for (const common::Comparison& c : common::comparisons)
         fprintf(stderr, " %s", c.name);
     fprintf(stderr, "\n");
-    fprintf(stderr, "  --showActions  print the first five actions after the table\n");
-    fprintf(stderr, "  --atol/--rtol  tolerances against the configuration's reference (default: 0.002 / 0.001)\n");
+    fprintf(stderr, "  --showActions    print the first five actions after the table\n");
+    fprintf(stderr, "  --inferenceOnly  time the prediction alone: inputs uploaded before, actions read back after\n");
+    fprintf(stderr, "  --atol/--rtol    tolerances against the configuration's reference (default: 0.002 / 0.001)\n");
 }
 
 
@@ -33,6 +34,11 @@ int main(int argc, char** argv)
 
     for (int i = 1; i < argc; ++i)
     {
+        if (!strcmp(argv[i], "--inferenceOnly"))
+        {
+            options.inferenceOnly = true;
+            continue;
+        }
         if (!strcmp(argv[i], "--showActions"))
         {
             options.showActions = true;
@@ -148,9 +154,42 @@ int main(int argc, char** argv)
         inTokenIds.setData(inputs.tokens.data());
         inState.setData(inputs.state.data());
         nextAction.setData(inputs.noise.data());
-        net.prefill(inImages, inTokenIds, inState);
-        net.decode(&nextAction);
+
+        net.predict(inImages, inTokenIds, inState, &nextAction);
+        
         nextAction.getData<float>();
+    };
+
+    // --inferenceOnly: the inputs go up with the first, untimed prediction and stay. The actions are
+    // written in place, so the noise is copied back over them on the device before each one.
+    eva::Buffer noise;
+    auto prepare = [&] {
+        if (!nextAction.gpuBufferBound())
+        {
+            inImages.setData(inputs.pixels.data());
+            inTokenIds.setData(inputs.tokens.data());
+            inState.setData(inputs.state.data());
+            nextAction.setData(inputs.noise.data());
+            noise = device.createBuffer({
+                .size = nextAction.numBytes(),
+                .usage = eva::BUFFER_USAGE::TRANSFER_SRC,
+                .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT,
+            });
+            memcpy(noise.map(), inputs.noise.data(), nextAction.numBytes());
+            return;
+        }
+        const eva::BufferRange dst = nextAction.buffer();
+        device.newCommandBuffer(eva::queue_compute)
+            .begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT)
+            .copyBuffer(noise, dst.buffer, 0, dst.offset, nextAction.numBytes())
+            .barrier(eva::SYNC_SCOPE::TRANSFER_DST / dst / eva::SYNC_SCOPE::COMPUTE_READ)
+            .end()
+            .submit()
+            .wait();
+    };
+    auto infer = [&] {
+        net.predict(inImages, inTokenIds, inState, &nextAction);
+        net.sync();
     };
     auto actions = [&] { return nextAction.getData<float>(); };
 
@@ -160,6 +199,10 @@ int main(int argc, char** argv)
     // The columns past the embodiment's action keys are padding, which no robot reads.
     options.checkedDims = emb.actionWidth();
 
+    if (options.inferenceOnly)
+        options.prepare = prepare;
+    auto timed = [&] { options.inferenceOnly ? infer() : predict(); };
+
     return runVLABench(
         "vAi",
         int(nImage),
@@ -167,6 +210,6 @@ int main(int argc, char** argv)
         options,
         config.actionChunk,
         common::Gr00tModel::actionDim,
-        predict,
+        timed,
         actions);
 }

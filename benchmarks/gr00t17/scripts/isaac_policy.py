@@ -228,6 +228,10 @@ def run(policy, device: str) -> Run:
         _patched(model, "get_action", get_action),
         _patched(gr00t_policy, "_rec_to_dtype", lambda value, dtype: to_fp32(value, dtype)),
         _patched(torch, "randn", randn),
+        # The decoding to robot units comes after everything kept here, and fails on the checkpoint's
+        # empty absolute statistics of the relative wrist keys.
+        _patched(policy.processor, "decode_action", lambda action, embodiment_tag, state=None: {}),
+        _patched(policy, "check_action", lambda action: None),
         torch.inference_mode(),
     ):
         policy.get_action(observation(policy))
@@ -281,9 +285,11 @@ def pixels_chw(run: Run):
 
 def patchify(chw, patch: int, merge: int, temporal: int):
     """[frames, C, H, W] in Qwen3-VL's flattened patches, as its image processor lays them out."""
+    # Two splits of three axes rather than one of five: OpenVINO's GPU plugin takes at most 8 axes.
     frames, channels, height, width = chw.shape
-    gh, gw = height // patch, width // patch
-    x = chw[:, None].expand(frames, temporal, channels, height, width)
-    x = x.reshape(frames, 1, temporal, channels, gh // merge, merge, patch, gw // merge, merge, patch)
-    x = x.permute(0, 1, 4, 7, 5, 8, 3, 2, 6, 9)
-    return x.reshape(frames * gh * gw, channels * temporal * patch * patch)
+    block = merge * patch
+    bh, bw = height // block, width // block
+    x = chw.reshape(frames, channels, bh, block, bw, block).permute(0, 2, 4, 1, 3, 5)
+    x = x.reshape(-1, channels, merge, patch, merge, patch).permute(0, 2, 4, 1, 3, 5)
+    x = x.reshape(-1, channels, 1, patch * patch).expand(-1, channels, temporal, patch * patch)
+    return x.reshape(-1, channels * temporal * patch * patch)

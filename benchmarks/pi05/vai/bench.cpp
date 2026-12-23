@@ -107,15 +107,12 @@ int main(int argc, char** argv)
         fprintf(stderr, "error: the vAi model does not match the bench configuration\n");
         return 1;
     }
-
-    // OpenVINO runs its graphs in fp16 throughout, so vAi does too beside it.
-    const bool fp16Outputs = !strcmp(comparison, "openvino");
-
+    
     // clang-format off
     pi05::Net net({
         .device = device,
         .wDefaultDtype = Dtype::Fp16,
-        .oDefaultDtype = fp16Outputs ? Dtype::Fp16 : Dtype::Fp32,
+        .oDefaultDtype = Dtype::Fp16,
     }, modelCfg, {
         .numCameras = config.cameras,
         .actionChunk = config.actionChunk,
@@ -123,11 +120,8 @@ int main(int argc, char** argv)
     });
     // clang-format on
 
-    if (fp16Outputs)
-    {
-        net.prefillNet.selectDtypes<"fp16">();
-        net.decodeNet.selectDtypes<"fp16">();
-    }
+    net.prefillNet.selectDtypes<"fp16">();
+    net.decodeNet.selectDtypes<"fp16">();
 
     // Load weights
     loadWeights<"lerobot">(net);

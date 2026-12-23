@@ -58,9 +58,9 @@ The observation goes through Isaac-GR00T's own `Gr00tPolicy`: its processor for 
 (cd ~/Isaac-GR00T && uv run python $OLDPWD/benchmarks/gr00t17/scripts/export-openvino.py --isaac ~/Isaac-GR00T)
 ```
 
-- **The graphs.** Both are built from Isaac-GR00T's model and from the ONNX-friendly pieces of its TensorRT export (`scripts/deployment/trt/export_onnx_n1d7.py`): the ViT with its position and rotary tables baked and attention within each image, and the cross-K/V DiT with the per-step AdaLN tables of its optimized profile. The glue the TensorRT pipeline leaves to PyTorch is in the prefill graph, so a prediction moves no tensor through the host between graphs. That glue is the token embedding, the image scatter, the MRoPE positions and the VLLN.
+- **The graphs.** Both are built from Isaac-GR00T's model and from the ONNX-friendly pieces of its TensorRT export (`scripts/deployment/trt/export_onnx_n1d7.py`): the cross-K/V DiT with the per-step AdaLN tables of its optimized profile. The ViT runs the frames as a batch. The glue the TensorRT pipeline leaves to PyTorch is in the prefill graph, so a prediction moves no tensor through the host between graphs. That glue is the token embedding, the image scatter, the MRoPE positions and the VLLN.
 - **The checks.** Before anything is written, everything is compared in FP32. First the PyTorch modules against `Gr00tPolicy`'s own prediction on the same inputs. Then the converted models, on OpenVINO's CPU device, against the modules. The errors are recorded in `metadata.json`. `--skip-openvino-check` skips the second check, which compiles the FP32 models a second time.
-- **The prompt.** The prompt's layout is baked into the graphs, so the bench checks that vAi's tokenizer gives the same prompt as Isaac-GR00T's processor before it runs.
+- **The shapes.** The number of frames, their height and width, the prompt length and the action chunk are dynamic, so one bundle takes any of them: up to 1024 pixels a side, 4096 positions and 1024 actions, with a batch of 1. The graphs work the prompt's layout out from its image tokens. A bundle exported with static shapes still runs: its `config.txt` holds its shapes, where a dynamic one has 0.
 
 ## Building and running
 
@@ -84,6 +84,7 @@ Options:
 - `--comparison <name>` (vAi bench): the framework compared with, and so the configuration: `openvino` (default).
 - `--device <name>` (OpenVINO bench): another OpenVINO device, such as `GPU.1` or `CPU` (default `GPU`).
 - `--bundle <dir>` (OpenVINO bench): another bundle.
+- `--inferenceOnly`: time the prediction alone. The inputs are uploaded before it and the actions read back after it, both untimed.
 - `--showActions`: print the first five actions after the table.
 - `--atol N`, `--rtol N`: the accuracy tolerances (defaults `0.002` and `0.001`).
 
