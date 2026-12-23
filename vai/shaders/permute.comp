@@ -3,13 +3,8 @@
      O[k] = I[ inputFlat(k) ]   (rank-N axis permutation, output-driven gather)
 
  - I shape [D0 .. D(rank-1)]; O is the contiguous permuted tensor [E0 .. E(rank-1)].
- - Gather (not scatter): each thread owns one OUTPUT element and pulls from the
-   input, so no atomics are needed.
  - rank is a specialization constant, so the axis loop unrolls at pipeline build
    and each rank gets its own straight-line index chain.
- - O (dtypeO) and I (dtypeI) are fp32 or fp16, accessed through same-binding
-   buffer aliases. Dispatch (host): one thread per element, workgroups past the
-   x limit folded into y.
 =============================================================================*/
 #version 450
 #extension GL_GOOGLE_include_directive : require
@@ -22,12 +17,15 @@ layout(local_size_x = 64) in;
 layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
 layout(constant_id = SPEC_ID_DTYPE_I) const uint dtypeI = 0;  // I (input) dtype
 layout(constant_id = 0) const uint rank = 3;                  // tensor rank
+layout(constant_id = 1) const uint wideCopy = 0;
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };
 layout(set = 0, binding = 0) buffer O_BUF_F16 { float16_t bO_f16[]; };
+layout(set = 0, binding = 0) writeonly buffer O_BUF_4U32 { uvec4 bO_4u32[]; };
 //////////////////////////////////////////////////////////////////////////////
 layout(set = 0, binding = 1) buffer I_BUF_F32 { float bI_f32[]; };
 layout(set = 0, binding = 1) buffer I_BUF_F16 { float16_t bI_f16[]; };
+layout(set = 0, binding = 1) readonly buffer I_BUF_4U32 { uvec4 bI_4u32[]; };
 
 layout(push_constant, std430) uniform PushConstants {
     uint E[PERMUTE_MAX_RANK];   // output dims (contiguous: E[0] outer .. E[rank-1] inner)
@@ -61,5 +59,8 @@ void main()
     uint k = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     if (k >= total) return;
 
-    writeO(k, readI(inputFlat(k)));
+    if (wideCopy != 0u)
+        bO_4u32[k] = bI_4u32[inputFlat(k)];
+    else
+        writeO(k, readI(inputFlat(k)));
 }

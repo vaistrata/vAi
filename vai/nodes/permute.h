@@ -2,6 +2,7 @@
 #define VAI_NODES_PERMUTE_H
 
 #include "common.h"
+#include <stdexcept>
 
 namespace vai::node {
 
@@ -18,8 +19,6 @@ namespace vai::node {
   fold into one, so k (plus one when there are leading axes) is at most
   PERMUTE_MAX_RANK. When the permutation preserves memory order and the dtype is
   unchanged, the output aliases the input; otherwise it uses new contiguous storage.
-
-  The rank is a specialization constant, so the pool holds one pipeline per rank.
 =============================================================================*/
 class Permute : public vai::Node
 {
@@ -34,6 +33,7 @@ public:
     struct PipeParams {
         vai::Dtype iDtype = vai::Dtype::None;
         uint32_t rank = 0;
+        bool wideCopy = false;
 
         bool operator==(const PipeParams&) const = default;
     };
@@ -144,7 +144,12 @@ inline void Permute::prepare()
     const uint32_t rank = (uint32_t)axes_.size();
     VAI_ASSERT(rank <= PERMUTE_MAX_RANK);
 
-    const PipeParams p = { .iDtype = iDtype, .rank = rank };
+    const size_t innerBytes = inDims_.back() * bytesPerElement(iDtype);
+    const bool wideCopy = iDtype == oDtype && axes_.back() == rank - 1u && innerBytes != 0 && innerBytes % 16 == 0;
+    if (wideCopy)
+        inDims_.back() = uint32_t(innerBytes / 16);
+
+    const PipeParams p = { .iDtype = iDtype, .rank = rank, .wideCopy = wideCopy };
     if (!pipe || p != pipeParams)
     {
         pipeParams = p;
@@ -152,7 +157,8 @@ inline void Permute::prepare()
         pipe = pipelinePool().request("permute", {
             eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),                 // dtypeO
             eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),                 // dtypeI
-            eva::constant_id<0>(rank)                                  // rank
+            eva::constant_id<0>(rank),                                 // rank
+            eva::constant_id<1>(uint32_t(wideCopy))
         });
         // clang-format on
         if (!descSet)
@@ -217,7 +223,6 @@ inline void Permute::run(eva::CommandBuffer cmdBuff)
     }
     constants.total = total;
 
-    // One thread per element; workgroups past the x limit fold into y (permute.comp re-linearizes).
     constexpr uint32_t wgSize = 64;   // = local_size_x of permute
     const uint32_t groups = CEIL_DIV(total, wgSize);
     const uint32_t limX = device().maxComputeWorkGroupCount()[0];
