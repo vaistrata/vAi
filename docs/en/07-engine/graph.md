@@ -34,7 +34,7 @@ class NodeSlot {
     Node& parent_;                                     // Parent node
     std::vector<std::shared_ptr<const Edge>> edges_;   // Edges this slot is an end of
     Tensor value_;                                     // Current Tensor handle in the slot
-    bool transient_ = false;                           // Whether this recording filled value_
+    bool wasEmpty_ = false;                            // Whether it was empty before prepare()
 };
 ```
 
@@ -55,7 +55,7 @@ Slots are added with `addSlot(name)` in a `Node` subclass constructor. Adding a 
 
 `InputNode` has `in0` and `out0` slots, and `OutputNode` has only an `in0` slot.
 
-External inputs are assigned to the corresponding `InputNode`'s `in0` and passed to `out0` in `InputNode::prepare()`. Between ordinary nodes, output slot values propagate to connected input slots. `OutputNode::run()` moves the reached `in0` value to `cachedOutput_` and sets `reached_`.
+External inputs are assigned to the corresponding `InputNode`'s `in0` and passed to `out0` in `InputNode::prepare()`. Between ordinary nodes, output slot values propagate to connected input slots. `OutputNode::run()` moves the reached `in0` value to `cachedOutput_`. For an output the recording does not reach, `cachedOutput_` is empty.
 
 ### 3.2 `NodeSlot::connect()` and disconnection
 

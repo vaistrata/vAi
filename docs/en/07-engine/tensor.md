@@ -144,11 +144,11 @@ Determine the output Shape in Node::prepare()
   -> Return the buffer when the last reference is released
 ```
 
-A slot `prepare()` reserved gets its buffer with `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`. Right after a node's `run(cmd)` is recorded, the slots that recording filled are cleared, so a returned buffer can be handed again to a later node in the same recording.
+A new tensor `prepare()` puts in a slot gets its buffer with `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`. Right after a node's `run(cmd)` is recorded, the slots that recording filled are cleared, so a returned buffer can be handed again to a later node in the same recording.
 
 ### 6.4 Final outputs
 
-Before recording, the output `Tensor` passed by the user is put in the output slot connected to an output boundary, and `reserve()` checks it. If that `Tensor` has a Device buffer, the same Dtype, an Offset that meets the device's alignment, and enough space from that Offset, its `TensorData` is used as is. So passing the same output `Tensor` in repeated calls overwrites the result in the same buffer.
+Before recording, the output `Tensor` passed by the user is put in the `in0` of the `OutputNode`, and the output slot connected to it checks it before getting a new buffer. If that `Tensor` has a Device buffer, the same Dtype, an Offset that meets the device's alignment, and enough space from that Offset, its `TensorData` is used as is. So passing the same output `Tensor` in repeated calls overwrites the result in the same buffer.
 
 ```text
 OutputNode::run() keeps the result in cachedOutput_

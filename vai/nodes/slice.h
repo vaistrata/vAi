@@ -87,7 +87,7 @@ inline void Slice::prepare()
     skip = (startIdx == 0 && config_.count == axisSize && oDtype == iDtype);
     if (skip)
     {
-        forward("out0", inTen);
+        (*this)["out0"] = inTen;
         return;
     }
 
@@ -117,7 +117,7 @@ inline void Slice::prepare()
                 descSet = gVaiDestSetPool(pipe.descSetLayout(0));
         }
 
-        reserve("out0", outShape, oDtype);
+        (*this)["out0"] = Tensor(outShape, oDtype);
         return;
     }
 
@@ -129,9 +129,9 @@ inline void Slice::prepare()
 
     skip = (sliced.byteOffset() % device().minStorageBufferOffsetAlignment() == 0);
     if (skip)
-        forward("out0", std::move(sliced));
+        (*this)["out0"] = std::move(sliced);
     else
-        reserve("out0", outShape, inTen.dtype());
+        (*this)["out0"] = Tensor(outShape, inTen.dtype());
 }
 
 inline void Slice::run(eva::CommandBuffer cmdBuff)

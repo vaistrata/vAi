@@ -30,7 +30,7 @@ A model output's dtype is the second argument of `output(name, dtype)`, `Dtype::
 On the first call, the model collects the nodes reachable from the registered model inputs and determines their execution order.
 
 - If the graph has a cycle, an exception is thrown.
-- If two or more outputs are connected to one input slot and it is not a merge of Gate paths, an exception is thrown.
+- Two or more outputs may be connected to one input slot only where Gate paths merge. This is not checked.
 - There can be up to 64 Gates and up to 64 model inputs.
 
 **Finish creating nodes, registering model inputs and outputs, and connecting slots before the first call.** Once the execution order is determined, connection changes are not detected. `invalidateCommandBuffer()` only requests re-recording of GPU commands, so to change the graph structure, create a new model instance.

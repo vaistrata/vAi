@@ -99,7 +99,7 @@ inline void Decode::prepare()
     if (shape.size() == 4)
         outShape.push_back(batch);
     outShape.insert(outShape.end(), { n, 5u + config_.numClasses });
-    reserve("out0", outShape, oDtype);
+    (*this)["out0"] = vai::Tensor(outShape, oDtype);
 }
 
 inline void Decode::run(eva::CommandBuffer cmdBuff)

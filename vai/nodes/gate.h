@@ -8,7 +8,7 @@ namespace vai::node {
 /*=============================================================================
   Gate - conditional branch (no computation)
   Input : in0  [any shape]
-  Output: then [same shape], else [same shape] — both alias in0's buffer
+  Output: then [same shape], else [same shape] — the open one aliases in0's buffer
 
   One branch is recorded per command buffer. The engine drops every node that
   only the closed branch reaches, so those nodes neither prepare() nor run();
@@ -20,7 +20,7 @@ namespace vai::node {
   still gets its weights on the device.
 
   Two producers may share one input slot only where a gate's branches merge;
-  sortNodes() rejects any other fan-in. The branches need not agree on shape or
+  nothing checks for any other fan-in. The branches need not agree on shape or
   dtype: a flip re-records, so every recording derives the merge point and its
   downstream from whichever branch survived it.
 =============================================================================*/
@@ -50,11 +50,7 @@ public:
         ownedNet_->invalidateCommandBuffer();
     }
 
-    void prepare() override
-    {
-        forward("then", (*this)["in0"]);
-        forward("else", (*this)["in0"]);
-    }
+    void prepare() override { (*this)[open_ ? "then" : "else"] = (*this)["in0"]; }
 
     void run(eva::CommandBuffer) override {}
 };

@@ -156,9 +156,9 @@ inline void DeformableAttention::prepare()
     outElems_ = elementCount(outShape);
     paramsGroups_ = dispatchGroups(device(), rows_);
     sampleGroups_ = dispatchGroups(device(), outElems_);
-    reserve("locations", offsets.shape(), vai::Dtype::Fp32);
-    reserve("weights", logits.shape(), vai::Dtype::Fp32);
-    reserve("out0", outShape, vai::Dtype::Fp32);
+    (*this)["locations"] = vai::Tensor(offsets.shape(), vai::Dtype::Fp32);
+    (*this)["weights"] = vai::Tensor(logits.shape(), vai::Dtype::Fp32);
+    (*this)["out0"] = vai::Tensor(outShape, vai::Dtype::Fp32);
 }
 
 inline void DeformableAttention::run(eva::CommandBuffer cmd)

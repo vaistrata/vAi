@@ -199,8 +199,8 @@ inline void CacheManager::prepare()
 
     if (caching)
     {
-        forward("outK", (*this)["K_cache"]);
-        forward("outV", (*this)["V_cache"]);
+        (*this)["outK"] = (*this)["K_cache"];
+        (*this)["outV"] = (*this)["V_cache"];
     }
     else
     {
@@ -208,8 +208,8 @@ inline void CacheManager::prepare()
         std::vector<uint32_t> outShape = shape;
         outShape[shape.size() - 3] = config_.headFirst ? Hkv : Tkv_;
         outShape[shape.size() - 2] = config_.headFirst ? Tkv_ : Hkv;
-        reserve("outK", outShape, K.dtype());
-        reserve("outV", outShape, K.dtype());
+        (*this)["outK"] = Tensor(outShape, K.dtype());
+        (*this)["outV"] = Tensor(outShape, K.dtype());
     }
 
     // A borrowed start is mirrored into the end while the recording is made (the GPU idles then): the

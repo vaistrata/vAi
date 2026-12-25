@@ -84,7 +84,6 @@ using TensorRefDict = std::map<std::string, Tensor*>;
 class NodeSlot
 {
     friend class NeuralNet;
-    friend class Node;
 
     // from's value goes into to. Both end slots hold the edge.
     struct Edge
@@ -97,7 +96,7 @@ class NodeSlot
     std::vector<std::shared_ptr<const Edge>> edges_;
 
     Tensor value_;
-    bool transient_ = false;   // this inference put value_ here, until the node is done
+    bool wasEmpty_ = false;   // before prepare(): what it puts here lasts until the node is done
 
 public:
     explicit NodeSlot(Node* parent)
@@ -211,18 +210,6 @@ protected:
 
     void addSlot(const std::string& name) { slots_.try_emplace(name, this); }
 
-    // What prepare() does with its slots.
-    // A new result: the engine picks its buffer and takes it back after the inference.
-    void reserve(const std::string& name, const std::vector<uint32_t>& shape, Dtype dtype);
-
-    // A tensor that exists already, handed on without a new buffer.
-    void forward(const std::string& name, Tensor tensor)
-    {
-        NodeSlot& slot = slots_.at(name);
-        slot.value_ = std::move(tensor);
-        slot.transient_ = true;
-    }
-
 public:
     Node();
 
@@ -295,8 +282,7 @@ public:
 class OutputNode : public Node
 {
     friend class NeuralNet;
-    Tensor cachedOutput_;
-    bool reached_ = false;
+    Tensor cachedOutput_;   // empty: the last recording did not reach it
 
 public:
     OutputNode();
@@ -512,14 +498,11 @@ public:
         device_.queue() << cmdBuffer_ / timeline_(++submitCount_);
 
         for (auto& [name, node] : outputs_)
-            if (node.reached_)
+            if (node.cachedOutput_.validShape())
                 node.cachedOutput_.data_->lastSubmission_ = {this, submitCount_};
 
         for (auto& [name, dst] : outputs)
-        {
-            OutputNode& node = outputs_.at(name);
-            *dst = node.reached_ ? node.cachedOutput_ : Tensor{};
-        }
+            *dst = outputs_.at(name).cachedOutput_;
     }
 };
 

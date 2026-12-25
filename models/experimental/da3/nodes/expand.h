@@ -140,7 +140,7 @@ inline void Expand::prepare()
     skip_ = !anyRepeat && !config_.constantInput && iDtype == oDtype;
     if (skip_)
     {
-        forward("out0", inTen.reshape(outShape));
+        (*this)["out0"] = inTen.reshape(outShape);
         return;
     }
 
@@ -159,7 +159,7 @@ inline void Expand::prepare()
             descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));
     }
 
-    reserve("out0", outShape, oDtype);
+    (*this)["out0"] = vai::Tensor(outShape, oDtype);
 }
 
 inline void Expand::run(eva::CommandBuffer cmdBuff)

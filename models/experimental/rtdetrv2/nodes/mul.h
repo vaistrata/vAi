@@ -110,7 +110,7 @@ inline void Mul::prepare()
         cachedStrides_ = std::move(strideData);
     }
 
-    reserve("out0", outShape, oDtype);
+    (*this)["out0"] = vai::Tensor(outShape, oDtype);
 }
 
 inline void Mul::run(eva::CommandBuffer cmdBuff)

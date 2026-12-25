@@ -73,7 +73,7 @@ Weights are transferred in chunks, and the transfer is complete when the functio
 
 `prepareOutputs()` checks the requested output pointers for null, compares the requested output list with the previous call, and compares the output tensor's storage with the cached output storage. If they differ, re-recording is marked.
 
-If re-recording is marked, the output slots of the nodes that produce final outputs are given the buffers the caller provided. Without a provided buffer, the slot is cleared. The full list of compared values and explicit invalidation paths is in [Conditions for re-recording commands](#32-conditions-for-re-recording-commands).
+If re-recording is marked, the cached outputs are cleared, and the caller's output tensor is put in the `in0` of the `OutputNode` of each requested output. The full list of compared values and explicit invalidation paths is in [Conditions for re-recording commands](#32-conditions-for-re-recording-commands).
 
 ### 2.7 GPU command recording
 
@@ -88,7 +88,7 @@ It traverses the sorted nodes and performs the following for each node needed on
 
 This process connects tensor handles and records commands. Actual GPU computation happens after the recording is submitted. Buffer allocation and passing for intermediate tensors are described in [Intermediate results](tensor.md#63-intermediate-results). The conditions for sharing a user-provided output buffer are in [Final outputs](tensor.md#64-final-outputs).
 
-A slot keeps one tensor (`value_`) and a flag for whether this recording filled it (`transient_`). The flag is set for what `reserve()` and `forward()` put in and for what a preceding node passed on. After each node's turn, the slots with the flag set and the connected output slots are cleared. This also applies to nodes excluded from the execution path. Final outputs remain as separate references in `OutputNode::cachedOutput_`. Reuse of intermediate buffers returned when slot references are cleared is covered in [Return and reuse](tensor.md#7-return-and-reuse).
+A slot keeps one tensor (`value_`) and a flag for whether it was empty before `prepare()` (`wasEmpty_`). After each node's turn, the slots with the flag set and the input slots connected to a preceding node are cleared. This also applies to nodes excluded from the execution path. Final outputs remain as separate references in `OutputNode::cachedOutput_`. Reuse of intermediate buffers returned when slot references are cleared is covered in [Return and reuse](tensor.md#7-return-and-reuse).
 
 ### 2.8 Submitting commands to the GPU queue
 

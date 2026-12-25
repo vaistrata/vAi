@@ -155,20 +155,20 @@ inline void Activation::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    config_.inPlace ? forward("out0", inTen) : reserve("out0", inTen.shape(), oDtype);
+    (*this)["out0"] = config_.inPlace ? inTen : Tensor(inTen.shape(), oDtype);
 }
 ```
 
-`(*this)["in0"]` reads the input, and `reserve()` sets the shape and dtype of `out0`. The engine assigns GPU buffers to the reserved slots and then calls `run()`, so the new output's buffer is used in `run()`.
+`(*this)["in0"]` reads the input, and the output shape and dtype are assigned to `out0`. The engine assigns GPU buffers to output and temporary tensors and then calls `run()`, so the new output's buffer is used in `run()`.
 
-`prepare()` fills slots with one of two functions.
+`prepare()` assigns one of these to a slot.
 
-| Function | When to use it |
+| Assigned value | When to use it |
 |---|---|
-| `reserve(name, shape, dtype)` | New outputs and workspaces. The engine assigns the buffer |
-| `forward(name, tensor)` | Passing on an existing tensor, as is or with a different shape or offset |
+| `Tensor(shape, dtype)` | New outputs and workspaces. The engine assigns the buffer |
+| An existing tensor | Passing it on, as is or with a different shape or offset |
 
-To replace a weight with a rearranged one, assign it, as in `(*this)["weight"] = packed`. An assigned value remains after recording.
+A slot that was empty before `prepare()` is cleared after that node is recorded. A slot that held a value keeps it, so a weight is also replaced with a rearranged one by assigning, as in `(*this)["weight"] = packed`.
 
 A pipeline is a GPU execution object that combines a kernel with its specialization settings. Pass the kernel name and specialization constants to `pipelinePool().request()`. The pool reuses pipelines for identical requests. The kernel name is the file name without the extension. For example, request `activation.comp` as `"activation"`. This form looks up kernels included in vAi. For a kernel you wrote yourself, also pass the folder containing the compiled `.spv` file as the first argument (`pipelinePool().request(folder, "kernel name", {...})`).
 
@@ -292,7 +292,7 @@ const float* result = y.getData<float>();
 
 ### 6.1 Weights, caches, and conditional slots
 
-The shape and dtype of a `Tensor` kept between recordings (weights, caches) are set in the constructor or weight loader. Before the first `prepare()`, the engine assigns GPU buffers and uploads values from the CPU. A cache that requires initial values is filled with them before use. What `reserve()` and `forward()` put in a slot is cleared after that node is recorded, so a cache that must be created in `prepare()` is held in a node member and passed with `forward()` on every `prepare()`.
+The shape and dtype of a `Tensor` kept between recordings (weights, caches) are set in the constructor or weight loader. Before the first `prepare()`, the engine assigns GPU buffers and uploads values from the CPU. A cache that requires initial values is filled with them before use. A value `prepare()` puts in an empty slot is cleared after that node is recorded, so a cache that must be created in `prepare()` is held in a node member and put in the slot on every `prepare()`.
 
 Only the slots needed for a configuration can be registered. The following code is taken from the constructor of `CacheManager`. It registers the cache slots only when a cache is used (`kvCacheSize > 0`), and creates those `Tensor` objects directly in the constructor.
 

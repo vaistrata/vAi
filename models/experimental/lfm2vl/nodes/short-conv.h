@@ -105,7 +105,7 @@ inline void ShortConv::prepare()
             descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));
     }
 
-    reserve("out0", { inTen.shape()[0], config_.channels }, oDtype);
+    (*this)["out0"] = vai::Tensor({ inTen.shape()[0], config_.channels }, oDtype);
 }
 
 inline void ShortConv::run(eva::CommandBuffer cmdBuff)

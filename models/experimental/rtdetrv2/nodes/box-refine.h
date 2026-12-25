@@ -40,7 +40,7 @@ inline void BoxRefine::prepare()
     VAI_ASSERT(
         boxes.dtype() == vai::Dtype::Fp32 && delta.dtype() == boxes.dtype() && delta.shape() == boxes.shape() &&
         boxes.isShapeOf(-1, 4));
-    reserve("out0", boxes.shape(), vai::Dtype::Fp32);
+    (*this)["out0"] = vai::Tensor(boxes.shape(), vai::Dtype::Fp32);
 }
 
 inline void BoxRefine::run(eva::CommandBuffer cmdBuff)

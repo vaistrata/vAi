@@ -34,7 +34,7 @@ class NodeSlot {
     Node& parent_;                                     // 소속 노드
     std::vector<std::shared_ptr<const Edge>> edges_;   // 이 슬롯이 끝점인 간선
     Tensor value_;                                     // 슬롯의 현재 Tensor 핸들
-    bool transient_ = false;                           // 이번 기록이 value_를 채웠는지
+    bool wasEmpty_ = false;                            // prepare() 전에 비어 있었는지
 };
 ```
 
@@ -55,7 +55,7 @@ class NodeSlot {
 
 `InputNode`에는 `in0`과 `out0` 슬롯이 있고, `OutputNode`에는 `in0` 슬롯만 있습니다.
 
-외부 입력은 해당 `InputNode`의 `in0`에 대입되고, `InputNode::prepare()`에서 `out0`으로 전달됩니다. 일반 노드 사이에서는 출력 슬롯의 값이 연결된 입력 슬롯으로 전파됩니다. `OutputNode::run()`은 도달한 `in0` 값을 `cachedOutput_`에 옮기고 `reached_`를 표시합니다.
+외부 입력은 해당 `InputNode`의 `in0`에 대입되고, `InputNode::prepare()`에서 `out0`으로 전달됩니다. 일반 노드 사이에서는 출력 슬롯의 값이 연결된 입력 슬롯으로 전파됩니다. `OutputNode::run()`은 도달한 `in0` 값을 `cachedOutput_`에 옮깁니다. 기록이 도달하지 않은 출력은 `cachedOutput_`이 비어 있습니다.
 
 ### 3.2 `NodeSlot::connect()`와 해제
 

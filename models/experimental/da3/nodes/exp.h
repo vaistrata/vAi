@@ -76,7 +76,7 @@ inline void Exp::prepare()
             descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));
     }
 
-    reserve("out0", inTen.shape(), oDtype);
+    (*this)["out0"] = vai::Tensor(inTen.shape(), oDtype);
 }
 
 inline void Exp::run(eva::CommandBuffer cmdBuff)

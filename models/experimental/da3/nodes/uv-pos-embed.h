@@ -75,7 +75,7 @@ inline void UvPosEmbed::prepare()
     VAI_ASSERT(inTen.validShape() && inTen.shape().size() >= 3);
     VAI_ASSERT(inTen.shape()[inTen.shape().size() - 3] == config_.channels);
 
-    forward("out0", inTen);
+    (*this)["out0"] = inTen;
 
     const PipeParams p = {
         .oDtype = inTen.dtype(),

@@ -155,20 +155,20 @@ inline void Activation::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    config_.inPlace ? forward("out0", inTen) : reserve("out0", inTen.shape(), oDtype);
+    (*this)["out0"] = config_.inPlace ? inTen : Tensor(inTen.shape(), oDtype);
 }
 ```
 
-`(*this)["in0"]`으로 입력을 읽고, `reserve()`로 `out0`의 형상과 dtype을 정합니다. 엔진은 예약한 슬롯에 GPU 버퍼를 배정한 뒤 `run()`을 호출하므로 새 출력의 버퍼는 `run()`에서 사용합니다.
+`(*this)["in0"]`으로 입력을 읽고, `out0`에 출력 형상과 dtype을 지정합니다. 엔진은 출력과 임시 텐서에 GPU 버퍼를 배정한 뒤 `run()`을 호출하므로 새 출력의 버퍼는 `run()`에서 사용합니다.
 
-`prepare()`는 다음 두 함수로 슬롯을 채웁니다.
+`prepare()`는 슬롯에 다음 값을 대입합니다.
 
-| 함수 | 쓰는 경우 |
+| 대입하는 값 | 쓰는 경우 |
 |---|---|
-| `reserve(이름, 형상, dtype)` | 새 출력과 작업 공간. 버퍼는 엔진이 배정합니다 |
-| `forward(이름, 텐서)` | 이미 있는 텐서를 그대로, 또는 형상이나 오프셋만 바꿔 넘길 때 |
+| `Tensor(형상, dtype)` | 새 출력과 작업 공간. 버퍼는 엔진이 배정합니다 |
+| 이미 있는 텐서 | 그대로, 또는 형상이나 오프셋만 바꿔 넘길 때 |
 
-가중치를 재배치한 것으로 바꿀 때는 `(*this)["weight"] = packed`처럼 대입합니다. 대입한 값은 기록 뒤에도 남습니다.
+`prepare()` 전에 비어 있던 슬롯은 그 노드의 기록 뒤 비워집니다. 값이 있던 슬롯은 남으므로, 가중치를 재배치한 것으로 바꿀 때도 `(*this)["weight"] = packed`처럼 대입합니다.
 
 파이프라인은 커널과 특수화 설정을 묶은 GPU 실행 객체입니다. `pipelinePool().request()`에 커널 이름과 특수화 상수를 전달합니다. 같은 요청의 파이프라인은 풀에서 재사용합니다. 커널 이름은 확장자를 뺀 파일 이름입니다. 예를 들어 `activation.comp`는 `"activation"`으로 요청합니다. 이 형태는 vAi에 포함된 커널을 찾습니다. 직접 작성한 커널은 컴파일된 `.spv` 파일이 있는 폴더를 첫 인자로 함께 넘깁니다(`pipelinePool().request(폴더, "커널 이름", {...})`).
 
@@ -292,7 +292,7 @@ const float* result = y.getData<float>();
 
 ### 6.1 가중치, 캐시와 조건부 슬롯
 
-기록 사이에 유지할 `Tensor`(가중치, 캐시)는 생성자나 가중치 로더에서 형상과 dtype을 정합니다. 엔진은 첫 `prepare()` 전에 GPU 버퍼를 배정하고 CPU에 있는 값을 업로드합니다. 초기값이 필요한 캐시는 사용 전에 그 값을 채웁니다. `reserve()`와 `forward()`로 슬롯에 넣은 값은 그 노드의 기록 뒤 비워지므로, `prepare()`에서 만들어야 하는 캐시는 노드 멤버에 두고 `prepare()`마다 `forward()`로 넘깁니다.
+기록 사이에 유지할 `Tensor`(가중치, 캐시)는 생성자나 가중치 로더에서 형상과 dtype을 정합니다. 엔진은 첫 `prepare()` 전에 GPU 버퍼를 배정하고 CPU에 있는 값을 업로드합니다. 초기값이 필요한 캐시는 사용 전에 그 값을 채웁니다. `prepare()`가 빈 슬롯에 넣은 값은 그 노드의 기록 뒤 비워지므로, `prepare()`에서 만들어야 하는 캐시는 노드 멤버에 두고 `prepare()`마다 슬롯에 넣습니다.
 
 설정에 따라 필요한 슬롯만 등록할 수 있습니다. 다음은 `CacheManager`의 생성자에서 발췌한 코드입니다. 캐시를 쓸 때(`kvCacheSize > 0`)만 캐시 슬롯을 등록하고, 그 `Tensor`를 생성자에서 직접 만듭니다.
 

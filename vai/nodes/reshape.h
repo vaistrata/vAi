@@ -76,7 +76,7 @@ inline void Reshape::prepare()
     else
         VAI_ASSERT(product == count);
 
-    forward("out0", inTensor.reshape(dims));
+    (*this)["out0"] = inTensor.reshape(dims);
 }
 
 }   // namespace vai::node

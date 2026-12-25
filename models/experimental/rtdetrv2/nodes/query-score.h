@@ -36,7 +36,7 @@ inline void QueryScore::prepare()
 {
     const auto& logits = (*this)["in0"];
     VAI_ASSERT(logits.isShapeOf(-1, -1) && logits.dtype() == vai::Dtype::Fp32);
-    reserve("out0", { logits.shape()[0] }, vai::Dtype::Fp32);
+    (*this)["out0"] = vai::Tensor({ logits.shape()[0] }, vai::Dtype::Fp32);
 }
 
 inline void QueryScore::run(eva::CommandBuffer cmdBuff)

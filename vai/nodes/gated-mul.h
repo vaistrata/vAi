@@ -80,7 +80,7 @@ inline void GatedMul::prepare()
 
     std::vector<uint32_t> outShape = inTen.shape();
     outShape.back() /= 2;
-    reserve("out0", outShape, oDtype);
+    (*this)["out0"] = Tensor(outShape, oDtype);
 }
 
 inline void GatedMul::run(eva::CommandBuffer cmdBuff)

@@ -86,7 +86,7 @@ inline void PixelUnshuffle::prepare()
 
     const uint32_t f = config_.factor;
     const uint32_t outTokens = (config_.gridH / f) * (config_.gridW / f);
-    reserve("out0", { outTokens, f * f * config_.channels }, oDtype);
+    (*this)["out0"] = vai::Tensor({ outTokens, f * f * config_.channels }, oDtype);
 }
 
 inline void PixelUnshuffle::run(eva::CommandBuffer cmdBuff)

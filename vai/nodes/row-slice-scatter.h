@@ -60,7 +60,7 @@ inline void RowSliceScatter::prepare()
     passthrough_ = !src.validShape();
     if (passthrough_)
     {
-        forward("out0", dst);
+        (*this)["out0"] = dst;
         return;
     }
 
@@ -79,7 +79,7 @@ inline void RowSliceScatter::prepare()
     for (uint32_t start : rowStarts_)
         VAI_ASSERT(start + S <= dstShape[0]);
 
-    reserve("out0", dstShape, dst.dtype());
+    (*this)["out0"] = Tensor(dstShape, dst.dtype());
 }
 
 inline void RowSliceScatter::run(eva::CommandBuffer cmdBuff)

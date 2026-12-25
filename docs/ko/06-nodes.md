@@ -557,7 +557,7 @@ conditional branch (no computation)
 **시그니처**
 
 - 입력: in0 [any shape]
-- 출력: then [same shape], else [same shape] — both alias in0's buffer
+- 출력: then [same shape], else [same shape] — the open one aliases in0's buffer
 
 **슬롯**
 
@@ -579,7 +579,7 @@ by uploadModelParams(), which ignores gates — a branch closed on the first for
 still gets its weights on the device.
 
 Two producers may share one input slot only where a gate's branches merge;
-sortNodes() rejects any other fan-in. The branches need not agree on shape or
+nothing checks for any other fan-in. The branches need not agree on shape or
 dtype: a flip re-records, so every recording derives the merge point and its
 downstream from whichever branch survived it.
 

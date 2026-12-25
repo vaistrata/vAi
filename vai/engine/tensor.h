@@ -146,7 +146,6 @@ public:
 class Tensor
 {
     friend class NeuralNet;
-    friend class Node;
     friend Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype);
     friend Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targetDtype);
     friend Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype);

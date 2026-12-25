@@ -308,7 +308,7 @@ void NeuralNet::prepareInputs(const TensorDict& inputs)
     }
 }
 
-// Leaves each slot a net output reads holding the caller's buffer, or nothing.
+// Before a recording, puts the caller's tensors in the net outputs, for their producers to write in.
 void NeuralNet::prepareOutputs(const TensorRefDict& outputs)
 {
     std::vector<OutputNode*> requested;
@@ -331,16 +331,10 @@ void NeuralNet::prepareOutputs(const TensorRefDict& outputs)
         return;
 
     for (auto& [name, node] : outputs_)
-    {
-        node.reached_ = false;
-        for (NodeSlot* producer : node.slot("in0").fromSlots())
-            producer->value_ = Tensor();
-    }
+        node.cachedOutput_ = Tensor();
 
     for (auto& [name, dst] : outputs)
-        if (dst->gpuBufferBound())
-            for (NodeSlot* producer : outputs_.at(name).slot("in0").fromSlots())
-                producer->value_ = *dst;
+        outputs_.at(name)["in0"] = *dst;
 }
 
 void NeuralNet::sortNodes()
@@ -471,20 +465,6 @@ static bool fitsBuffer(const Tensor& buf, const Tensor& want, size_t alignment)
            buf.byteOffset() + want.numBytes() <= buf.buffer().buffer.size();
 }
 
-void Node::reserve(const std::string& name, const std::vector<uint32_t>& shape, Dtype dtype)
-{
-    NodeSlot& slot = slots_.at(name);
-    Tensor want(shape, dtype);
-    // A net output's slot already holds the caller's buffer.
-    if (fitsBuffer(slot.value_, want, device().minStorageBufferOffsetAlignment()))
-    {
-        want.data_ = slot.value_.data_;
-        want.baseOffset_ = slot.value_.baseOffset_;
-    }
-    slot.value_ = std::move(want);
-    slot.transient_ = true;
-}
-
 void NeuralNet::recordCommands()
 {
     sync();
@@ -500,18 +480,31 @@ void NeuralNet::recordCommands()
 
         if (controller_->hasNeedsFed(nodeIdx))
         {
+            for (auto& [name, slot] : node->slots_)
+                slot.wasEmpty_ = !slot.value_.data_;
+
             // prepare() validates inputs and determines tensors needed by this recording.
             node->prepare();
 
             for (auto& [name, slot] : node->slots_)
             {
-                // A slot the node put nothing in passes nothing on.
-                if (!slot.transient_)
-                    continue;
-
                 Tensor& tensor = slot.value_;
 
-                if (tensor.validShape() && !tensor.gpuBufferBound())
+                // Passing on an empty tensor would drop the caller's buffer a net output holds.
+                if (!tensor.validShape())
+                    continue;
+
+                // A net output may hold the caller's buffer.
+                if (!tensor.gpuBufferBound())
+                    for (NodeSlot* connected : slot.toSlots())
+                        if (fitsBuffer(connected->value_, tensor, device_.minStorageBufferOffsetAlignment()))
+                        {
+                            tensor.data_ = connected->value_.data_;
+                            tensor.baseOffset_ = connected->value_.baseOffset_;
+                            break;
+                        }
+
+                if (!tensor.gpuBufferBound())
                 {
                     const size_t byteSize = tensor.numBytes();
 
@@ -527,10 +520,7 @@ void NeuralNet::recordCommands()
                 }
 
                 for (NodeSlot* connected : slot.toSlots())
-                {
                     connected->value_ = tensor;
-                    connected->transient_ = true;
-                }
             }
 
             const bool profileTarget = profiler_->isTagged(node);
@@ -543,9 +533,9 @@ void NeuralNet::recordCommands()
                 profiler_->endNode(cmdBuffer_);
         }
 
-        // Buffers this node no longer needs go back here, a caller's that it left unused included.
+        // Buffers this node no longer needs go back here.
         for (auto& [name, slot] : node->slots_)
-            if (std::exchange(slot.transient_, false) || !slot.toSlots().empty())
+            if (std::exchange(slot.wasEmpty_, false) || !slot.fromSlots().empty())
                 slot.value_ = Tensor();
     }
 
@@ -583,7 +573,7 @@ InputNode::InputNode()
 
 void InputNode::prepare()
 {
-    forward("out0", (*this)["in0"]);   // Consumers read directly from the input buffer.
+    (*this)["out0"] = (*this)["in0"];   // Consumers read directly from the input buffer.
 }
 
 
@@ -602,7 +592,6 @@ void OutputNode::run(eva::CommandBuffer)
 {
     // Preserve the graph output before slot tensors are cleared after recording.
     cachedOutput_ = std::move((*this)["in0"]);
-    reached_ = true;
 }
 
 
