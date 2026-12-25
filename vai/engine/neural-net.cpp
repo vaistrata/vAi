@@ -217,8 +217,19 @@ void NeuralNet::sync()
     profiler_->collect();   // the timestamps are valid only now
 }
 
-void NeuralNet::prepareInputs()
+// Leaves each InputNode holding what this call gives it, on the device, or nothing.
+void NeuralNet::prepareInputs(const TensorDict& inputs)
 {
+    // The GPU may still be reading a buffer let go here: an upload into it waits by its barrier,
+    // and a recording that takes it waits by sync().
+    for (auto& [name, node] : inputs_)
+        node["in0"] = Tensor();
+    for (const auto& [name, tensor] : inputs)
+    {
+        VAI_ASSERT(tensor.validShape());
+        inputs_.at(name)["in0"] = tensor;
+    }
+
     const uint64_t gen = submitCount_ + 1;
 
     const uint64_t completed = timeline_.value();
@@ -227,9 +238,11 @@ void NeuralNet::prepareInputs()
     eva::CommandBuffer uploadCmd = uploadCmds_[gen % detail::kInputUploadRing];
     std::vector<PooledBuffer> staging;
 
-    for (InputNode* node : activeInputs_)
+    for (auto& [name, node] : inputs_)
     {
-        Tensor& in = (*node)["in0"];
+        Tensor& in = node["in0"];
+        if (!in.validShape())
+            continue;
 
         const bool bound = in.gpuBufferBound();
         const bool data  = in.hasHostData() && !in.hostUploaded() && !in.lastSubmission().second;
@@ -278,6 +291,56 @@ void NeuralNet::prepareInputs()
         uploadCmd.end().submit();
         pendingStaging_.emplace(gen, std::move(staging));
     }
+
+    for (auto& [name, node] : inputs_)
+    {
+        const Tensor& in = node["in0"];
+        const eva::Buffer buffer = in.validShape() ? in.buffer().buffer : eva::Buffer();
+        if (node.recordedShape_ != in.shape() ||
+            node.recordedInputBuffer_ != buffer ||
+            node.recordedInputBaseOffset_ != in.baseOffset())
+        {
+            node.recordedShape_ = in.shape();
+            node.recordedInputBuffer_ = buffer;
+            node.recordedInputBaseOffset_ = in.baseOffset();
+            needToRerecordCommands_ = true;
+        }
+    }
+}
+
+// Leaves each slot a net output reads holding the caller's buffer, or nothing.
+void NeuralNet::prepareOutputs(const TensorRefDict& outputs)
+{
+    std::vector<OutputNode*> requested;
+    for (auto& [name, dst] : outputs)
+    {
+        VAI_ASSERT(dst);
+        requested.push_back(&outputs_.at(name));
+        const Tensor& cached = requested.back()->cachedOutput_;
+        if (dst->data_ != cached.data_ || dst->baseOffset() != cached.baseOffset())
+            needToRerecordCommands_ = true;
+    }
+
+    if (requested != requestedOutputs_)
+    {
+        requestedOutputs_ = std::move(requested);
+        needToRerecordCommands_ = true;
+    }
+
+    if (!needToRerecordCommands_)
+        return;
+
+    for (auto& [name, node] : outputs_)
+    {
+        node.reached_ = false;
+        for (NodeSlot* producer : node.slot("in0").fromSlots())
+            producer->value_ = Tensor();
+    }
+
+    for (auto& [name, dst] : outputs)
+        if (dst->gpuBufferBound())
+            for (NodeSlot* producer : outputs_.at(name).slot("in0").fromSlots())
+                producer->value_ = *dst;
 }
 
 void NeuralNet::sortNodes()
@@ -294,6 +357,7 @@ void NeuralNet::sortNodes()
 
         for (auto& [name, slot] : node.slots_)
         {
+            VAI_ASSERT((slot.toSlots().empty() || !slot.value_.validShape()) && "an output slot was given a tensor");
             for (NodeSlot* connected : slot.toSlots())
             {
                 Node& nextNode = connected->parent_;
@@ -399,111 +463,90 @@ void NeuralNet::uploadModelParams()
     }
 }
 
-void NeuralNet::recordCommands(const TensorRefDict& outputs)
+// Whether a result shaped as want can be written where buf starts.
+static bool fitsBuffer(const Tensor& buf, const Tensor& want, size_t alignment)
+{
+    return buf.gpuBufferBound() && buf.dtype() == want.dtype() &&
+           (buf.baseOffset() == 0 || !isQuantized(buf.dtype())) && buf.byteOffset() % alignment == 0 &&
+           buf.byteOffset() + want.numBytes() <= buf.buffer().buffer.size();
+}
+
+void Node::reserve(const std::string& name, const std::vector<uint32_t>& shape, Dtype dtype)
+{
+    NodeSlot& slot = slots_.at(name);
+    Tensor want(shape, dtype);
+    // A net output's slot already holds the caller's buffer.
+    if (fitsBuffer(slot.value_, want, device().minStorageBufferOffsetAlignment()))
+    {
+        want.data_ = slot.value_.data_;
+        want.baseOffset_ = slot.value_.baseOffset_;
+    }
+    slot.value_ = std::move(want);
+    slot.transient_ = true;
+}
+
+void NeuralNet::recordCommands()
 {
     sync();
 
-    // A net input this recording leaves out lets go of the tensor an earlier call gave it.
-    for (auto& [name, input] : inputs_)
-        if (std::ranges::find(activeInputs_, &input) == activeInputs_.end())
-            input["in0"] = Tensor();
-
-    std::map<const NodeSlot*, Tensor*> destinations;
-    for (auto& [name, dst] : outputs)
-    {
-        const NodeSlot& in = outputs_.at(name).slot("in0");
-        for (NodeSlot* producer : in.fromSlots())
-            destinations[producer] = dst;
-    }
-
-    controller_->beginRecord(activeInputs_);
-
-    for (auto& [name, node] : outputs_)
-        node.reached_ = false;
+    controller_->beginRecord();
 
     cmdBuffer_.begin(eva::COMMAND_BUFFER_USAGE::SIMULTANEOUS_USE);
     profiler_->beginRecord(cmdBuffer_);
 
-    // Which of a node's slots were empty before its prepare(), by slot order.
-    std::vector<bool> wasEmpty;
-
     for (size_t nodeIdx = 0; nodeIdx < sortedNodes_.size(); ++nodeIdx)
     {
-        // A node left out releases the inputs earlier producers filled.
-        if (!controller_->hasNeedsFed(nodeIdx))
-        {
-            for (auto& [name, slot] : sortedNodes_[nodeIdx]->slots_)
-                if (!slot.fromSlots().empty())
-                    slot.getValueRef() = Tensor();
-            continue;
-        }
-
         Node* node = sortedNodes_[nodeIdx];
-        const bool profileTarget = profiler_->isTagged(node);
 
-        wasEmpty.assign(node->slots_.size(), false);
-        size_t slotIdx = 0;
-        for (auto& [name, slot] : node->slots_)
-            wasEmpty[slotIdx++] = !slot.getValueRef().data_;
-
-        // prepare() validates inputs and determines tensors needed by this recording.
-        node->prepare();
-
-        for (auto& [name, slot] : node->slots_)
+        if (controller_->hasNeedsFed(nodeIdx))
         {
-            Tensor& tensor = slot.getValueRef();
+            // prepare() validates inputs and determines tensors needed by this recording.
+            node->prepare();
 
-            // A slot left unused this time (an input a gate cut, a split-K partial) has no shape.
-            if (tensor.validShape())
+            for (auto& [name, slot] : node->slots_)
             {
-                // Loader values, filled inputs and views prepare() made are bound already.
-                if (!tensor.gpuBufferBound())
+                // A slot the node put nothing in passes nothing on.
+                if (!slot.transient_)
+                    continue;
+
+                Tensor& tensor = slot.value_;
+
+                if (tensor.validShape() && !tensor.gpuBufferBound())
                 {
-                    size_t byteSize = tensor.numBytes();
+                    const size_t byteSize = tensor.numBytes();
 
-                    auto dstIt = destinations.find(&slot);
-                    Tensor* dst = (dstIt == destinations.end()) ? nullptr : dstIt->second;
+                    tensor.bindBuffer(bufferPool_->requestBuffer(
+                        eva::BUFFER_USAGE::STORAGE_BUFFER
+                        | eva::BUFFER_USAGE::TRANSFER_SRC // TODO: only needed for final output tensors, so we should remove for general case.
+                        | eva::BUFFER_USAGE::TRANSFER_DST // Keep this allocation in the same buffer-pool cache group as transfer destinations.
+                        ,
+                        eva::MEMORY_PROPERTY::DEVICE_LOCAL,
+                        byteSize,
+                        byteSize * 2.5f
+                    ));
+                }
 
-                    if (dst && dst->gpuBufferBound() && dst->dtype() == tensor.dtype() &&
-                        (dst->baseOffset() == 0 || !isQuantized(dst->dtype())) &&
-                        dst->byteOffset() % device_.minStorageBufferOffsetAlignment() == 0 &&
-                        dst->byteOffset() + byteSize <= dst->buffer().buffer.size())
-                    {
-                        tensor.data_ = dst->data_;
-                        tensor.baseOffset_ = dst->baseOffset_;
-                    }
-                    else
-                        tensor.bindBuffer(bufferPool_->requestBuffer(
-                            eva::BUFFER_USAGE::STORAGE_BUFFER
-                            | eva::BUFFER_USAGE::TRANSFER_SRC // TODO: only needed for final output tensors, so we should remove for general case.
-                            | eva::BUFFER_USAGE::TRANSFER_DST // Keep this allocation in the same buffer-pool cache group as transfer destinations.
-                            ,
-                            eva::MEMORY_PROPERTY::DEVICE_LOCAL,
-                            byteSize,
-                            byteSize * 2.5f
-                        ));
+                for (NodeSlot* connected : slot.toSlots())
+                {
+                    connected->value_ = tensor;
+                    connected->transient_ = true;
                 }
             }
 
-            for (NodeSlot* connected : slot.toSlots())
-                connected->getValueRef() = tensor;
+            const bool profileTarget = profiler_->isTagged(node);
+            if (profileTarget)
+                profiler_->beginNode(cmdBuffer_, node);
+
+            node->run(cmdBuffer_);
+
+            if (profileTarget)
+                profiler_->endNode(cmdBuffer_);
         }
 
-
-        if (profileTarget)
-            profiler_->beginNode(cmdBuffer_, node);
-
-        node->run(cmdBuffer_);
-
-        if (profileTarget)
-            profiler_->endNode(cmdBuffer_);
-
-        // Release what this recording filled so its pooled buffers can be reused:
-        // what prepare() put in an empty slot, and the inputs producers filled.
-        slotIdx = 0;
+        // Buffers this node no longer needs go back here, a caller's that it left unused included.
         for (auto& [name, slot] : node->slots_)
-            if (wasEmpty[slotIdx++] || !slot.fromSlots().empty())
-                slot.getValueRef() = Tensor();
+            if (std::exchange(slot.transient_, false) || !slot.toSlots().empty())
+                slot.value_ = Tensor();
     }
 
     profiler_->endRecord(cmdBuffer_);
@@ -540,13 +583,7 @@ InputNode::InputNode()
 
 void InputNode::prepare()
 {
-    Tensor& in = (*this)["in0"];
-    (*this)["out0"] = in;   // Consumers read directly from the input buffer.
-
-    // operator() re-records when any of these recorded bindings changes.
-    recordedShape_ = in.shape();
-    recordedInputBuffer_ = in.buffer().buffer;
-    recordedInputBaseOffset_ = in.baseOffset();
+    forward("out0", (*this)["in0"]);   // Consumers read directly from the input buffer.
 }
 
 

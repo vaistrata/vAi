@@ -34,6 +34,7 @@ class NodeSlot {
     Node& parent_;                                     // Parent node
     std::vector<std::shared_ptr<const Edge>> edges_;   // Edges this slot is an end of
     Tensor value_;                                     // Current Tensor handle in the slot
+    bool transient_ = false;                           // Whether this recording filled value_
 };
 ```
 
@@ -103,7 +104,7 @@ The sorted list contains every node reachable from the model inputs. Which of th
 
 `GraphController::build()` reads the sorted graph and computes the Gate branches that reach each node and the **minimal combinations of active inputs** needed to execute it. There can be up to 64 Gates and up to 64 input boundaries.
 
-When recording a command buffer, `beginRecord(activeInputs)` incorporates each Gate's current `isOpen()` state and the inputs supplied for this call. `prepare()` and `run(cmd)` are called for a node only when `hasNeedsFed(nodeIdx)` is `true`.
+When recording a command buffer, `beginRecord()` incorporates each Gate's current `isOpen()` state and whether each input node's `in0` holds a tensor. `prepare()` and `run(cmd)` are called for a node only when `hasNeedsFed(nodeIdx)` is `true`.
 
 If an input slot has no producer connection at all, that slot is excluded from `GraphController`'s input dependency combinations.
 

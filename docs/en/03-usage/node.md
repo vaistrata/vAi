@@ -46,7 +46,7 @@ Holds fixed values such as weights, or state that changes during execution such 
 - The user prepares the weights an operation needs, such as `Linear`'s `weight`. If a required weight is missing, the node fails when it validates shapes.
 - The node prepares its own state. Examples are `CacheManager`'s `K_cache` and `V_cache`, and `Rope`'s `freqs`. A KV cache is state that holds the keys and values of previous tokens, and `CacheManager` creates the cache tensors at construction when `kvCacheSize` is greater than 0.
 
-Values that exist before commands are recorded remain after recording. Values the recording fills (outputs, workspaces, inputs received from preceding nodes) are cleared after recording, so inference results are received through [model outputs](neural-net.md#1-model-inputs-and-outputs).
+Values set from outside remain after recording. Values the recording fills (outputs, workspaces, inputs received from preceding nodes) are cleared after recording, so inference results are received through [model outputs](neural-net.md#1-model-inputs-and-outputs). A connected output slot cannot be given a tensor in advance.
 
 ### 1.4 Workspace
 

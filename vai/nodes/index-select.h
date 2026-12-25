@@ -92,7 +92,7 @@ inline void IndexSelect::prepare()
 
     std::vector<uint32_t> outShape = shape;
     outShape[0] = count_;
-    (*this)["out0"] = Tensor(outShape, in.dtype());
+    reserve("out0", outShape, in.dtype());
 }
 
 inline void IndexSelect::run(eva::CommandBuffer cmdBuff)

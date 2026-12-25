@@ -76,7 +76,7 @@ inline void Unflatten::prepare()
     std::vector<uint32_t> dims(shape.begin(), shape.begin() + axis);
     dims.insert(dims.end(), sizes.begin(), sizes.end());
     dims.insert(dims.end(), shape.begin() + axis + 1, shape.end());
-    (*this)["out0"] = inTensor.reshape(dims);
+    forward("out0", inTensor.reshape(dims));
 }
 
 }   // namespace vai::node

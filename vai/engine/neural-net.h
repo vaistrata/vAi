@@ -84,6 +84,7 @@ using TensorRefDict = std::map<std::string, Tensor*>;
 class NodeSlot
 {
     friend class NeuralNet;
+    friend class Node;
 
     // from's value goes into to. Both end slots hold the edge.
     struct Edge
@@ -96,6 +97,7 @@ class NodeSlot
     std::vector<std::shared_ptr<const Edge>> edges_;
 
     Tensor value_;
+    bool transient_ = false;   // this inference put value_ here, until the node is done
 
 public:
     explicit NodeSlot(Node* parent)
@@ -209,6 +211,18 @@ protected:
 
     void addSlot(const std::string& name) { slots_.try_emplace(name, this); }
 
+    // What prepare() does with its slots.
+    // A new result: the engine picks its buffer and takes it back after the inference.
+    void reserve(const std::string& name, const std::vector<uint32_t>& shape, Dtype dtype);
+
+    // A tensor that exists already, handed on without a new buffer.
+    void forward(const std::string& name, Tensor tensor)
+    {
+        NodeSlot& slot = slots_.at(name);
+        slot.value_ = std::move(tensor);
+        slot.transient_ = true;
+    }
+
 public:
     Node();
 
@@ -267,7 +281,7 @@ public:
 class InputNode : public Node
 {
     friend class NeuralNet;
-    std::vector<uint32_t> recordedShape_;
+    std::vector<uint32_t> recordedShape_;   // empty for an input the recording leaves out
     eva::Buffer recordedInputBuffer_;
     uint32_t recordedInputBaseOffset_ = 0;
 
@@ -363,7 +377,7 @@ class NeuralNet
     std::map<std::string, InputNode> inputs_;
     std::map<std::string, OutputNode> outputs_;
 
-    std::vector<InputNode*> activeInputs_;
+    std::vector<OutputNode*> requestedOutputs_;
 
     bool needToRebuildGraph_ = true;
     bool needToUploadParams_ = true;
@@ -383,6 +397,12 @@ class NeuralNet
     void resetProfileTags(std::map<const Node*, std::string> tags);
 
     void (*selectedDtypes_)(NeuralNet&, DtypeTuner&) = nullptr;
+
+    void prepareInputs(const TensorDict& inputs);
+
+    void prepareOutputs(const TensorRefDict& outputs);
+
+    void recordCommands();
 
 public:
     static NeuralNet* current() { return currentNet_; }
@@ -423,10 +443,6 @@ public:
 
     void sortNodes();
 
-    void prepareInputs();
-
-    void recordCommands(const TensorRefDict& outputs);
-
     void uploadModelParams();
 
     // Tags the nodes as the net's defineProfileTags<Name>() says. Tagging any node
@@ -461,43 +477,10 @@ public:
     {
         VAI_ASSERT(!inputs.empty());
 
-        std::vector<InputNode*> active;
-        active.reserve(inputs.size());
-        for (const auto& [name, tensor] : inputs)
-        {
-            auto found = inputs_.find(name);
-            VAI_ASSERT(found != inputs_.end());
-            found->second["in0"] = tensor;
-            active.push_back(&found->second);
-        }
-
-        if (active != activeInputs_)
-        {
-            activeInputs_ = std::move(active);
-            needToRerecordCommands_ = true;
-        }
-
         if (syncPrev)
             sync();
 
-        prepareInputs();
-
-        for (InputNode* node : activeInputs_)
-        {
-            Tensor& in = (*node)["in0"];
-            if (node->recordedShape_ != in.shape() ||
-                node->recordedInputBuffer_ != in.buffer().buffer ||
-                node->recordedInputBaseOffset_ != in.baseOffset())
-                needToRerecordCommands_ = true;
-        }
-
-        for (auto& [name, dst] : outputs)
-        {
-            VAI_ASSERT(dst);
-            const Tensor& cached = outputs_.at(name).cachedOutput_;
-            if (dst->data_ != cached.data_ || dst->baseOffset() != cached.baseOffset())
-                needToRerecordCommands_ = true;
-        }
+        prepareInputs(inputs);
 
         if (needToRebuildGraph_)
         {
@@ -518,9 +501,11 @@ public:
             needToRerecordCommands_ = true;
         }
 
+        prepareOutputs(outputs);
+
         if (needToRerecordCommands_)
         {
-            recordCommands(outputs);
+            recordCommands();
             needToRerecordCommands_ = false;
         }
 

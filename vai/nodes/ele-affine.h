@@ -176,7 +176,7 @@ inline void EleAffine::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = Tensor(inTen.shape(), oDtype);
+    reserve("out0", inTen.shape(), oDtype);
 }
 
 inline void EleAffine::run(eva::CommandBuffer cmdBuff)

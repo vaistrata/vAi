@@ -122,9 +122,9 @@ inline void Concat::prepare()
 
     skip = contiguous && arrived.size() == 1;
     if (skip)
-        (*this)["out0"] = *first;
+        forward("out0", *first);
     else
-        (*this)["out0"] = Tensor(outShape, oDtype);
+        reserve("out0", outShape, oDtype);
 
     if (contiguous)
         return;

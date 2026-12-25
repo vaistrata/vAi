@@ -61,7 +61,7 @@ inline void TypeCast::prepare()
     skip = (config_.oDtype == inTen.dtype());
     if (skip)
     {
-        (*this)["out0"] = inTen;
+        forward("out0", inTen);
         return;
     }
 
@@ -80,7 +80,7 @@ inline void TypeCast::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = Tensor(inTen.shape(), config_.oDtype);
+    reserve("out0", inTen.shape(), config_.oDtype);
 }
 
 inline void TypeCast::run(eva::CommandBuffer cmdBuff)

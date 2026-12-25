@@ -119,7 +119,7 @@ GPU가 만든 결과를 CPU에서 읽으려면 반대 방향으로 복사해야 
   → Device 버퍼 유지
 ```
 
-기록 전부터 있던 슬롯 값은 명령 기록 뒤에도 초기화되지 않으므로, `TensorData` 참조가 남아 있는 동안 Device 버퍼를 계속 씁니다.
+밖에서 넣은 슬롯 값은 명령 기록 뒤에도 초기화되지 않으므로, `TensorData` 참조가 남아 있는 동안 Device 버퍼를 계속 씁니다.
 
 ### 6.2 입력
 
@@ -144,11 +144,11 @@ Node::prepare()에서 출력 Shape 결정
   → 마지막 참조 해제 시 버퍼 반환
 ```
 
-Shape가 있고 Device 버퍼가 없는 슬롯은 `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`로 확보합니다. Shape가 없는 슬롯은 건너뜁니다. 노드의 `run(cmd)`을 기록한 직후 그 기록이 채운 슬롯을 비우므로, 반환된 버퍼는 같은 기록 안의 뒤쪽 노드가 다시 받을 수 있습니다.
+`prepare()`가 예약한 슬롯의 버퍼는 `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`로 확보합니다. 노드의 `run(cmd)`을 기록한 직후 그 기록이 채운 슬롯을 비우므로, 반환된 버퍼는 같은 기록 안의 뒤쪽 노드가 다시 받을 수 있습니다.
 
 ### 6.4 최종 출력
 
-출력 경계에 연결된 출력 슬롯은 버퍼를 새로 받기 전에 사용자가 넘긴 출력 `Tensor`를 확인합니다. 그 `Tensor`에 Device 버퍼가 있고, Offset이 0이며, Dtype이 같고, 크기가 충분하면 그 `TensorData`를 그대로 씁니다. 그래서 반복 호출에서 같은 출력 `Tensor`를 넘기면 결과가 같은 버퍼에 덮어써집니다.
+출력 경계에 연결된 출력 슬롯에는 기록 전에 사용자가 넘긴 출력 `Tensor`를 넣어 두고, `reserve()`가 이를 확인합니다. 그 `Tensor`에 Device 버퍼가 있고, Dtype이 같고, Offset이 장치의 정렬 조건에 맞으며, 그 위치부터 공간이 충분하면 그 `TensorData`를 그대로 씁니다. 그래서 반복 호출에서 같은 출력 `Tensor`를 넘기면 결과가 같은 버퍼에 덮어써집니다.
 
 ```text
 OutputNode::run()이 결과를 cachedOutput_에 보관

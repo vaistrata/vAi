@@ -86,7 +86,7 @@ inline void CyclicTableReader::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = Tensor(std::move(rowShape), oDtype);
+    reserve("out0", rowShape, oDtype);
 }
 
 inline void CyclicTableReader::run(eva::CommandBuffer cmdBuff)

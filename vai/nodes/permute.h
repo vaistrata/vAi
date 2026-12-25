@@ -173,12 +173,12 @@ inline void Permute::prepare()
     // Pass-through requires the dtype to stay unchanged.
     if (canSkip && iDtype == oDtype)
     {
-        (*this)["out0"] = inTen.reshape(outShape);
+        forward("out0", inTen.reshape(outShape));
         skip = true;
     }
     else
     {
-        (*this)["out0"] = Tensor(outShape, oDtype);
+        reserve("out0", outShape, oDtype);
         skip = false;
     }
 }

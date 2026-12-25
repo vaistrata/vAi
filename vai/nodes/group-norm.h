@@ -194,7 +194,7 @@ inline void GroupNorm::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = config_.inPlace ? inTen : Tensor(inTen.shape(), oDtype);
+    config_.inPlace ? forward("out0", inTen) : reserve("out0", inTen.shape(), oDtype);
 }
 
 inline void GroupNorm::run(eva::CommandBuffer cmdBuff)

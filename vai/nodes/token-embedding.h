@@ -92,7 +92,7 @@ inline void TokenEmbedding::prepare()
     const uint32_t seqCount = outerSize(inShape);
     std::vector<uint32_t> outShape = inShape;
     outShape.push_back(config_.embedDim);
-    (*this)["out0"] = Tensor(std::move(outShape), oDtype);
+    reserve("out0", outShape, oDtype);
 
     // Only more than one sequence makes a position wrap. The flag is baked in, so
     // a lone sequence runs the kernel it always did.

@@ -167,6 +167,7 @@ Prefill processes the span of input tokens, and decode uses the previous result 
 |---|---|
 | Values of the same input tensor | Changed values are uploaded without re-recording |
 | Combination of inputs passed | The call re-records |
+| Combination of outputs requested | The call re-records |
 | Input shape, GPU buffer, or offset | The call re-records |
 | Storage or offset of the output tensor | The call re-records |
 | Gate selection | `setOpen()` requests re-recording |

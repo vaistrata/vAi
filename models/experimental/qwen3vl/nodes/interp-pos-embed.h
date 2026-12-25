@@ -90,7 +90,7 @@ inline void InterpPosEmbed::prepare()
         shape[shape.size() - 2] % gridWidth_ == 0 && gridWidth_ % config_.tileSize == 0 &&
         (shape[shape.size() - 2] / gridWidth_) % config_.tileSize == 0);
 
-    (*this)["out0"] = inTen;
+    forward("out0", inTen);
 
     const PipeParams p = { .oDtype = inTen.dtype(), .wDtype = table.dtype() };
     if (!pipe_ || p != pipeParams_)

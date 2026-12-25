@@ -62,7 +62,7 @@ public:
 
     // Freeze what this recording bakes in: the gate states, and the inputs
     // this forward brings.
-    void beginRecord(const std::vector<InputNode*>& activeInputs);
+    void beginRecord();
 
     // Every input this node needs is produced by a branch beginRecord() kept,
     // from the inputs it named. How many it needs is the node's own business:
@@ -197,14 +197,14 @@ inline void GraphController::snapshotGates()
         (gates_[b]->isOpen() ? elseDead_ : thenDead_) |= uint64_t(1) << b;
 }
 
-inline void GraphController::beginRecord(const std::vector<InputNode*>& activeInputs)
+inline void GraphController::beginRecord()
 {
     snapshotGates();
 
     currentInputs_ = 0;
-    for (const InputNode* node : activeInputs)
-        if (auto found = inputMask_.find(node); found != inputMask_.end())
-            currentInputs_ |= found->second;
+    for (const auto& [node, bit] : inputMask_)
+        if ((*node)["in0"].validShape())
+            currentInputs_ |= bit;
 }
 
 inline bool GraphController::hasNeedsFed(size_t nodeIdx) const

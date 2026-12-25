@@ -21,7 +21,7 @@ public:
     }
 
     void prepare() override {
-        (*this)["out0"] = (*this)["in0"];
+        forward("out0", (*this)["in0"]);
     }
 
     void run(eva::CommandBuffer cmdBuff) override {}

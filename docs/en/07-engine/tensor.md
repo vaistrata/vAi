@@ -119,7 +119,7 @@ Create Host data from a checkpoint
   -> Keep the Device buffer
 ```
 
-Slot values that exist before recording are not reset after command recording, so the Device buffer stays in use while references to the `TensorData` remain.
+Values set from outside are not reset after command recording, so the Device buffer stays in use while references to the `TensorData` remain.
 
 ### 6.2 Inputs
 
@@ -144,11 +144,11 @@ Determine the output Shape in Node::prepare()
   -> Return the buffer when the last reference is released
 ```
 
-A slot that has a Shape and no Device buffer gets one with `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`. Slots without a Shape are skipped. Right after a node's `run(cmd)` is recorded, the slots that recording filled are cleared, so a returned buffer can be handed again to a later node in the same recording.
+A slot `prepare()` reserved gets its buffer with `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`. Right after a node's `run(cmd)` is recorded, the slots that recording filled are cleared, so a returned buffer can be handed again to a later node in the same recording.
 
 ### 6.4 Final outputs
 
-Before getting a new buffer, an output slot connected to an output boundary checks the output `Tensor` passed by the user. If that `Tensor` has a Device buffer, an Offset of 0, the same Dtype, and sufficient size, its `TensorData` is used as is. So passing the same output `Tensor` in repeated calls overwrites the result in the same buffer.
+Before recording, the output `Tensor` passed by the user is put in the output slot connected to an output boundary, and `reserve()` checks it. If that `Tensor` has a Device buffer, the same Dtype, an Offset that meets the device's alignment, and enough space from that Offset, its `TensorData` is used as is. So passing the same output `Tensor` in repeated calls overwrites the result in the same buffer.
 
 ```text
 OutputNode::run() keeps the result in cachedOutput_

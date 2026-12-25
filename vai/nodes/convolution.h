@@ -6852,7 +6852,7 @@ inline void Convolution::prepareTensorStorage(const Workload& workload)
     const std::vector<uint32_t>& inputShape = (*this)["in0"].shape();
     std::vector<uint32_t> outputShape(inputShape.begin(), inputShape.end() - 3);
     outputShape.insert(outputShape.end(), { Co, Ho, Wo });
-    (*this)["out0"] = Tensor(outputShape, workload.oDtype);
+    reserve("out0", outputShape, workload.oDtype);
     if (workload.residual)
     {
         const Tensor& residual = (*this)["residual"];
@@ -6870,8 +6870,8 @@ inline void Convolution::prepareTensorStorage(const Workload& workload)
             VAI_ASSERT(numTiles >= 16u);
             if (workload.wDtype == Dtype::Fp32)
             {
-                (*this)["winV"] = Tensor({ B * 36u * Ci, numTiles }, Dtype::Fp32);
-                (*this)["winM"] = Tensor({ B * 36u * Co, numTiles }, Dtype::Fp32);
+                reserve("winV", { B * 36u * Ci, numTiles }, Dtype::Fp32);
+                reserve("winM", { B * 36u * Co, numTiles }, Dtype::Fp32);
             }
             else if (workload.wDtype == Dtype::Fp16)
             {
@@ -6880,16 +6880,16 @@ inline void Convolution::prepareTensorStorage(const Workload& workload)
                     if (plan_.vendorId == eva::VENDOR_ID::AMD)
                     {
                         const uint32_t winVCols = plan_.k3s1.inputReorder ? ROUNDUP(numTiles, 16u) : numTiles;
-                        (*this)["winV"] = Tensor({ B * 36u * Ci, winVCols }, Dtype::Fp16);
-                        (*this)["winM"] = Tensor({ B * 36u * Co, numTiles }, Dtype::Fp16);
+                        reserve("winV", { B * 36u * Ci, winVCols }, Dtype::Fp16);
+                        reserve("winM", { B * 36u * Co, numTiles }, Dtype::Fp16);
                     }
                     else if (plan_.vendorId == eva::VENDOR_ID::NVIDIA)
                     {
-                        (*this)["winV"] = Tensor({ B * 36u * Ci, numTiles + 1u }, Dtype::Fp16);
-                        (*this)["winM"] = Tensor({ B * 36u * Co, numTiles }, Dtype::Fp16);
+                        reserve("winV", { B * 36u * Ci, numTiles + 1u }, Dtype::Fp16);
+                        reserve("winM", { B * 36u * Co, numTiles }, Dtype::Fp16);
                         if (plan_.k3s1.splitK > 1u)
                         {
-                            (*this)["split"] = Tensor({ B * 36u * plan_.k3s1.splitK * Co, numTiles }, Dtype::Fp32);
+                            reserve("split", { B * 36u * plan_.k3s1.splitK * Co, numTiles }, Dtype::Fp32);
                         }
                     }
                     else
@@ -6899,8 +6899,8 @@ inline void Convolution::prepareTensorStorage(const Workload& workload)
                 }
                 else
                 {
-                    (*this)["winV"] = Tensor({ B * 36u * Ci, numTiles }, Dtype::Fp16);
-                    (*this)["winM"] = Tensor({ B * 36u * Co, numTiles }, Dtype::Fp16);
+                    reserve("winV", { B * 36u * Ci, numTiles }, Dtype::Fp16);
+                    reserve("winM", { B * 36u * Co, numTiles }, Dtype::Fp16);
                 }
             }
             else
@@ -6914,8 +6914,7 @@ inline void Convolution::prepareTensorStorage(const Workload& workload)
         if (plan_.k1s1.splitK > 1u)
         {
             const bool cm = plan_.useCM;
-            (*this)["split"] =
-                Tensor({ B * plan_.k1s1.splitK * Co, workload.spatialSize() }, cm ? Dtype::Fp16 : Dtype::Fp32);
+            reserve("split", { B * plan_.k1s1.splitK * Co, workload.spatialSize() }, cm ? Dtype::Fp16 : Dtype::Fp32);
         }
         break;
 
@@ -6930,7 +6929,7 @@ inline void Convolution::prepareTensorStorage(const Workload& workload)
                 : plan_.useCM                        ? plan_.oDtype
                                                      : Dtype::Fp32;
             // clang-format on
-            (*this)["split"] = Tensor({ B * plan.splitK * Co, workload.spatialSize() }, partialDtype);
+            reserve("split", { B * plan.splitK * Co, workload.spatialSize() }, partialDtype);
         }
         break;
 

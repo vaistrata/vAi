@@ -34,6 +34,7 @@ class NodeSlot {
     Node& parent_;                                     // 소속 노드
     std::vector<std::shared_ptr<const Edge>> edges_;   // 이 슬롯이 끝점인 간선
     Tensor value_;                                     // 슬롯의 현재 Tensor 핸들
+    bool transient_ = false;                           // 이번 기록이 value_를 채웠는지
 };
 ```
 
@@ -103,7 +104,7 @@ NodeSlot::disconnect(producer.slot("out0"), consumer.slot("in0"));
 
 `GraphController::build()`는 정렬된 그래프를 읽고, 각 노드에 도달하는 Gate 가지와 그 노드를 실행하기 위한 **최소 활성 입력 조합**을 계산합니다. Gate 수와 입력 경계 수는 각각 최대 64개입니다.
 
-커맨드 버퍼를 기록할 때 `beginRecord(activeInputs)`는 현재 Gate의 `isOpen()` 상태와 이번에 제공된 입력 집합을 반영합니다. `hasNeedsFed(nodeIdx)`가 `true`인 노드에서만 `prepare()`와 `run(cmd)`를 호출합니다.
+커맨드 버퍼를 기록할 때 `beginRecord()`는 현재 Gate의 `isOpen()` 상태와, 입력 노드의 `in0`에 텐서가 있는지를 반영합니다. `hasNeedsFed(nodeIdx)`가 `true`인 노드에서만 `prepare()`와 `run(cmd)`를 호출합니다.
 
 입력 슬롯에 생산자 연결이 전혀 없으면 그 슬롯은 `GraphController`의 입력 의존성 조합에서 제외됩니다.
 

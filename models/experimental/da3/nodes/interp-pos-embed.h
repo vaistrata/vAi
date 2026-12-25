@@ -89,7 +89,7 @@ inline void InterpPosEmbed::prepare()
 
     VAI_ASSERT(shape[shape.size() - 2] > P && (shape[shape.size() - 2] - P) % gridWidth_ == 0);
 
-    (*this)["out0"] = inTen;
+    forward("out0", inTen);
 
     const PipeParams p = { .oDtype = inTen.dtype(), .wDtype = table.dtype() };
     if (!pipe_ || p != pipeParams_)

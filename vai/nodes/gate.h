@@ -52,8 +52,8 @@ public:
 
     void prepare() override
     {
-        (*this)["then"] = (*this)["in0"];
-        (*this)["else"] = (*this)["in0"];
+        forward("then", (*this)["in0"]);
+        forward("else", (*this)["in0"]);
     }
 
     void run(eva::CommandBuffer) override {}

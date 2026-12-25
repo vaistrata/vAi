@@ -75,7 +75,7 @@ inline void IndexCopy::prepare()
     const Tensor& src = (*this)["src"];
     VAI_ASSERT(dst.validShape());
 
-    (*this)["out0"] = dst;
+    forward("out0", dst);
 
     passthrough_ = !src.validShape();
     if (passthrough_)

@@ -245,7 +245,7 @@ inline void FocusConv::prepare()
     VAI_ASSERT((*this)["bias"].dtype() == workload.wDtype && (*this)["bias"].isShapeOf(workload.co));
 
     preparePipeline(workload, selectPlan(workload));
-    (*this)["out0"] = vai::Tensor({ workload.co, workload.ho, workload.wo }, workload.oDtype);
+    reserve("out0", { workload.co, workload.ho, workload.wo }, workload.oDtype);
 }
 
 inline void FocusConv::transformWeight(const vai::node::Workload& workload)
