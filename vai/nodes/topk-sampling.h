@@ -193,12 +193,12 @@ inline void TopKSampling::prepare()
     // Pass-1 candidates, only when a split happens: [M, G*k] of (valueBits,
     // index) pairs (uvec2 = two 4-byte slots; no integer Dtype yet, fp32 stands in).
     if (pipeParams.numGroups > 1)
-        (*this)["cands"] = Tensor({ M, pipeParams.numGroups * k, 2 }, Dtype::Fp32);
+        (*this)["cands"].resize({ M, pipeParams.numGroups * k, 2 }, Dtype::Fp32);
 
     // One raw uint32 index per row, under the axes the rows came from.
     std::vector<uint32_t> outShape = inTen.shape();
     outShape.pop_back();
-    (*this)["out0"] = Tensor(outShape, Dtype::Fp32);
+    (*this)["out0"].resize(outShape, Dtype::Fp32);
 }
 
 inline void TopKSampling::run(eva::CommandBuffer cmdBuff)

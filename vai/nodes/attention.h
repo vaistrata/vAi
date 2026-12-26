@@ -1212,13 +1212,13 @@ inline void Attention::prepare()
         if (!xe3OnePass_)   // the one pass keeps everything in registers
         {
             if (xe3CopyK_)
-                (*this)["xe3Kt"] = Tensor({ groups, xe3KeyRows_, xe3Dh16_ }, Dtype::Fp16);
-            (*this)["xe3V"] = Tensor({ groups, xe3KeyRows_, ldv }, Dtype::Fp16);
-            (*this)["xe3S"] = Tensor({ chunkRows, xe3KeyRows_ }, Dtype::Fp32);
-            (*this)["xe3P"] = Tensor({ chunkRows, xe3KeyRows_ }, Dtype::Fp16);
-            (*this)["xe3L"] = Tensor({ chunkRows }, Dtype::Fp32);
+                (*this)["xe3Kt"].resize({ groups, xe3KeyRows_, xe3Dh16_ }, Dtype::Fp16);
+            (*this)["xe3V"].resize({ groups, xe3KeyRows_, ldv }, Dtype::Fp16);
+            (*this)["xe3S"].resize({ chunkRows, xe3KeyRows_ }, Dtype::Fp32);
+            (*this)["xe3P"].resize({ chunkRows, xe3KeyRows_ }, Dtype::Fp16);
+            (*this)["xe3L"].resize({ chunkRows }, Dtype::Fp32);
             if (xe3CopyQ_)
-                (*this)["xe3Q"] = Tensor({ groups * groupRows, xe3Dh16_ }, Dtype::Fp16);
+                (*this)["xe3Q"].resize({ groups * groupRows, xe3Dh16_ }, Dtype::Fp16);
         }
     }
 
@@ -1357,8 +1357,8 @@ inline void Attention::prepare()
         splitKCount = kSplit;
         if (splitKCount > 1)
         {
-            (*this)["partialO"] = Tensor({ rows, splitKCount, Dh }, Dtype::Fp32);
-            (*this)["partialML"] = Tensor({ rows, splitKCount, 2 }, Dtype::Fp32);
+            (*this)["partialO"].resize({ rows, splitKCount, Dh }, Dtype::Fp32);
+            (*this)["partialML"].resize({ rows, splitKCount, 2 }, Dtype::Fp32);
             // The vendor's reduce (selectFlashAttentionReduce), re-requested when its block size changes:
             // a stale smaller block would leave head-dim columns unreduced.
             const PipeParamsReduce r = selectFlashAttentionReduce(t, Dh, splitKCount, device());
@@ -1429,8 +1429,8 @@ inline void Attention::prepare()
     std::vector<uint32_t> outShape = qShape;
     outShape[outShape.size() - 2] = config_.numQHeads;
     if (turnQ)
-        (*this)["turnedQ"] = Tensor(outShape, iDtype);
-    (*this)["out0"] = Tensor(outShape, oDtype);
+        (*this)["turnedQ"].resize(outShape, iDtype);
+    (*this)["out0"].resize(outShape, oDtype);
 }
 
 inline void Attention::run(eva::CommandBuffer cmdBuff)

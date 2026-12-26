@@ -74,7 +74,7 @@ inline void Mul::prepare()
     VAI_ASSERT(in1Ten.dtype() == in0Ten.dtype());
     VAI_ASSERT(in1Ten.shape() == in0Ten.shape());
 
-    (*this)["out0"] = Tensor(in0Ten.shape(), oDtype);
+    (*this)["out0"].resize(in0Ten.shape(), oDtype);
 }
 
 inline void Mul::run(eva::CommandBuffer cmdBuff)

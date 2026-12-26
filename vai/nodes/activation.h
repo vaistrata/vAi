@@ -73,7 +73,10 @@ inline void Activation::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = config_.inPlace ? inTen : Tensor(inTen.shape(), oDtype);
+    if (config_.inPlace)
+        (*this)["out0"] = inTen;
+    else
+        (*this)["out0"].resize(inTen.shape(), oDtype);
 }
 
 inline void Activation::run(eva::CommandBuffer cmdBuff)

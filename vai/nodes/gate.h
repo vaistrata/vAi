@@ -19,10 +19,9 @@ namespace vai::node {
   by uploadModelParams(), which ignores gates — a branch closed on the first forward
   still gets its weights on the device.
 
-  Two producers may share one input slot only where a gate's branches merge;
-  nothing checks for any other fan-in. The branches need not agree on shape or
-  dtype: a flip re-records, so every recording derives the merge point and its
-  downstream from whichever branch survived it.
+  A Concat with allowPartialInputs joins the branches. They need not agree on
+  shape or dtype: a flip re-records, so every recording derives the merge point
+  and its downstream from whichever branch survived it.
 =============================================================================*/
 class Gate : public Node
 {

@@ -30,7 +30,7 @@ class Tensor
 
 Shape and Offset are in `Tensor`; Host data, the Device buffer, Dtype, and transfer state are in `TensorData`. Copying, `reshape()`, and `view()` only increase the `shared_ptr` count and share the `TensorData`. `permute()`, `split()`, and `concat()` create a new `TensorData` and copy Host data.
 
-Constructing with a Shape creates the storage through `std::make_shared<TensorData>(dtype)`; at this point, Host data is empty and there is no Device buffer. `byteOffset()` computes the byte position by multiplying the Offset by the element size.
+Constructing with a Shape creates the storage through `std::make_shared<TensorData>(dtype)`; at this point, Host data is empty and there is no Device buffer. `resize()` gives a new Shape and Dtype. It keeps the Device buffer if the Dtype is the same and the result fits there, and creates a new `TensorData` otherwise. `byteOffset()` computes the byte position by multiplying the Offset by the element size.
 
 ## 2. PooledBuffer
 
@@ -138,20 +138,20 @@ If the Shape, Device buffer, and Offset stay the same, the command buffer can be
 ```text
 Determine the output Shape in Node::prepare()
   -> Obtain a Device buffer from BufferPool in recordCommands()
-  -> Pass the same TensorData to the next node's input slot
   -> Record GPU commands
-  -> Reset handles in the slots the recording filled
+  -> Connected nodes read the same Tensor
+  -> Reset the Tensor after the last node that uses it is recorded
   -> Return the buffer when the last reference is released
 ```
 
-A new tensor `prepare()` puts in a slot gets its buffer with `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`. Right after a node's `run(cmd)` is recorded, the slots that recording filled are cleared, so a returned buffer can be handed again to a later node in the same recording.
+A tensor that `prepare()` gave a Shape but that has no buffer gets one with `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`. A tensor is cleared right after the `run(cmd)` of the last node that uses it is recorded, so a returned buffer can be handed again to a later node in the same recording.
 
 ### 6.4 Final outputs
 
-Before recording, the output `Tensor` passed by the user is put in the `in0` of the `OutputNode`, and the output slot connected to it checks it before getting a new buffer. If that `Tensor` has a Device buffer, the same Dtype, an Offset that meets the device's alignment, and enough space from that Offset, its `TensorData` is used as is. So passing the same output `Tensor` in repeated calls overwrites the result in the same buffer.
+Before recording, the Device buffer of the output `Tensor` passed by the user is put, without a Shape, in the `in0` of the `OutputNode`. The output slot connected to it sees the same `Tensor`, so if the result the node sets with `resize()` fits in that buffer, it is written there directly. If the Dtype differs, the Offset does not meet the device's alignment, or there is not enough space from that Offset, a new buffer comes from the pool. So passing the same output `Tensor` in repeated calls overwrites the result in the same buffer.
 
 ```text
-OutputNode::run() keeps the result in cachedOutput_
+OutputNode::prepare() keeps the result in cachedOutput_
   -> operator() assigns the handle to the user's output Tensor after submission
         ├─ Use on CPU: downloadToHost() / getData<T>()
         └─ Use on GPU: pass the same Device buffer as the next input

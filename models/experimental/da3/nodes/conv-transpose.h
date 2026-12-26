@@ -101,7 +101,7 @@ inline void ConvTranspose::prepare()
     outShape[outShape.size() - 3] = config_.outChannels;
     outShape[outShape.size() - 2] *= k;
     outShape[outShape.size() - 1] *= k;
-    (*this)["out0"] = vai::Tensor(outShape, oDtype);
+    (*this)["out0"].resize(outShape, oDtype);
 }
 
 inline void ConvTranspose::run(eva::CommandBuffer cmdBuff)

@@ -30,7 +30,7 @@ class Tensor
 
 Shape와 Offset은 `Tensor`에, Host 데이터와 Device 버퍼, Dtype, 전송 상태는 `TensorData`에 있습니다. 복사, `reshape()`, `view()`는 `shared_ptr`만 늘리고 `TensorData`를 공유합니다. `permute()`, `split()`, `concat()`은 새 `TensorData`를 만들고 Host 데이터를 복사합니다.
 
-Shape를 지정해 만들면 `std::make_shared<TensorData>(dtype)`로 저장소를 만들며, 이때 Host 데이터는 비어 있고 Device 버퍼도 없습니다. 바이트 위치는 `byteOffset()`이 Offset과 원소 크기를 곱해 계산합니다.
+Shape를 지정해 만들면 `std::make_shared<TensorData>(dtype)`로 저장소를 만들며, 이때 Host 데이터는 비어 있고 Device 버퍼도 없습니다. `resize()`는 Shape와 Dtype을 새로 정합니다. Dtype이 같고 가진 Device 버퍼에 들어가면 그 버퍼를 계속 쓰고, 아니면 새 `TensorData`를 만듭니다. 바이트 위치는 `byteOffset()`이 Offset과 원소 크기를 곱해 계산합니다.
 
 ## 2. PooledBuffer
 
@@ -138,20 +138,20 @@ Shape, Device 버퍼, Offset이 그대로면 입력 값이 바뀌어도 커맨�
 ```text
 Node::prepare()에서 출력 Shape 결정
   → recordCommands()에서 BufferPool로 Device 버퍼 확보
-  → 다음 노드의 입력 슬롯에 같은 TensorData 전달
   → GPU 명령 기록
-  → 기록이 채운 슬롯 핸들 초기화
+  → 연결된 노드들이 같은 Tensor를 읽음
+  → 마지막으로 쓰는 노드의 기록 뒤 Tensor 초기화
   → 마지막 참조 해제 시 버퍼 반환
 ```
 
-`prepare()`가 슬롯에 넣은 새 텐서의 버퍼는 `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`로 확보합니다. 노드의 `run(cmd)`을 기록한 직후 그 기록이 채운 슬롯을 비우므로, 반환된 버퍼는 같은 기록 안의 뒤쪽 노드가 다시 받을 수 있습니다.
+`prepare()`가 Shape를 정했지만 버퍼가 없는 텐서에는 `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`로 버퍼를 확보합니다. 텐서를 마지막으로 쓰는 노드의 `run(cmd)`을 기록한 직후 그 텐서를 비우므로, 반환된 버퍼는 같은 기록 안의 뒤쪽 노드가 다시 받을 수 있습니다.
 
 ### 6.4 최종 출력
 
-기록 전에 사용자가 넘긴 출력 `Tensor`를 `OutputNode`의 `in0`에 넣어 두고, 여기에 연결된 출력 슬롯은 버퍼를 새로 받기 전에 이를 확인합니다. 그 `Tensor`에 Device 버퍼가 있고, Dtype이 같고, Offset이 장치의 정렬 조건에 맞으며, 그 위치부터 공간이 충분하면 그 `TensorData`를 그대로 씁니다. 그래서 반복 호출에서 같은 출력 `Tensor`를 넘기면 결과가 같은 버퍼에 덮어써집니다.
+기록 전에 사용자가 넘긴 출력 `Tensor`의 Device 버퍼를 Shape 없이 `OutputNode`의 `in0`에 넣어 둡니다. 연결된 출력 슬롯도 같은 `Tensor`를 보므로, 노드가 `resize()`로 정한 결과가 그 버퍼에 들어가면 거기에 바로 씁니다. Dtype이 다르거나, Offset이 장치의 정렬 조건에 맞지 않거나, 그 위치부터 공간이 모자라면 풀에서 새 버퍼를 받습니다. 그래서 반복 호출에서 같은 출력 `Tensor`를 넘기면 결과가 같은 버퍼에 덮어써집니다.
 
 ```text
-OutputNode::run()이 결과를 cachedOutput_에 보관
+OutputNode::prepare()가 결과를 cachedOutput_에 보관
   → operator()가 제출 뒤 사용자 출력 Tensor에 핸들 대입
         ├─ CPU에서 사용: downloadToHost() / getData<T>()
         └─ GPU에서 사용: 같은 Device 버퍼를 다음 입력으로 전달

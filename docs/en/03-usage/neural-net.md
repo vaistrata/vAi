@@ -30,7 +30,7 @@ A model output's dtype is the second argument of `output(name, dtype)`, `Dtype::
 On the first call, the model collects the nodes reachable from the registered model inputs and determines their execution order.
 
 - If the graph has a cycle, an exception is thrown.
-- Two or more outputs may be connected to one input slot only where Gate paths merge. This is not checked.
+- An input slot takes only one output. Connecting a second one throws an exception at that point.
 - There can be up to 64 Gates and up to 64 model inputs.
 
 **Finish creating nodes, registering model inputs and outputs, and connecting slots before the first call.** Once the execution order is determined, connection changes are not detected. `invalidateCommandBuffer()` only requests re-recording of GPU commands, so to change the graph structure, create a new model instance.
@@ -126,7 +126,7 @@ When the CPU modifies shared state that the GPU reads outside a call, wait with 
 
 The active inputs are the set of input names actually passed in the current call. A subset of the registered inputs can be passed, and nodes that need an input that was not passed are left out of the current command recording.
 
-An ordinary node runs only when each connected input slot receives a value. If a slot has multiple producers, receiving a value from one of them is enough. An input slot with no connected producer is excluded from this check, and whether that slot can be used differs from node to node.
+An ordinary node runs only when each connected input slot receives a value. An input slot with no connected producer is excluded from this check, and whether that slot can be used differs from node to node.
 
 A node with the `partialInputs` flag (for example, `Concat`) runs when it receives a value from at least one of its connected inputs. The node decides which inputs to read.
 
@@ -134,7 +134,7 @@ A node with the `partialInputs` flag (for example, `Concat`) runs when it receiv
 
 ### 4.2 Gate
 
-A Gate puts only the selected path, either the `then` or the `else` output, into the commands. A node where the two paths merge again runs whichever side is selected, as long as it receives a value.
+A Gate puts only the selected path, either the `then` or the `else` output, into the commands. A node that [joins the two paths](node.md#23-merging-gate-paths) runs whichever side is selected, as long as it receives a value.
 
 ```cpp
 net.sync();

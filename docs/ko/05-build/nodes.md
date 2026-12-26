@@ -155,20 +155,25 @@ inline void Activation::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = config_.inPlace ? inTen : Tensor(inTen.shape(), oDtype);
+    if (config_.inPlace)
+        (*this)["out0"] = inTen;
+    else
+        (*this)["out0"].resize(inTen.shape(), oDtype);
 }
 ```
 
 `(*this)["in0"]`으로 입력을 읽고, `out0`에 출력 형상과 dtype을 지정합니다. 엔진은 출력과 임시 텐서에 GPU 버퍼를 배정한 뒤 `run()`을 호출하므로 새 출력의 버퍼는 `run()`에서 사용합니다.
 
-`prepare()`는 슬롯에 다음 값을 대입합니다.
+`prepare()`는 슬롯의 텐서를 다음 방법으로 준비합니다.
 
-| 대입하는 값 | 쓰는 경우 |
+| 방법 | 쓰는 경우 |
 |---|---|
-| `Tensor(형상, dtype)` | 새 출력과 작업 공간. 버퍼는 엔진이 배정합니다 |
-| 이미 있는 텐서 | 그대로, 또는 형상이나 오프셋만 바꿔 넘길 때 |
+| `resize(형상, dtype)` | 새 출력과 작업 공간. 버퍼는 엔진이 배정합니다 |
+| 이미 있는 텐서를 대입 | 그대로, 또는 형상이나 오프셋만 바꿔 넘길 때 |
 
-`prepare()` 전에 비어 있던 슬롯은 그 노드의 기록 뒤 비워집니다. 값이 있던 슬롯은 남으므로, 가중치를 재배치한 것으로 바꿀 때도 `(*this)["weight"] = packed`처럼 대입합니다.
+앞 노드에 연결된 입력 슬롯은 바꾸지 않습니다. 연결된 슬롯은 텐서 하나를 공유하므로 같은 값을 읽는 다른 노드의 입력까지 바뀝니다.
+
+기록을 시작할 때 비어 있던 슬롯은 그 값을 마지막으로 쓰는 노드의 기록 뒤 비워집니다. 값이 있던 슬롯은 남으므로, 가중치를 재배치한 것으로 바꿀 때도 `(*this)["weight"] = packed`처럼 대입합니다.
 
 파이프라인은 커널과 특수화 설정을 묶은 GPU 실행 객체입니다. `pipelinePool().request()`에 커널 이름과 특수화 상수를 전달합니다. 같은 요청의 파이프라인은 풀에서 재사용합니다. 커널 이름은 확장자를 뺀 파일 이름입니다. 예를 들어 `activation.comp`는 `"activation"`으로 요청합니다. 이 형태는 vAi에 포함된 커널을 찾습니다. 직접 작성한 커널은 컴파일된 `.spv` 파일이 있는 폴더를 첫 인자로 함께 넘깁니다(`pipelinePool().request(폴더, "커널 이름", {...})`).
 

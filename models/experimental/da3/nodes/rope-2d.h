@@ -128,7 +128,7 @@ inline void Rope2D::prepare()
     VAI_ASSERT(
         shape[shape.size() - (config_.tokenMajor ? 3 : 2)] % (config_.prefixTokens + gridWidth_ * gridHeight_) == 0);
 
-    (*this)["out0"] = vai::Tensor(shape, oDtype);
+    (*this)["out0"].resize(shape, oDtype);
 }
 
 inline void Rope2D::run(eva::CommandBuffer cmdBuff)

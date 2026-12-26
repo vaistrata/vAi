@@ -168,7 +168,10 @@ inline void RmsNorm::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = config_.inPlace ? inTen : Tensor(outShape, oDtype);
+    if (config_.inPlace)
+        (*this)["out0"] = inTen;
+    else
+        (*this)["out0"].resize(outShape, oDtype);
 }
 
 inline void RmsNorm::run(eva::CommandBuffer cmdBuff)

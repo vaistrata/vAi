@@ -181,7 +181,7 @@ inline void Rope::prepare()
         VAI_ASSERT(Tq % gridWidth_ == 0 && gridWidth_ % T == 0 && (Tq / gridWidth_) % T == 0);
     }
 
-    (*this)["out0"] = Tensor(inTen.shape(), oDtype);
+    (*this)["out0"].resize(inTen.shape(), oDtype);
 }
 
 inline void Rope::run(eva::CommandBuffer cmdBuff)

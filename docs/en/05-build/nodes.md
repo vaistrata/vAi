@@ -155,20 +155,25 @@ inline void Activation::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = config_.inPlace ? inTen : Tensor(inTen.shape(), oDtype);
+    if (config_.inPlace)
+        (*this)["out0"] = inTen;
+    else
+        (*this)["out0"].resize(inTen.shape(), oDtype);
 }
 ```
 
-`(*this)["in0"]` reads the input, and the output shape and dtype are assigned to `out0`. The engine assigns GPU buffers to output and temporary tensors and then calls `run()`, so the new output's buffer is used in `run()`.
+`(*this)["in0"]` reads the input, and `out0` is given the output shape and dtype. The engine assigns GPU buffers to output and temporary tensors and then calls `run()`, so the new output's buffer is used in `run()`.
 
-`prepare()` assigns one of these to a slot.
+`prepare()` prepares a slot's tensor in one of these ways.
 
-| Assigned value | When to use it |
+| Method | When to use it |
 |---|---|
-| `Tensor(shape, dtype)` | New outputs and workspaces. The engine assigns the buffer |
-| An existing tensor | Passing it on, as is or with a different shape or offset |
+| `resize(shape, dtype)` | New outputs and workspaces. The engine assigns the buffer |
+| Assigning an existing tensor | Passing it on, as is or with a different shape or offset |
 
-A slot that was empty before `prepare()` is cleared after that node is recorded. A slot that held a value keeps it, so a weight is also replaced with a rearranged one by assigning, as in `(*this)["weight"] = packed`.
+An input slot connected to a preceding node is not changed. Connected slots share one tensor, so the inputs of other nodes reading the same value would change too.
+
+A slot that was empty when recording started is cleared after the last node that uses its value is recorded. A slot that held a value keeps it, so a weight is also replaced with a rearranged one by assigning, as in `(*this)["weight"] = packed`.
 
 A pipeline is a GPU execution object that combines a kernel with its specialization settings. Pass the kernel name and specialization constants to `pipelinePool().request()`. The pool reuses pipelines for identical requests. The kernel name is the file name without the extension. For example, request `activation.comp` as `"activation"`. This form looks up kernels included in vAi. For a kernel you wrote yourself, also pass the folder containing the compiled `.spv` file as the first argument (`pipelinePool().request(folder, "kernel name", {...})`).
 

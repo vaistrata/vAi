@@ -101,7 +101,7 @@ inline void RefViewSelect::prepare()
     }
 
     // Raw uint32 (Dtype has no integer kind, so fp32 stands in as the 4-byte slot).
-    (*this)["out0"] = vai::Tensor({ inTen.shape()[0], 1 }, vai::Dtype::Fp32);
+    (*this)["out0"].resize({ inTen.shape()[0], 1 }, vai::Dtype::Fp32);
 }
 
 inline void RefViewSelect::run(eva::CommandBuffer cmdBuff)

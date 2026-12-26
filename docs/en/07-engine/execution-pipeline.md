@@ -19,9 +19,9 @@ model(inputs, outputs)
   ① Wait for the previous run           sync() (default)
   ② Validate and assign inputs          prepareInputs()
   ③ Upload and compare inputs           prepareInputs()
-  ④ Analyze the graph                   sortNodes() (first call)
-  ⑤ Prepare weights                     uploadModelParams() (first call)
-  ⑥ Compare and prepare outputs         prepareOutputs()
+  ④ Compare and prepare outputs         prepareOutputs()
+  ⑤ Analyze the graph                   sortNodes() (first call)
+  ⑥ Prepare weights                     uploadModelParams() (first call)
   ⑦ Record GPU commands                 recordCommands() (when needed)
   ⑧ Submit commands to the GPU queue
   ⑨ Assign output tensor handles and return
@@ -57,23 +57,23 @@ To transfer an input, the CPU data is copied into a staging buffer, and a comman
 
 After the upload, each input's shape, GPU buffer, and offset are compared with the values from the previous recording, and re-recording is marked if they differ. This comparison also catches inputs that were added or omitted. Input data values themselves are not compared, so if only new values were uploaded to the same buffer, the compute commands can be reused.
 
-### 2.4 Graph analysis
+### 2.4 Output comparison and preparation
+
+`prepareOutputs()` checks the requested output pointers for null, compares the requested output list with the previous call, and compares the output tensor's storage with that of the last result, which the `OutputNode` keeps in `cachedOutput_`. If they differ, re-recording is marked.
+
+If re-recording is marked, `cachedOutput_` is cleared, and the caller's output buffer is put, without a shape, in the `in0` of the `OutputNode` of each requested output. The full list of compared values and explicit invalidation paths is in [Conditions for re-recording commands](#32-conditions-for-re-recording-commands).
+
+### 2.5 Graph analysis
 
 If `needToRebuildGraph_` is set, `sortNodes()` sorts the nodes and builds the information needed to determine execution paths. The execution order places nodes that produce data before the nodes that use that data. When the analysis is done, this flag is cleared and `needToUploadParams_` is set, which leads into weight preparation.
 
 This analysis runs on the first call. There is no path that detects later connection changes and reanalyzes automatically, so finish creating and connecting nodes before the first call. Traversal and sorting, connection error checks, and Gate dependency computation are described in [Graph sorting](graph.md#4-graph-sorting) and [Execution path selection](graph.md#5-execution-path-selection).
 
-### 2.5 Weight preparation
+### 2.6 Weight preparation
 
-If `needToUploadParams_` is set, `uploadModelParams()` prepares buffers for the tensors in the sorted nodes' slots that have a valid shape and no GPU buffer, and transfers any CPU data. Values a recording fills are cleared after it, and graph inputs are bound first by `prepareInputs()`, so what meets this condition is the values the loader or a setter put in from outside. Weights on branches not selected by the current Gate are also processed.
+If `needToUploadParams_` is set, `uploadModelParams()` prepares buffers for the tensors in the sorted nodes' slots that have a valid shape and no GPU buffer, and transfers any CPU data. Values a recording fills are cleared during it, and graph inputs are bound first by `prepareInputs()`, so what meets this condition is the values the loader or a setter put in from outside. Weights on branches not selected by the current Gate are also processed.
 
 Weights are transferred in chunks, and the transfer is complete when the function returns. CPU copies of weights prepared for transfer are removed. When preparation is done, `needToUploadParams_` is cleared and command re-recording is marked. Ordinary command re-recording does not prepare weights again. Chunk handling and buffer attachment are covered in [Weight upload implementation](tensor.md#42-weights).
-
-### 2.6 Output comparison and preparation
-
-`prepareOutputs()` checks the requested output pointers for null, compares the requested output list with the previous call, and compares the output tensor's storage with the cached output storage. If they differ, re-recording is marked.
-
-If re-recording is marked, the cached outputs are cleared, and the caller's output tensor is put in the `in0` of the `OutputNode` of each requested output. The full list of compared values and explicit invalidation paths is in [Conditions for re-recording commands](#32-conditions-for-re-recording-commands).
 
 ### 2.7 GPU command recording
 
@@ -81,14 +81,13 @@ If re-recording is marked, `recordCommands()` is called. It first confirms with 
 
 It traverses the sorted nodes and performs the following for each node needed on the current path.
 
-1. Validate inputs and prepare output and temporary tensors with `prepare()`.
-2. Obtain the GPU buffers needed for outputs and valid temporary tensors.
-3. Pass the tensor handles `prepare()` put in slots to the input slots of the connected next nodes.
-4. Record GPU compute commands with `run(cmd)`.
+1. Validate inputs and set the shapes of output and temporary tensors with `prepare()`.
+2. Obtain GPU buffers for the output and temporary tensors that have none.
+3. Record GPU compute commands with `run(cmd)`.
 
-This process connects tensor handles and records commands. Actual GPU computation happens after the recording is submitted. Buffer allocation and passing for intermediate tensors are described in [Intermediate results](tensor.md#63-intermediate-results). The conditions for sharing a user-provided output buffer are in [Final outputs](tensor.md#64-final-outputs).
+Connected slots share one tensor, so there is no step that passes results to the next nodes. Actual GPU computation happens after the recording is submitted. Buffer allocation for intermediate tensors is described in [Intermediate results](tensor.md#63-intermediate-results). The conditions for sharing a user-provided output buffer are in [Final outputs](tensor.md#64-final-outputs).
 
-A slot keeps one tensor (`value_`) and a flag for whether it was empty before `prepare()` (`wasEmpty_`). After each node's turn, the slots with the flag set and the input slots connected to a preceding node are cleared. This also applies to nodes excluded from the execution path. Final outputs remain as separate references in `OutputNode::cachedOutput_`. Reuse of intermediate buffers returned when slot references are cleared is covered in [Return and reuse](tensor.md#7-return-and-reuse).
+The shared tensor is in a [`Wire`](graph.md#21-structure). When recording starts, the last node that uses each `Wire` (`lastUser`) is determined, and the tensor is cleared after that node's turn. This also applies to nodes excluded from the execution path. Weights and caches, which already have a shape at that point, have a `nullptr` `lastUser` and are not cleared. Final outputs remain as separate references in `OutputNode::cachedOutput_`. Reuse of intermediate buffers returned when tensors are cleared is covered in [Return and reuse](tensor.md#7-return-and-reuse).
 
 ### 2.8 Submitting commands to the GPU queue
 
@@ -98,7 +97,7 @@ If no re-recording was needed, the existing command buffer is submitted as is. I
 
 ### 2.9 Assigning output tensor handles
 
-`lastSubmission_ = {this, submitCount_}` is recorded in the `cachedOutput_` of each output boundary reached in the current recording. That handle is assigned to the output pointer requested by the caller, and an empty `Tensor` is assigned to outputs that were not reached.
+`lastSubmission_ = {this, submitCount_}` is recorded in the `cachedOutput_` of each `OutputNode` reached in the current recording. That handle is assigned to the output pointer requested by the caller, and an empty `Tensor` is assigned to outputs that were not reached.
 
 The returned handles share the result storage.
 
@@ -135,7 +134,7 @@ Putting only new values into the same input buffer allows the recording to be re
 | Input shape | `InputNode::recordedShape_` |
 | Input GPU buffer | `InputNode::recordedInputBuffer_` |
 | Input offset | `InputNode::recordedInputBaseOffset_` |
-| Output storage | `data_` of the requested output `Tensor` and `cachedOutput_.data_` |
+| Output storage | `data_` and offset of the requested output `Tensor` and of `cachedOutput_` |
 | Profile tags | Invalidated directly by `enableProfile()` and `disableProfile()` |
 | Gate selection | `Gate::setOpen()` calls `invalidateCommandBuffer()` when the state changes |
 | Explicit request | `invalidateCommandBuffer()` |

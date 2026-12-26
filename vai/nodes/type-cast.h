@@ -80,7 +80,7 @@ inline void TypeCast::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = Tensor(inTen.shape(), config_.oDtype);
+    (*this)["out0"].resize(inTen.shape(), config_.oDtype);
 }
 
 inline void TypeCast::run(eva::CommandBuffer cmdBuff)

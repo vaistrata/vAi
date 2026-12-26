@@ -3631,7 +3631,7 @@ inline void Linear::prepare()
                     // clang-format on
                     descSetCast_ = gVaiDestSetPool(pipeCast_.descSetLayout(0));
                 }
-                (*this)["inputF16"] = Tensor(inShape, Dtype::Fp16);
+                (*this)["inputF16"].resize(inShape, Dtype::Fp16);
             }
 
             uint32_t pickedSplits = 1;
@@ -4139,7 +4139,7 @@ inline void Linear::prepare()
         // The partial buffer stays inside the tile branch: on the slab path
         // splitCount keeps the previous shape's value and must not be read.
         if (needReducePass())
-            (*this)["partial"] = Tensor({ splitCount, M, N }, oDtype);
+            (*this)["partial"].resize({ splitCount, M, N }, oDtype);
     }
 
     if (intDot_)
@@ -4157,14 +4157,14 @@ inline void Linear::prepare()
             if (!descSetQuant_)
                 descSetQuant_ = gVaiDestSetPool(pipeQuant_.descSetLayout(0));
         }
-        (*this)["inQuant"] = Tensor({ M, K }, Dtype::Qint8);
+        (*this)["inQuant"].resize({ M, K }, Dtype::Qint8);
     }
 
     auto outShape = inShape;
     outShape.back() = N;
     if (config_.glu)
         outShape.back() = N / 2u;
-    (*this)["out0"] = Tensor(outShape, oDtype);
+    (*this)["out0"].resize(outShape, oDtype);
 }
 
 inline void Linear::run(eva::CommandBuffer cmdBuff)

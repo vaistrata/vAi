@@ -23,9 +23,9 @@ namespace vai {
 //   input         which graph inputs the node needs named, one bit per input.
 //                 Not "which inputs can reach it": a slot left without a
 //                 producer stops the node, so the requirement is the AND over
-//                 its wired slots of the OR over each slot's producers. That is
+//                 its wired slots, and the OR for a partialInputs node. That is
 //                 a monotone condition, held here as the minimal input sets that
-//                 satisfy it — one set for every node a fan-in does not feed.
+//                 satisfy it — one set unless a partialInputs node is upstream.
 //
 // build() runs once per graph; beginRecord() freezes the two conditions a
 // recording bakes in.
@@ -117,8 +117,8 @@ inline void GraphController::build(const std::vector<Node*>& sortedNodes, const 
     {
         Node* node = sortedNodes[i];
 
-        // An input asks for itself; every other node asks for what its slots ask
-        // for, and a slot is satisfied by any one of its producers.
+        // An input asks for itself; every other node asks for what its slots'
+        // producers ask for.
         if (auto found = inputMask_.find(node); found != inputMask_.end())
         {
             listOfNeededInputs_[i] = { found->second };
@@ -131,7 +131,7 @@ inline void GraphController::build(const std::vector<Node*>& sortedNodes, const 
             // none of its producers has to drop it.
             std::vector<uint64_t> anySlot;
             for (auto& [name, slot] : node->slots())
-                for (const NodeSlot* producer : slot.fromSlots())
+                if (const NodeSlot* producer = slot.fromSlot())
                     for (uint64_t m : listOfNeededInputs_[index_.at(&producer->parent())])
                         addMinimal(anySlot, m);
             listOfNeededInputs_[i] = std::move(anySlot);
@@ -141,17 +141,13 @@ inline void GraphController::build(const std::vector<Node*>& sortedNodes, const 
             std::vector<uint64_t> neededInputs = { 0 };
             for (auto& [name, slot] : node->slots())
             {
-                if (slot.fromSlots().empty())
+                const NodeSlot* producer = slot.fromSlot();
+                if (!producer)
                     continue;
-
-                std::vector<uint64_t> anyProducer;
-                for (const NodeSlot* producer : slot.fromSlots())
-                    for (uint64_t m : listOfNeededInputs_[index_.at(&producer->parent())])
-                        addMinimal(anyProducer, m);
 
                 std::vector<uint64_t> both;
                 for (uint64_t a : neededInputs)
-                    for (uint64_t b : anyProducer)
+                    for (uint64_t b : listOfNeededInputs_[index_.at(&producer->parent())])
                         addMinimal(both, a | b);
                 neededInputs = std::move(both);
             }

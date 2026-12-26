@@ -128,7 +128,7 @@ inline void Pool2d<mode>::prepare()
     const size_t r = outShape.size();
     if (config_.channelsLast) { outShape[r - 3] = Ho; outShape[r - 2] = Wo; }
     else                      { outShape[r - 2] = Ho; outShape[r - 1] = Wo; }
-    (*this)["out0"] = Tensor(outShape, oDtype);
+    (*this)["out0"].resize(outShape, oDtype);
 
     const bool interior =
         mode == PoolMode::Max && !config_.channelsLast && !config_.ceilMode && K == 3u && S == 2u && P == 1u &&
