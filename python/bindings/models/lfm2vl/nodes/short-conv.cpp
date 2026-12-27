@@ -54,7 +54,8 @@ static void bindShortConv(nb::module_& m)
         "kv_cache_count is past 0; at 0, where it starts, every forward starts a sequence.",
         required("channels", &C::channels).check(atLeast(1u), "must be >= 1"),
         field("conv_len", &C::convLen)
-            .check([](uint32_t v) { return v >= 2u && v <= PyShortConv::maxConvLen; }, "must be in [2, 9]"))
+            .check([](uint32_t v) { return v >= 2u && v <= PyShortConv::maxConvLen; }, "must be in [2, 9]"),
+        field("o_dtype", &C::oDtype))
         .def_prop_rw(
             "kv_cache_count",
             [](PyShortConv& self) { return self.count(); },

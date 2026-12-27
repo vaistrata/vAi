@@ -60,7 +60,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             auto& patch = vision.patchEmbed;
             patch.project["weight"] = vai::Tensor(ckpt[root + "patch_embed.proj.weight"], wDt).reshape({ D, patch.K });
             patch.project["bias"] = vai::Tensor(ckpt[root + "patch_embed.proj.bias"], wDt);
-            vision.classToken["in0"] = vai::Tensor(ckpt[root + "cls_token"], vai::Dtype::Fp32).reshape({ 1, D });
+            vision.classToken["in0"] =
+                vai::Tensor(ckpt[root + "cls_token"], net.config().oDefaultDtype).reshape({ 1, D });
 
             vai::Tensor pos(ckpt[root + "pos_embed"], wDt);
             vision.posEmbed["table"] = pos.reshape({ pos.shape()[1], D });

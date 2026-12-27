@@ -16,11 +16,20 @@ First, define the values to compute and the supported input conditions. These co
 | Slot names | Inputs and outputs to connect in the graph | Input `in0`, output `out0` |
 | Shape | Meaning of each axis and supported sizes | Input and output have the same shape |
 | dtype | Supported input and output storage formats | FP32 and FP16 |
-| Configuration | Values to set when creating the `Node` | Activation function `actType`, in-place operation `inPlace` |
+| Configuration | Values to set when creating the `Node` | Activation function `actType`, in-place operation `inPlace`, output dtype `oDtype` |
 
 Document any restrictions on rank, dimension sizes, or alignment. For example, an operation that normalizes only the last dimension should specify that axis and the size of its weights.
 
-Configuration is set when the `Node` is created. The actual input shape and `dtype` are read in `prepare()`. The output `dtype` is not part of the `Node` configuration. `prepare()` takes the model's default output `dtype` from `oDefaultDtype()`. When only one `Node` has to output a different `dtype`, the model sets it in its `tuneDtypes<Name>()` with `tune(node.oDtype(), dtype)`, and the `Node` reads it as `oDtype_`. A weight's `dtype` is not configured either: it is read from the `Tensor` in the slot.
+Configuration is set when the `Node` is created. The actual input shape and `dtype` are read in `prepare()`. A weight's `dtype` is not configured: it is read from the `Tensor` in the slot.
+
+The output `dtype` depends on the kind of `Node`.
+
+| `Node` | Output `dtype` |
+|---|---|
+| A `Node` that computes values | `oDtype` in the configuration. When it is not set, `oDefaultDtype()`, the model's default output `dtype` |
+| A `Node` that only moves values, an in-place operation | The input's `dtype`. `Permute` can change it with `oDtype` in the configuration |
+
+For a `Node` that computes values, the model can also set the output `dtype` in its `tuneDtypes<Name>()` with `tune(node.oDtype(), dtype)`, which takes precedence over the configuration. The `Node` reads the resulting value as `oDtype_`.
 
 The following example declares a `Node` configured for ReLU as a model member. It leaves `inPlace` at its default value of `false`.
 ```cpp
@@ -51,13 +60,16 @@ public:
     struct Config {
         vai::ActType actType = vai::ActType::None;
         bool inPlace = false;
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     Activation(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
     PipeParams pipeParams;
 };
 
@@ -133,13 +145,12 @@ Each thread handles one element. `local_size_x = 256` is the number of threads i
 ```cpp
 inline void Activation::prepare()
 {
-    const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
     const Tensor& inTen = (*this)["in0"];
     VAI_ASSERT(inTen.validShape());
 
     const Dtype iDtype = inTen.dtype();
-    if (config_.inPlace)   // in-place reads and writes the same buffer
-        VAI_ASSERT(oDtype == iDtype);
+    VAI_ASSERT(!config_.inPlace || oDtype_ == Dtype::None);   // out0 is in0, at its dtype
+    const Dtype oDtype = config_.inPlace ? iDtype : (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
 
     const PipeParams p = { .iDtype = iDtype };
     if (!pipe || p != pipeParams)
@@ -329,7 +340,7 @@ bool hasShift() const { return (*this)["shift"].validShape(); }
 
 ### 6.2 In-place operation
 
-For in-place operation, set `inPlace` in `Config` to `true` when creating the `Node` in the model. This path uses the same `Tensor` for input and output and writes each result to the location read by `readO()`. The second buffer is left empty because the input is also read from the output buffer. Input and output dtypes must match. Also check whether another `Node` uses the original input values.
+For in-place operation, set `inPlace` in `Config` to `true` when creating the `Node` in the model. This path uses the same `Tensor` for input and output and writes each result to the location read by `readO()`. The second buffer is left empty because the input is also read from the output buffer. The output dtype is the input's, so `oDtype` is not set along with it. Also check whether another `Node` uses the original input values.
 
 ### 6.3 Combining results from multiple threads
 

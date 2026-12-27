@@ -228,6 +228,7 @@ public:
         std::optional<RopeConfig> ropeCfg;   // Q's rotation; absent: Q is read as it is
         uint32_t kHeadOffset = 0;            // token-major K: heads ahead of K's in a token row
         uint32_t vHeadOffset = 0;            // token-major V: heads ahead of V's in a token row
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     // Every path's key tile (fa / cm wgKv, Intel BK) divides it; prepare()
@@ -244,6 +245,8 @@ public:
     {
         causalMask = buffer;
     }
+
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
     vai::DtypeKnob& qkAccDtype() { return qkAccDtype_; }
 
@@ -272,6 +275,8 @@ public:
 private:
     // The output rows of one forward: what the split-K partials hold and the reduce folds.
     uint32_t outRows() const { return B * Tq_ * config_.numQHeads; }
+
+    vai::DtypeKnob oDtype_{ config_.oDtype };
 
     // Accumulators of the Intel kernel; the ggml kernels choose their own.
     vai::DtypeKnob qkAccDtype_{ vai::Dtype::Fp16 };   // Q K^T: Fp16 sums 32 head dims in fp16, the rest in fp32

@@ -102,7 +102,7 @@ struct Net : public vai::NeuralNet
     , backbone(64.0f * cfg.scale.width, std::round(3.0f * cfg.scale.depth))
     , neck(64.0f * cfg.scale.width, std::round(3.0f * cfg.scale.depth))
     , head({ .baseChannels = static_cast<uint32_t>(64.0f * cfg.scale.width), .numClasses = cfg.numClasses })
-    , detector({ .imageSize = runtimeCfg.imageSize, .numClasses = cfg.numClasses })
+    , detector({ .imageSize = runtimeCfg.imageSize, .numClasses = cfg.numClasses, .oDtype = vai::Dtype::Fp32 })
     {
         VAI_ASSERT(runtimeCfg.imageSize >= 32u && (runtimeCfg.imageSize % 32u) == 0u);
 

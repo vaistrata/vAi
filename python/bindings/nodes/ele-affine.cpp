@@ -5,6 +5,7 @@ namespace pyvai {
 
 static void bindEleAffine(nb::module_& m)
 {
+    using C = vai::node::EleAffine::Config;
     bindNode<vai::node::EleAffine>(
         m,
         "EleAffineNode",
@@ -13,7 +14,8 @@ static void bindEleAffine(nb::module_& m)
         "shift 0 otherwise), and at least one has to be. Each broadcasts to in0's "
         "shape right-aligned, as long as the axes it keeps are adjacent ([D] or "
         "[1, D] over [T, D], [C, 1, 1] over [C, H, W]). A gated residual x + g * y "
-        "is in0=y, scale=g, shift=x.");
+        "is in0=y, scale=g, shift=x.",
+        field("o_dtype", &C::oDtype));
 }
 PYVAI_NODE_BINDING(bindEleAffine);
 

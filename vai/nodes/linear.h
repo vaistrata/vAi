@@ -354,6 +354,7 @@ public:
         // reduce pass does. Takes no shift or scale.
         bool glu = false;
 
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     Linear(Config config);
@@ -366,6 +367,7 @@ public:
     // The graph wires "shift"; fixed once the net is built.
     bool hasShift() const { return (*this)["shift"].validShape(); }
 
+    vai::DtypeKnob& oDtype() { return oDtype_; }
     vai::DtypeKnob& accDtype() { return accDtype_; }
 
 #ifndef VAI_NO_XE3_TUNE
@@ -387,6 +389,7 @@ public:
     void setStoreInKernel(bool allowed) { storeAllowed_ = allowed; }
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
     vai::DtypeKnob accDtype_{ vai::Dtype::Fp16 };   // the sums
 
     // N positions per slab workgroup for the current shape.

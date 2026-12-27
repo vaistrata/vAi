@@ -17,7 +17,8 @@ static void bindLayerNorm(nb::module_& m)
         "statistics accumulate in fp32 whatever the I/O dtypes. in_place makes "
         "out0 the input itself.",
         field("eps", &C::eps),
-        field("in_place", &C::inPlace));
+        field("in_place", &C::inPlace),
+        field("o_dtype", &C::oDtype).check(unsetInPlace, "must be None with in_place"));
 }
 PYVAI_NODE_BINDING(bindLayerNorm);
 

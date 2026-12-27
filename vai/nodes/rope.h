@@ -94,17 +94,20 @@ public:
     struct Config {
         RopeConfig cfg;         // frequencies; describe the whole model
         uint32_t headDim;       // Dh, must be even
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     Rope(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
     void setStartPos(eva::Buffer buffer) { startPos_ = buffer; }
     void setPositions(Tensor positions);
     void setGridWidth(uint32_t width);
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
     PipeParams pipeParams;
 };
 

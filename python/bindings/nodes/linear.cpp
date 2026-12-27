@@ -21,7 +21,8 @@ static void bindLinear(nb::module_& m)
         required("out_dim", &C::outDim),
         field("act_type", &C::actType),
         // The core asserts (aborts) on the tile path.
-        field("split_size", &C::splitSize).check([](uint32_t s) { return s == 0 || s >= 32; }, "must be 0 or >= 32"));
+        field("split_size", &C::splitSize).check([](uint32_t s) { return s == 0 || s >= 32; }, "must be 0 or >= 32"),
+        field("o_dtype", &C::oDtype));
 }
 PYVAI_NODE_BINDING(bindLinear);
 

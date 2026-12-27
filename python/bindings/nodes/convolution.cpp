@@ -20,7 +20,8 @@ static void bindConvolution(nb::module_& m)
         required("kernel_size", &C::kernelSize).check([](uint32_t k) { return k % 2 == 1; }, "must be odd"),
         required("stride", &C::stride).check(atLeast(1u), "must be >= 1"),
         field("residual_order", &C::residualOrder),
-        field("act_type", &C::actType));
+        field("act_type", &C::actType),
+        field("o_dtype", &C::oDtype));
 }
 PYVAI_NODE_BINDING(bindConvolution);
 

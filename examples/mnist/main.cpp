@@ -103,7 +103,7 @@ struct Net : public vai::NeuralNet
     : NeuralNet(netCfg)
     , convX2({ 1, 32, 64 }, 3)
     , flatten()
-    , linear({ .inDim = 7 * 7 * 64, .outDim = 10 })
+    , linear({ .inDim = 7 * 7 * 64, .outDim = 10, .oDtype = vai::Dtype::Fp32 })
     {
         // clang-format off
         input("in0") - convX2 - flatten - linear - output("out0");

@@ -44,13 +44,15 @@ public:
 
     struct Config
     {
-        uint32_t channels;      // C (= hidden size)
-        uint32_t convLen = 3;   // L (conv_L_cache); L-1 tokens carried
+        uint32_t channels;                      // C (= hidden size)
+        uint32_t convLen = 3;                   // L (conv_L_cache); L-1 tokens carried
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     ShortConv(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
     // The tokens ahead of this forward, 0 at a sequence start: a count the host writes
     // before the forward. A CacheManager's endPos will not do, as a cache ahead of this
@@ -58,6 +60,7 @@ public:
     void setKvCacheCounter(eva::Buffer buffer) { kvCacheCounter_ = buffer; }
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
     PipeParams pipeParams_;
 };
 

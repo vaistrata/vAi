@@ -13,7 +13,7 @@ static void bindSlice(nb::module_& m)
         "Take `count` consecutive indices from `axis` of in0 (rank >= 2), "
         "starting at `start`; a negative axis or start counts from the end. When only "
         "size-1 axes sit ahead of `axis` (axis 0 always), out0 may alias in0's "
-        "buffer, so in0 must be at the net's o_default_dtype.",
+        "buffer. out0 is at in0's dtype.",
         required("start", &C::start),
         field("count", &C::count).check(atLeast(1u), "must be >= 1"),
         field("axis", &C::axis));

@@ -14,7 +14,8 @@ static void bindCyclicTableReader(nb::module_& m)
         "set with) per forward: forward k after rewind() writes row k % num_rows "
         "to out0, the table's shape without its leading axis. in0 only schedules "
         "the node; what it holds is never read.",
-        required("num_rows", &C::numRows).check(atLeast(1u), "must be >= 1"))
+        required("num_rows", &C::numRows).check(atLeast(1u), "must be >= 1"),
+        field("o_dtype", &C::oDtype))
         .def("rewind",
              &vai::node::CyclicTableReader::rewind,
              "Start over at row 0. Not synchronized: call net.sync() first if a "

@@ -125,6 +125,7 @@ struct Net : public vai::NeuralNet
     , velocityHead({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.actionDim,
+          .oDtype = vai::Dtype::Fp32,
       })
     {
         // clang-format off

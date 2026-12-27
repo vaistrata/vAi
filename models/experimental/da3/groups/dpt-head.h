@@ -211,6 +211,7 @@ struct DptHead : public vai::NodeGroup
           .kernelSize = 1,
           .stride = 1,
       })
+    , depth({ .oDtype = vai::Dtype::Fp32 })
     , depthMap({ config.imageHeight, config.imageWidth }, 3)
     {
         const uint32_t Gh = config.gridHeight;
@@ -286,7 +287,7 @@ struct DptHead : public vai::NodeGroup
             });
             depthLogit.emplace(vai::node::Slice::Config{ .axis = 1, .start = 0, .count = 1 });
             confLogit.emplace(vai::node::Slice::Config{ .axis = 1, .start = 1, .count = 1 });
-            confidence.emplace(node::Exp::Config{ .offset = 1.0f });
+            confidence.emplace(node::Exp::Config{ .offset = 1.0f, .oDtype = vai::Dtype::Fp32 });
             confMap.emplace(std::vector<int64_t>{ config.imageHeight, config.imageWidth }, 3);
         }
         else
@@ -304,6 +305,7 @@ struct DptHead : public vai::NodeGroup
                 .kernelSize = 1,
                 .stride = 1,
                 .actType = vai::ActType::Relu,
+                .oDtype = vai::Dtype::Fp32,
             });
             skyMap.emplace(std::vector<int64_t>{ config.imageHeight, config.imageWidth }, 3);
         }

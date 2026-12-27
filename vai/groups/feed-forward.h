@@ -27,11 +27,12 @@ struct FeedForward : public vai::NodeGroup
         uint32_t hiddenDim;
         uint32_t outDim;
         vai::ActType actType = vai::ActType::None;
+        vai::Dtype oDtype = vai::Dtype::None;   // fc2's; None: the net's oDefaultDtype
     };
 
     FeedForward(Config config)
     : fc1({ .inDim = config.inDim, .outDim = config.hiddenDim, .actType = config.actType })
-    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim })
+    , fc2({ .inDim = config.hiddenDim, .outDim = config.outDim, .oDtype = config.oDtype })
     {
         // clang-format off
         fc1 - fc2;

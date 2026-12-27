@@ -21,7 +21,6 @@ public:
     struct PipeParams
     {
         vai::Dtype iDtype = vai::Dtype::None;
-        vai::Dtype oDtype = vai::Dtype::None;
 
         bool operator==(const PipeParams&) const = default;
     };
@@ -64,19 +63,18 @@ inline PixelUnshuffle::PixelUnshuffle(Config config)
 
 inline void PixelUnshuffle::prepare()
 {
-    const vai::Dtype oDtype = (oDtype_ == vai::Dtype::None) ? oDefaultDtype() : oDtype_;
     const vai::Tensor& inTen = (*this)["in0"];
     VAI_ASSERT(inTen.shape().size() == 2);
     VAI_ASSERT(inTen.shape()[0] == config_.gridH * config_.gridW);
     VAI_ASSERT(inTen.shape()[1] == config_.channels);
 
-    const PipeParams p = { .iDtype = inTen.dtype(), .oDtype = oDtype };
+    const PipeParams p = { .iDtype = inTen.dtype() };
     if (!pipe_ || p != pipeParams_)
     {
         pipeParams_ = p;
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_LFM2VL_SHADER_OUTPUT_DIR, "pixel-unshuffle", {
-            eva::constant_id<SPEC_ID_DTYPE_O>(p.oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_O>(p.iDtype),   // dtypeO
             eva::constant_id<SPEC_ID_DTYPE_I>(p.iDtype),   // dtypeI
         });
         // clang-format on
@@ -86,7 +84,7 @@ inline void PixelUnshuffle::prepare()
 
     const uint32_t f = config_.factor;
     const uint32_t outTokens = (config_.gridH / f) * (config_.gridW / f);
-    (*this)["out0"].resize({ outTokens, f * f * config_.channels }, oDtype);
+    (*this)["out0"].resize({ outTokens, f * f * config_.channels }, inTen.dtype());
 }
 
 inline void PixelUnshuffle::run(eva::CommandBuffer cmdBuff)

@@ -52,7 +52,9 @@ static void bindAttention(nb::module_& m)
                std::optional<vai::RopeConfig>
                    rope,
                uint32_t k_head_offset,
-               uint32_t v_head_offset) {
+               uint32_t v_head_offset,
+               std::optional<vai::Dtype>
+                   o_dtype) {
                 requireCurrentNet("AttentionNode");
                 // The core's own check divides by the head count.
                 if (num_q_heads == 0 || head_dim == 0)
@@ -68,6 +70,8 @@ static void bindAttention(nb::module_& m)
                 }
                 if (kv_head_first && (k_head_offset || v_head_offset))
                     throw nb::value_error("AttentionNode: head offsets need token-major K / V (kv_head_first=False)");
+                if (o_dtype)
+                    requireFloatDtype(*o_dtype, "AttentionNode: o_dtype");
                 new (self) PyAttention(
                     vai::node::Attention::Config{
                         .headDim = head_dim,
@@ -78,6 +82,7 @@ static void bindAttention(nb::module_& m)
                         .ropeCfg = rope,
                         .kHeadOffset = k_head_offset,
                         .vHeadOffset = v_head_offset,
+                        .oDtype = o_dtype.value_or(vai::Dtype::None),
                     },
                     causal ? 1u : 0u);
             },
@@ -90,6 +95,7 @@ static void bindAttention(nb::module_& m)
             nb::arg("rope") = nb::none(),
             nb::arg("k_head_offset") = 0u,
             nb::arg("v_head_offset") = 0u,
+            nb::arg("o_dtype") = nb::none(),
             "Attention over token-major Q [..., Tq, H, head_dim] (H = Hq, or more: Q's heads "
             "lead each row) and K / V [..., Hkv, Tk, head_dim] (kv_head_first, as a "
             "CacheManagerNode lays them out), else token-major [..., Tk, H, head_dim] with K's "

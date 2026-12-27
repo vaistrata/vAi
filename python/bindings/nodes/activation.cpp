@@ -12,9 +12,10 @@ static void bindActivation(nb::module_& m)
         m,
         "ActivationNode",
         "Element-wise activation over in0. in_place=True aliases out0 onto in0's "
-        "buffer, so in0 must be at the net's o_default_dtype.",
+        "buffer, at its dtype.",
         required("act_type", &C::actType),
-        field("in_place", &C::inPlace));
+        field("in_place", &C::inPlace),
+        field("o_dtype", &C::oDtype).check(unsetInPlace, "must be None with in_place"));
 }
 PYVAI_NODE_BINDING(bindActivation);
 

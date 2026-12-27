@@ -51,7 +51,7 @@ struct PatchEmbedding : public vai::NodeGroup
     : K(config.imageChannels * config.patchSize * config.patchSize)
     , splitRows({ .axis = -2, .sizes = { -1, config.tileSize, config.patchSize } })
     , splitCols({ .axis = -1, .sizes = { -1, config.tileSize, config.patchSize } })
-    , perPatches({ 1, 4, 2, 5, 0, 3, 6 })
+    , perPatches({ 1, 4, 2, 5, 0, 3, 6 }, { .oDtype = ownedNet_->config().oDefaultDtype })
     , mergePatches({ -1, K }, 7)
     , project({ .inDim = K, .outDim = config.embedDim })
     {

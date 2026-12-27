@@ -379,8 +379,8 @@ private:
 };
 
 
-// The constructor picks it. The residual stream outgrows the fp16 range, so its nodes and the
-// branch outputs the post-norms add to it write fp32, whatever oDefaultDtype is.
+// The constructor picks it. The residual stream outgrows the fp16 range, so the embedding and the
+// branch outputs, which the post-norms add to it in place, write fp32, whatever oDefaultDtype is.
 template <>
 inline void Net::tuneDtypes<"base">(vai::DtypeTuner& tune)
 {
@@ -388,11 +388,7 @@ inline void Net::tuneDtypes<"base">(vai::DtypeTuner& tune)
     for (auto& block : decoder.blocks)
     {
         tune(block.mhAttn.projOut.oDtype(), vai::Dtype::Fp32);
-        tune(block.norm2.oDtype(), vai::Dtype::Fp32);
-        if (block.lastRow)
-            tune(block.lastRow->oDtype(), vai::Dtype::Fp32);
         tune(block.ffn.out.oDtype(), vai::Dtype::Fp32);
-        tune(block.norm4.oDtype(), vai::Dtype::Fp32);
     }
 }
 

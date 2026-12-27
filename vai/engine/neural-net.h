@@ -155,11 +155,10 @@ public:
 };
 
 
-// A node's tunable dtype. Anyone reads it; only DtypeTuner and NeuralNet write it.
+// A node's tunable dtype. Anyone reads it; only DtypeTuner writes it.
 class DtypeKnob
 {
     friend class DtypeTuner;
-    friend class NeuralNet;
 
     vai::Dtype dtype_;
 
@@ -203,7 +202,6 @@ public:
 protected:
     const NeuralNet* ownedNet_ = nullptr;
     uint32_t flags_ = 0;
-    vai::DtypeKnob oDtype_{ vai::Dtype::None };   // None: the net's oDefaultDtype
 
     void addSlot(const std::string& name) { slots_.try_emplace(name, this); }
 
@@ -217,8 +215,6 @@ public:
     BufferPool& bufferPool() const;
 
     const std::string& getProfileTag() const;
-
-    DtypeKnob& oDtype() { return oDtype_; }
 
     uint32_t flags() const
     {
@@ -409,13 +405,8 @@ public:
         return inputs_.try_emplace(name).first->second;
     }
 
-    // The node feeding this output writes at dtype, for its other readers too.
-    OutputNode& output(const std::string& name, vai::Dtype dtype = vai::Dtype::Fp32)
-    {
-        OutputNode& node = outputs_.try_emplace(name).first->second;
-        node.oDtype_.dtype_ = dtype;
-        return node;
-    }
+    // The output comes back at the dtype its node writes.
+    OutputNode& output(const std::string& name) { return outputs_.try_emplace(name).first->second; }
 
     void invalidateCommandBuffer() const
     {

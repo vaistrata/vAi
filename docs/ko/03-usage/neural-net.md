@@ -25,7 +25,7 @@ input("inTokenIds") - embedding - decoder - lmHead - topkSampling - output("next
 
 그룹이 공개한 슬롯은 그래프 안에서 연결할 때 사용합니다. 모델 밖에서 이름으로 값을 넘기거나 받을 지점은 `input()`과 `output()`으로 등록합니다.
 
-모델 출력의 dtype은 `output(name, dtype)`의 두 번째 인자이고 기본값은 `Dtype::Fp32`입니다. 그 출력에 연결된 노드가 이 dtype으로 쓰며, 그 노드의 결과를 받는 다른 노드도 같은 dtype을 받습니다. 같은 이름으로 다시 부르면 마지막 호출의 dtype이 적용됩니다.
+모델 출력의 dtype은 그 출력에 연결된 노드의 출력 dtype입니다. 결과를 FP32로 받으려면 마지막으로 값을 계산하는 노드의 설정에 `.oDtype = Dtype::Fp32`를 적습니다.
 
 <a id="2-연결"></a>
 

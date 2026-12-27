@@ -10,14 +10,14 @@ namespace vai::node {
   Permute - Permutes the axes of a tensor of any rank.
   Input: in0 [..., D0, .., Dk-1], k = perms.size()
   Output: [..., the last k axes reordered by perms]; reshape-only fast path when
-          layout is unchanged
+          layout and dtype are unchanged
 
   perms reorders the last k axes of in0 and the axes ahead of them pass through, so a
   leading batch axis may be there or not. Among the last k, output dimension i is input
   dimension perms[i], and perms must be a permutation of {0, .., k-1}. The leading axes
   fold into one, so k (plus one when there are leading axes) is at most
-  PERMUTE_MAX_RANK. When the permutation preserves memory order and the dtype is
-  unchanged, the output aliases the input; otherwise it uses new contiguous storage.
+  PERMUTE_MAX_RANK. When the permutation preserves memory order and oDtype is in0's,
+  the output aliases the input; otherwise it uses new contiguous storage.
 
   The rank is a specialization constant, so the pool holds one pipeline per rank.
 =============================================================================*/
@@ -40,6 +40,7 @@ public:
 
     struct Config
     {
+        vai::Dtype oDtype = vai::Dtype::None;   // None: in0's dtype
     } config_;
 
     Permute(std::vector<uint32_t> perms, Config config);
@@ -63,10 +64,10 @@ inline Permute::Permute(std::vector<uint32_t> perms, Config config = Config())
 
 inline void Permute::prepare()
 {
-    const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
     const Tensor& inTen = (*this)["in0"];
 
     const Dtype iDtype = inTen.dtype();
+    const Dtype oDtype = (config_.oDtype == Dtype::None) ? iDtype : config_.oDtype;
 
     // The axes ahead of the last k pass through, folded into one outer axis that
     // stays first.
@@ -170,8 +171,7 @@ inline void Permute::prepare()
     for (size_t i = 0; i < k; ++i)
         outShape.push_back(shape[lead + perms_[i]]);
 
-    // Pass-through requires the dtype to stay unchanged.
-    if (canSkip && iDtype == oDtype)
+    if (canSkip && oDtype == iDtype)
     {
         (*this)["out0"] = inTen.reshape(outShape);
         skip = true;

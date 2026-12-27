@@ -11,7 +11,8 @@ static void bindGatedMul(nb::module_& m)
         "GatedMulNode",
         "Gated FFN tail: out0 [..., H] = act(gate) * up, where gate and up are "
         "the first and second halves of in0 [..., 2H].",
-        field("act_type", &C::actType));
+        field("act_type", &C::actType),
+        field("o_dtype", &C::oDtype));
 }
 PYVAI_NODE_BINDING(bindGatedMul);
 

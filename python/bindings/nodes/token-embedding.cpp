@@ -18,7 +18,8 @@ static void bindTokenEmbedding(nb::module_& m)
         required("vocab_size", &C::vocabSize),
         required("embed_dim", &C::embedDim),
         field("pos_table_size", &C::posTableSize),
-        field("scale", &C::scale))
+        field("scale", &C::scale),
+        field("o_dtype", &C::oDtype))
         .def(
             "set_kv_cache_counter",
             [](vai::node::TokenEmbedding& self, vai::node::CacheManager& cache) {

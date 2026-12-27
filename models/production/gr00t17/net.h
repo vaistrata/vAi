@@ -245,6 +245,7 @@ struct Net : public vai::NeuralNet
           .hiddenDim = modelCfg.hiddenDim,
           .outDim = modelCfg.actionDim,
           .actType = vai::ActType::Relu,
+          .oDtype = vai::Dtype::Fp32,
       })
     {
         const Embodiment& emb = modelCfg.embodiment;
@@ -273,10 +274,10 @@ struct Net : public vai::NeuralNet
         }
 
         languageEncoder - vlln - vlSelfAttention;
-        vlSelfAttention - textTokens  - textKv  - output("outTextKv", config().oDefaultDtype);
-        vlSelfAttention - imageTokens - imageKv - output("outImageKv", config().oDefaultDtype);
+        vlSelfAttention - textTokens  - textKv  - output("outTextKv");
+        vlSelfAttention - imageTokens - imageKv - output("outImageKv");
 
-        input("inState") - stateEncoder - output("outStateFeatures", config().oDefaultDtype);
+        input("inState") - stateEncoder - output("outStateFeatures");
 
         // The action decode, i.e. the denoise steps, starts here.
         for (uint32_t j = 0; j < crossBlocks; ++j)

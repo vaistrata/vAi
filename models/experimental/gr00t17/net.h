@@ -99,10 +99,10 @@ struct PrefillNet : public vai::NeuralNet
         }
 
         languageEncoder - vlln - vlSelfAttention;
-        vlSelfAttention - textTokens  - textKv  - output("outTextKv", config().oDefaultDtype);
-        vlSelfAttention - imageTokens - imageKv - output("outImageKv", config().oDefaultDtype);
+        vlSelfAttention - textTokens  - textKv  - output("outTextKv");
+        vlSelfAttention - imageTokens - imageKv - output("outImageKv");
 
-        input("inState") - stateEncoder - output("outStateFeatures", config().oDefaultDtype);
+        input("inState") - stateEncoder - output("outStateFeatures");
         // clang-format on
 
         causalMask = vai::createCausalMask(device(), 1);
@@ -259,6 +259,7 @@ struct DecodeNet : public vai::NeuralNet
           .hiddenDim = modelCfg.hiddenDim,
           .outDim = modelCfg.actionDim,
           .actType = vai::ActType::Relu,
+          .oDtype = vai::Dtype::Fp32,
       })
     {
         VAI_ASSERT(modelCfg.embodiment.actionWidth() <= modelCfg.actionDim);

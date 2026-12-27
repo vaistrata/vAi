@@ -71,7 +71,6 @@ inline Expand::Expand(Config config)
 
 inline void Expand::prepare()
 {
-    const vai::Dtype oDtype = (oDtype_ == vai::Dtype::None) ? oDefaultDtype() : oDtype_;
     const vai::Tensor& inTen = (*this)["in0"];
     const vai::Tensor& likeTen = (*this)["like"];
     VAI_ASSERT(inTen.validShape());
@@ -137,7 +136,7 @@ inline void Expand::prepare()
     VAI_ASSERT(rank <= maxRank);
 
     const vai::Dtype iDtype = inTen.dtype();
-    skip_ = !anyRepeat && !config_.constantInput && iDtype == oDtype;
+    skip_ = !anyRepeat && !config_.constantInput;
     if (skip_)
     {
         (*this)["out0"] = inTen.reshape(outShape);
@@ -151,7 +150,7 @@ inline void Expand::prepare()
         // clang-format off
         pipe_ = pipelinePool().request(EXPERIMENTAL_DA3_SHADER_OUTPUT_DIR, "expand", {
             eva::constant_id<0>(rank),                   // rank
-            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_O>(iDtype),   // dtypeO
             eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)    // dtypeI
         });
         // clang-format on
@@ -159,7 +158,7 @@ inline void Expand::prepare()
             descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));
     }
 
-    (*this)["out0"].resize(outShape, oDtype);
+    (*this)["out0"].resize(outShape, iDtype);
 }
 
 inline void Expand::run(eva::CommandBuffer cmdBuff)

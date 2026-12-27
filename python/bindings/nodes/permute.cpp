@@ -1,6 +1,7 @@
 #include "python/bindings/nodes/bind-node.h"
 #include "vai/nodes/permute.h"
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -11,7 +12,7 @@ static void bindPermute(nb::module_& m)
     nb::class_<vai::node::Permute, vai::Node>(m, "PermuteNode")
         .def(
             "__init__",
-            [](vai::node::Permute* self, std::vector<uint32_t> perms) {
+            [](vai::node::Permute* self, std::vector<uint32_t> perms, std::optional<vai::Dtype> oDtype) {
                 requireCurrentNet("PermuteNode");
                 // The core stores perms unvalidated and indexes with them —
                 // out-of-range or duplicate entries are an OOB read at prepare.
@@ -30,13 +31,18 @@ static void bindPermute(nb::module_& m)
                             "PermuteNode: perms must be a permutation of (0, .., len(perms) - 1)");
                     seen[axis] = true;
                 }
-                new (self) vai::node::Permute(std::move(perms));
+                vai::node::Permute::Config config{};
+                if (oDtype)
+                    config.oDtype = *oDtype;
+                requireFloatDtype(config.oDtype, "PermuteNode: o_dtype");
+                new (self) vai::node::Permute(std::move(perms), config);
             },
             nb::arg("perms"),
+            nb::arg("o_dtype") = nb::none(),
             "perms reorders the last len(perms) axes of in0 and the axes ahead of them "
             "pass through. Among those, out0 dimension i is in0 dimension perms[i]. "
-            "out0 aliases in0's buffer when the permutation keeps memory order and in0 "
-            "is at the net's o_default_dtype.");
+            "out0 is at o_dtype, in0's dtype when it is not given, and aliases in0's "
+            "buffer when the permutation keeps memory order and the dtype.");
 }
 PYVAI_NODE_BINDING(bindPermute);
 

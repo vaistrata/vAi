@@ -411,10 +411,6 @@ void NeuralNet::sortNodes()
         totalInputs.push_back(&inputNode);
 
     controller_->build(sortedNodes_, totalInputs);
-
-    for (auto& [name, outputNode] : outputs_)
-        if (NodeSlot* producer = outputNode.slots_.at("in0").fromSlot())
-            producer->parent_.oDtype_.dtype_ = outputNode.oDtype_;
 }
 
 void NeuralNet::uploadModelParams()

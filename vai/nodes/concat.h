@@ -19,7 +19,7 @@ namespace vai::node {
   shader runs — axis 0 is always this case, and so is a deeper axis with nothing but
   size-1 axes in front. One input arriving is then the whole output and out0 aliases it.
   Past 1 the runs interleave and a gather kernel reads them, which is where the 8-input
-  limit and the dtype conversion live.
+  limit lives.
 
   allowPartialInputs lets a recording bring only some of them; the rest are not joined.
   Off, every input is required, so a recording that cannot supply one drops this node.
@@ -78,7 +78,6 @@ inline Concat::Concat(Config config)
 
 inline void Concat::prepare()
 {
-    const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
     const Tensor* first = nullptr;
     uint32_t concatDim = 0;
 
@@ -110,12 +109,11 @@ inline void Concat::prepare()
 
     const Dtype iDtype = first->dtype();
 
-    // Nothing ahead of the axis means nothing to step over: each input lands as one
-    // run. A dtype change has to pass through the kernel whatever the shape.
+    // Nothing ahead of the axis means nothing to step over: each input lands as one run.
     uint32_t outer = 1;
     for (uint32_t d = 0; d < axisIdx; ++d)
         outer *= first->shape()[d];
-    contiguous = (outer == 1 && iDtype == oDtype);
+    contiguous = (outer == 1);
 
     std::vector<uint32_t> outShape = first->shape();
     outShape[axisIdx] = concatDim;
@@ -124,7 +122,7 @@ inline void Concat::prepare()
     if (skip)
         (*this)["out0"] = *first;
     else
-        (*this)["out0"].resize(outShape, oDtype);
+        (*this)["out0"].resize(outShape, iDtype);
 
     if (contiguous)
         return;
@@ -137,8 +135,8 @@ inline void Concat::prepare()
         pipeParams = p;
         // clang-format off
         pipe = pipelinePool().request("concat", {
-            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
-            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)           // dtypeI (all inputs)
+            eva::constant_id<SPEC_ID_DTYPE_O>(iDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)    // dtypeI (all inputs)
         });
         // clang-format on
         if (!descSet)

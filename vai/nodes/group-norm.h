@@ -60,12 +60,14 @@ public:
         uint32_t groups;
         float eps = 1e-5f;
         vai::ActType actType = vai::ActType::None;
-        bool inPlace = false;   // out0 is in0
+        bool inPlace = false;                   // out0 is in0
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     GroupNorm(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
     // The loader filled it, or the graph wires it.
     bool hasShift() const { return (*this)["shift"].validShape(); }
@@ -73,6 +75,7 @@ public:
     bool hasResidual() const { return (*this)["residual"].validShape(); }
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
     GnTuningParams gnParams;   // cached selection; pipeline re-requested on change
     uint32_t samples_ = 1;     // the input's axes before C, multiplied
 };
@@ -131,7 +134,6 @@ inline GroupNorm::GroupNorm(Config config)
 
 inline void GroupNorm::prepare()
 {
-    const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
     const Tensor& inTen = (*this)["in0"];
     const Tensor& scaleTen = (*this)["scale"];
     const Tensor* shiftTen = hasShift() ? &(*this)["shift"] : nullptr;
@@ -147,8 +149,8 @@ inline void GroupNorm::prepare()
     VAI_ASSERT(C % config_.groups == 0u);
 
     const Dtype iDtype = inTen.dtype();
-    if (config_.inPlace)   // in-place reads and writes the same buffer
-        VAI_ASSERT(oDtype == iDtype);
+    VAI_ASSERT(!config_.inPlace || oDtype_ == Dtype::None);   // out0 is in0, at its dtype
+    const Dtype oDtype = config_.inPlace ? iDtype : (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
     // scale / shift share dtypeW: the loader's dtype, or the producer's when wired.
     const Dtype wDtype = scaleTen.dtype();
     VAI_ASSERT(scaleTen.isShapeOf(C));
@@ -163,7 +165,7 @@ inline void GroupNorm::prepare()
 
     const uint32_t chPerGroup = C / config_.groups;
 
-    const GnTuningParams t = gnTuning(chPerGroup, HW, iDtype, config_.inPlace ? iDtype : oDtype, device());
+    const GnTuningParams t = gnTuning(chPerGroup, HW, iDtype, oDtype, device());
     if (!pipe || !(t == gnParams))
     {
         gnParams = t;
@@ -183,7 +185,7 @@ inline void GroupNorm::prepare()
             eva::constant_id<8>(hasResidual() ? 1u : 0u),           // hasResidual
             eva::constant_id<10>(config_.inPlace ? 1u : 0u),        // inPlace
             eva::constant_id<SPEC_ID_ACT_TYPE>((uint32_t)config_.actType),
-            eva::constant_id<SPEC_ID_DTYPE_O>(config_.inPlace ? iDtype : oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),              // dtypeO
             eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),              // dtypeI
             eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),              // dtypeW (scale & shift)
             eva::constant_id<SPEC_ID_ALIGNED>(t.aligned ? 1u : 0u)  // vec4 I/O

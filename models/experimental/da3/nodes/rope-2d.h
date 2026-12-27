@@ -48,16 +48,19 @@ public:
         uint32_t prefixTokens = 0;    // tokens ahead of each view's grid, at (0, 0)
         bool sharedGridPos = false;   // every grid token at the grid's first position
         bool tokenMajor = false;      // in0 / out0 [..., Tq, H, Dh], as the projection leaves Q and K
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     Rope2D(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
     void setGridWidth(uint32_t width);
     void setGridHeight(uint32_t height);
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
     PipeParams pipeParams_;
 };
 

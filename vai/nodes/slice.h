@@ -62,7 +62,6 @@ inline Slice::Slice(Config config)
 
 inline void Slice::prepare()
 {
-    const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
     const Tensor& inTen = (*this)["in0"];
     VAI_ASSERT(inTen.validShape());
 
@@ -84,7 +83,7 @@ inline void Slice::prepare()
     startIdx = uint32_t(start);
 
     // The whole axis is the input itself.
-    skip = (startIdx == 0 && config_.count == axisSize && oDtype == iDtype);
+    skip = (startIdx == 0 && config_.count == axisSize);
     if (skip)
     {
         (*this)["out0"] = inTen;
@@ -109,7 +108,7 @@ inline void Slice::prepare()
             pipeParams = p;
             // clang-format off
             pipe = pipelinePool().request("slice", {
-                eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+                eva::constant_id<SPEC_ID_DTYPE_O>(iDtype),   // dtypeO
                 eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),   // dtypeI
             });
             // clang-format on
@@ -117,13 +116,9 @@ inline void Slice::prepare()
                 descSet = gVaiDestSetPool(pipe.descSetLayout(0));
         }
 
-        (*this)["out0"].resize(outShape, oDtype);
+        (*this)["out0"].resize(outShape, iDtype);
         return;
     }
-
-    // Bytes move as they are on this path, so a declared cast has no kernel to
-    // happen in.
-    VAI_ASSERT(oDtype == iDtype);
 
     Tensor sliced = inTen.view(outShape, inTen.baseOffset() + startIdx * inner);
 
@@ -131,7 +126,7 @@ inline void Slice::prepare()
     if (skip)
         (*this)["out0"] = std::move(sliced);
     else
-        (*this)["out0"].resize(outShape, inTen.dtype());
+        (*this)["out0"].resize(outShape, iDtype);
 }
 
 inline void Slice::run(eva::CommandBuffer cmdBuff)
