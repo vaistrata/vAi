@@ -122,7 +122,7 @@ inline void Concat::prepare()
     if (skip)
         (*this)["out0"] = *first;
     else
-        (*this)["out0"].resize(outShape, iDtype);
+        (*this)["out0"] = Tensor(outShape, iDtype);
 
     if (contiguous)
         return;

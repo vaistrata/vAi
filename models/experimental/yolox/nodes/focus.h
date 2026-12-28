@@ -376,7 +376,7 @@ inline void Focus::prepare()
     shape[shape.size() - 3] = workload.co;
     shape[shape.size() - 2] = workload.ho;
     shape.back() = workload.wo;
-    (*this)["out0"].resize(shape, workload.oDtype);
+    (*this)["out0"] = vai::Tensor(shape, workload.oDtype);
 }
 
 inline void Focus::transformWeight(const vai::node::Workload& workload)

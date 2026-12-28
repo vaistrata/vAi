@@ -76,7 +76,7 @@ inline void Argmax::prepare()
 
     // [M] of raw uint32 indices (Dtype has no integer kind yet, so we reuse
     // fp32 as a generic 4-byte container).
-    (*this)["out0"].resize({ M }, Dtype::Fp32);
+    (*this)["out0"] = Tensor({ M }, Dtype::Fp32);
 }
 
 inline void Argmax::run(eva::CommandBuffer cmdBuff)

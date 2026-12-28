@@ -30,7 +30,7 @@ class Tensor
 
 Shape and Offset are in `Tensor`; Host data, the Device buffer, Dtype, and transfer state are in `TensorData`. Copying, `reshape()`, and `view()` only increase the `shared_ptr` count and share the `TensorData`. `permute()`, `split()`, and `concat()` create a new `TensorData` and copy Host data.
 
-Constructing with a Shape creates the storage through `std::make_shared<TensorData>(dtype)`; at this point, Host data is empty and there is no Device buffer. `resize()` gives a new Shape and Dtype. It keeps the Device buffer if the Dtype is the same and the result fits there, and creates a new `TensorData` otherwise. `byteOffset()` computes the byte position by multiplying the Offset by the element size.
+Constructing with a Shape creates the storage through `std::make_shared<TensorData>(dtype)`; at this point, Host data is empty and there is no Device buffer. `byteOffset()` computes the byte position by multiplying the Offset by the element size.
 
 ## 2. PooledBuffer
 
@@ -148,7 +148,9 @@ A tensor that `prepare()` gave a Shape but that has no buffer gets one with `req
 
 ### 6.4 Final outputs
 
-Before recording, the Device buffer of the output `Tensor` passed by the user is put, without a Shape, in the `in0` of the `OutputNode`. The output slot connected to it sees the same `Tensor`, so if the result the node sets with `resize()` fits in that buffer, it is written there directly. If the Dtype differs, the Offset does not meet the device's alignment, or there is not enough space from that Offset, a new buffer comes from the pool. So passing the same output `Tensor` in repeated calls overwrites the result in the same buffer.
+When `prepare()` has finished on every node, the result's `TensorData` borrows the Device buffer of the output `Tensor` passed by the user. The node that makes the result writes there directly, even if a node that passes on its input's `TensorData`, such as `Flatten`, comes before the output. If the Dtype differs, the Offset of the passed `Tensor` is not 0, or the result does not fit in the buffer, a new buffer comes from the pool. So passing the same output `Tensor` in repeated calls overwrites the result in the same buffer.
+
+A borrowed buffer is not returned to the pool. When recording ends, `cachedOutput_` points to the user's `TensorData`, which owns the buffer.
 
 ```text
 OutputNode::prepare() keeps the result in cachedOutput_

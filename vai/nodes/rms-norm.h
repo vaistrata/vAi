@@ -173,7 +173,7 @@ inline void RmsNorm::prepare()
     if (config_.inPlace)
         (*this)["out0"] = inTen;
     else
-        (*this)["out0"].resize(outShape, oDtype);
+        (*this)["out0"] = Tensor(outShape, oDtype);
 }
 
 inline void RmsNorm::run(eva::CommandBuffer cmdBuff)

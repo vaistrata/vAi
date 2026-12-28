@@ -190,18 +190,6 @@ public:
         VAI_ASSERT(!data_->buffer_ || byteOffset() + numBytes() <= data_->buffer_.buffer.size());
     }
 
-    // Gives this tensor a shape and a dtype, on the buffer it already has if they fit there.
-    void resize(const std::vector<uint32_t>& shape, Dtype dtype)
-    {
-        shape_ = shape;
-        if (!data_ || data_->dtype_ != dtype ||
-            (gpuBufferBound() && byteOffset() + numBytes() > data_->buffer_.buffer.size()))
-        {
-            data_ = std::make_shared<TensorData>(dtype);
-            baseOffset_ = scaleOffset_ = 0;
-        }
-    }
-
     // Ingest float data, converting fp32 -> this tensor's dtype.
     Tensor& setFloats(const std::vector<float>& inData);
     Tensor& setFloats(std::vector<float>&& inData);

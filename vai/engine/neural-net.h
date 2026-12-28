@@ -381,7 +381,7 @@ class NeuralNet
 
     void prepareOutputs(const TensorRefDict& outputs);
 
-    void recordCommands();
+    void recordCommands(const TensorRefDict& outputs);
 
 public:
     static NeuralNet* current() { return currentNet_; }
@@ -478,7 +478,7 @@ public:
 
         if (needToRerecordCommands_)
         {
-            recordCommands();
+            recordCommands(outputs);
             needToRerecordCommands_ = false;
         }
 

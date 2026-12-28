@@ -116,7 +116,7 @@ inline void Slice::prepare()
                 descSet = gVaiDestSetPool(pipe.descSetLayout(0));
         }
 
-        (*this)["out0"].resize(outShape, iDtype);
+        (*this)["out0"] = Tensor(outShape, iDtype);
         return;
     }
 
@@ -126,7 +126,7 @@ inline void Slice::prepare()
     if (skip)
         (*this)["out0"] = std::move(sliced);
     else
-        (*this)["out0"].resize(outShape, iDtype);
+        (*this)["out0"] = Tensor(outShape, iDtype);
 }
 
 inline void Slice::run(eva::CommandBuffer cmdBuff)

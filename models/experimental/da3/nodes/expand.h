@@ -158,7 +158,7 @@ inline void Expand::prepare()
             descSet_ = vai::gVaiDestSetPool(pipe_.descSetLayout(0));
     }
 
-    (*this)["out0"].resize(outShape, iDtype);
+    (*this)["out0"] = vai::Tensor(outShape, iDtype);
 }
 
 inline void Expand::run(eva::CommandBuffer cmdBuff)

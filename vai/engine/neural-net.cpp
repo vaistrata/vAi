@@ -308,7 +308,7 @@ void NeuralNet::prepareInputs(const TensorDict& inputs)
     }
 }
 
-// Before a recording, leaves each net output holding the caller's buffer, or nothing.
+// Re-records if the call asks for other outputs, or other tensors for them, than the last one.
 void NeuralNet::prepareOutputs(const TensorRefDict& outputs)
 {
     std::vector<OutputNode*> requested;
@@ -327,22 +327,9 @@ void NeuralNet::prepareOutputs(const TensorRefDict& outputs)
         needToRerecordCommands_ = true;
     }
 
-    if (!needToRerecordCommands_)
-        return;
-
-    for (auto& [name, node] : outputs_)
-        node.cachedOutput_ = Tensor();
-
-    for (auto& [name, dst] : outputs)
-    {
-        if (!dst->gpuBufferBound() || (dst->baseOffset() != 0 && isQuantized(dst->dtype())) ||
-            dst->byteOffset() % device_.minStorageBufferOffsetAlignment() != 0)
-            continue;
-        Tensor& result = outputs_.at(name)["in0"];
-        result = *dst;
-        result.shape_.clear();   // for the producer to give
-        result.scaleOffset_ = 0;
-    }
+    if (needToRerecordCommands_)
+        for (auto& [name, node] : outputs_)
+            node.cachedOutput_ = Tensor();
 }
 
 void NeuralNet::sortNodes()
@@ -462,7 +449,7 @@ void NeuralNet::uploadModelParams()
     }
 }
 
-void NeuralNet::recordCommands()
+void NeuralNet::recordCommands(const TensorRefDict& outputs)
 {
     sync();
 
@@ -471,10 +458,28 @@ void NeuralNet::recordCommands()
     cmdBuffer_.begin(eva::COMMAND_BUFFER_USAGE::SIMULTANEOUS_USE);
     profiler_->beginRecord(cmdBuffer_);
 
-    // Later nodes overwrite, so each wire is left with the last node that uses it.
-    for (Node* node : sortedNodes_)
+    // Every shape before any buffer: a node further on may hand a result on to a net output.
+    for (size_t nodeIdx = 0; nodeIdx < sortedNodes_.size(); ++nodeIdx)
+    {
+        Node* node = sortedNodes_[nodeIdx];
+
+        // Later nodes overwrite, so each wire is left with the last node that uses it.
         for (auto& [name, slot] : node->slots_)
-            slot.wire_->lastUser = slot.wire_->tensor.validShape() ? nullptr : node;
+            slot.wire_->lastUser = (!slot.wire_->from && slot.wire_->tensor.validShape()) ? nullptr : node;
+
+        // prepare() validates inputs and determines tensors needed by this recording.
+        if (controller_->hasNeedsFed(nodeIdx))
+            node->prepare();
+    }
+
+    // Every wire that shares a net output's result borrows the caller's buffer with it.
+    for (auto& [name, dst] : outputs)
+    {
+        Tensor& result = outputs_.at(name)["in0"];
+        if (!result.gpuBufferBound() && dst->gpuBufferBound() && dst->baseOffset() == 0 &&
+            dst->dtype() == result.dtype())
+            result.data_->buffer_ = PooledBuffer(dst->data_->buffer_.buffer, nullptr);
+    }
 
     for (size_t nodeIdx = 0; nodeIdx < sortedNodes_.size(); ++nodeIdx)
     {
@@ -482,13 +487,12 @@ void NeuralNet::recordCommands()
 
         if (controller_->hasNeedsFed(nodeIdx))
         {
-            // prepare() validates inputs and determines tensors needed by this recording.
-            node->prepare();
-
             for (auto& [name, slot] : node->slots_)
             {
                 Tensor& tensor = slot.wire_->tensor;
-                if (tensor.validShape() && !tensor.gpuBufferBound())
+                if (tensor.validShape() &&
+                    (!tensor.gpuBufferBound() ||
+                     tensor.byteOffset() + tensor.numBytes() > tensor.buffer().buffer.size()))
                 {
                     const size_t byteSize = tensor.numBytes();
 
@@ -519,6 +523,15 @@ void NeuralNet::recordCommands()
             if (slot.wire_->lastUser == node)
                 slot.wire_->tensor = Tensor();
     }
+
+    // The borrowing ends here: a result in a caller's buffer is the caller's tensor.
+    for (auto& [name, dst] : outputs)
+        for (OutputNode* node : requestedOutputs_)
+        {
+            Tensor& result = node->cachedOutput_;
+            if (result.gpuBufferBound() && dst->gpuBufferBound() && result.buffer().buffer == dst->buffer().buffer)
+                result.data_ = dst->data_;
+        }
 
     profiler_->endRecord(cmdBuffer_);
     cmdBuffer_.end();

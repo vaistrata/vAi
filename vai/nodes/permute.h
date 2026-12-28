@@ -178,7 +178,7 @@ inline void Permute::prepare()
     }
     else
     {
-        (*this)["out0"].resize(outShape, oDtype);
+        (*this)["out0"] = Tensor(outShape, oDtype);
         skip = false;
     }
 }

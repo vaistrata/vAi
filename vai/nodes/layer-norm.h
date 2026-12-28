@@ -160,7 +160,7 @@ inline void LayerNorm::prepare()
     if (config_.inPlace)
         (*this)["out0"] = inTen;
     else
-        (*this)["out0"].resize(inTen.shape(), oDtype);
+        (*this)["out0"] = Tensor(inTen.shape(), oDtype);
 }
 
 inline void LayerNorm::run(eva::CommandBuffer cmdBuff)

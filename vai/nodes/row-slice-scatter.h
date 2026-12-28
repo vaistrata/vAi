@@ -79,7 +79,7 @@ inline void RowSliceScatter::prepare()
     for (uint32_t start : rowStarts_)
         VAI_ASSERT(start + S <= dstShape[0]);
 
-    (*this)["out0"].resize(dstShape, dst.dtype());
+    (*this)["out0"] = Tensor(dstShape, dst.dtype());
 }
 
 inline void RowSliceScatter::run(eva::CommandBuffer cmdBuff)

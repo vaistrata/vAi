@@ -30,7 +30,7 @@ class Tensor
 
 Shape와 Offset은 `Tensor`에, Host 데이터와 Device 버퍼, Dtype, 전송 상태는 `TensorData`에 있습니다. 복사, `reshape()`, `view()`는 `shared_ptr`만 늘리고 `TensorData`를 공유합니다. `permute()`, `split()`, `concat()`은 새 `TensorData`를 만들고 Host 데이터를 복사합니다.
 
-Shape를 지정해 만들면 `std::make_shared<TensorData>(dtype)`로 저장소를 만들며, 이때 Host 데이터는 비어 있고 Device 버퍼도 없습니다. `resize()`는 Shape와 Dtype을 새로 정합니다. Dtype이 같고 가진 Device 버퍼에 들어가면 그 버퍼를 계속 쓰고, 아니면 새 `TensorData`를 만듭니다. 바이트 위치는 `byteOffset()`이 Offset과 원소 크기를 곱해 계산합니다.
+Shape를 지정해 만들면 `std::make_shared<TensorData>(dtype)`로 저장소를 만들며, 이때 Host 데이터는 비어 있고 Device 버퍼도 없습니다. 바이트 위치는 `byteOffset()`이 Offset과 원소 크기를 곱해 계산합니다.
 
 ## 2. PooledBuffer
 
@@ -148,7 +148,9 @@ Node::prepare()에서 출력 Shape 결정
 
 ### 6.4 최종 출력
 
-기록 전에 사용자가 넘긴 출력 `Tensor`의 Device 버퍼를 Shape 없이 `OutputNode`의 `in0`에 넣어 둡니다. 연결된 출력 슬롯도 같은 `Tensor`를 보므로, 노드가 `resize()`로 정한 결과가 그 버퍼에 들어가면 거기에 바로 씁니다. Dtype이 다르거나, Offset이 장치의 정렬 조건에 맞지 않거나, 그 위치부터 공간이 모자라면 풀에서 새 버퍼를 받습니다. 그래서 반복 호출에서 같은 출력 `Tensor`를 넘기면 결과가 같은 버퍼에 덮어써집니다.
+모든 노드의 `prepare()`가 끝나면, 결과의 `TensorData`가 사용자가 넘긴 출력 `Tensor`의 Device 버퍼를 빌립니다. `Flatten`처럼 입력의 `TensorData`를 그대로 넘기는 노드가 출력 앞에 있어도, 결과를 만드는 노드가 그 버퍼에 바로 씁니다. Dtype이 다르거나, 넘긴 `Tensor`의 Offset이 0이 아니거나, 결과가 버퍼에 들어가지 않으면 풀에서 새 버퍼를 받습니다. 그래서 반복 호출에서 같은 출력 `Tensor`를 넘기면 결과가 같은 버퍼에 덮어써집니다.
+
+빌린 버퍼는 풀에 반환하지 않습니다. 기록이 끝나면 `cachedOutput_`이 버퍼의 소유자인 사용자의 `TensorData`를 가리킵니다.
 
 ```text
 OutputNode::prepare()가 결과를 cachedOutput_에 보관

@@ -79,7 +79,7 @@ inline void NearestUpsample::prepare()
     auto shape = inTen.shape();
     shape[shape.size() - 2] *= scale;
     shape.back() *= scale;
-    (*this)["out0"].resize(shape, iDtype);
+    (*this)["out0"] = Tensor(shape, iDtype);
 }
 
 inline void NearestUpsample::run(eva::CommandBuffer cmdBuff)

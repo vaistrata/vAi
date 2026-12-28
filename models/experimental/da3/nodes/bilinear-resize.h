@@ -81,7 +81,7 @@ inline void BilinearResize::prepare()
     std::vector<uint32_t> outShape = inTen.shape();
     outShape[outShape.size() - 2] = config_.outHeight;
     outShape[outShape.size() - 1] = config_.outWidth;
-    (*this)["out0"].resize(outShape, oDtype);
+    (*this)["out0"] = vai::Tensor(outShape, oDtype);
 }
 
 inline void BilinearResize::run(eva::CommandBuffer cmdBuff)

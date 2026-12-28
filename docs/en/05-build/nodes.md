@@ -169,18 +169,18 @@ inline void Activation::prepare()
     if (config_.inPlace)
         (*this)["out0"] = inTen;
     else
-        (*this)["out0"].resize(inTen.shape(), oDtype);
+        (*this)["out0"] = Tensor(inTen.shape(), oDtype);
 }
 ```
 
-`(*this)["in0"]` reads the input, and `out0` is given the output shape and dtype. The engine assigns GPU buffers to output and temporary tensors and then calls `run()`, so the new output's buffer is used in `run()`.
+`(*this)["in0"]` reads the input, and `out0` is given the output shape and dtype. The engine calls `prepare()` on every node first, then assigns GPU buffers and calls `run()` node by node, so input and output buffers are used in `run()`.
 
-`prepare()` prepares a slot's tensor in one of these ways.
+`prepare()` assigns a tensor to a slot.
 
-| Method | When to use it |
+| Tensor assigned | When to use it |
 |---|---|
-| `resize(shape, dtype)` | New outputs and workspaces. The engine assigns the buffer |
-| Assigning an existing tensor | Passing it on, as is or with a different shape or offset |
+| `Tensor(shape, dtype)` | New outputs and workspaces. The engine assigns the buffer |
+| An existing tensor | Passing it on, as is or with a different shape or offset |
 
 An input slot connected to a preceding node is not changed. Connected slots share one tensor, so the inputs of other nodes reading the same value would change too.
 

@@ -61,7 +61,7 @@ After the upload, each input's shape, GPU buffer, and offset are compared with t
 
 `prepareOutputs()` checks the requested output pointers for null, compares the requested output list with the previous call, and compares the output tensor's storage with that of the last result, which the `OutputNode` keeps in `cachedOutput_`. If they differ, re-recording is marked.
 
-If re-recording is marked, `cachedOutput_` is cleared, and the caller's output buffer is put, without a shape, in the `in0` of the `OutputNode` of each requested output. The full list of compared values and explicit invalidation paths is in [Conditions for re-recording commands](#32-conditions-for-re-recording-commands).
+If re-recording is marked, `cachedOutput_` is cleared. The full list of compared values and explicit invalidation paths is in [Conditions for re-recording commands](#32-conditions-for-re-recording-commands).
 
 ### 2.5 Graph analysis
 
@@ -79,11 +79,11 @@ Weights are transferred in chunks, and the transfer is complete when the functio
 
 If re-recording is marked, `recordCommands()` is called. It first confirms with `sync()` that the previous submission has finished, then applies the current inputs and Gate states with `GraphController::beginRecord()`.
 
-It traverses the sorted nodes and performs the following for each node needed on the current path.
+It processes the nodes needed on the current path in sorted order, as follows.
 
-1. Validate inputs and set the shapes of output and temporary tensors with `prepare()`.
-2. Obtain GPU buffers for the output and temporary tensors that have none.
-3. Record GPU compute commands with `run(cmd)`.
+1. Call `prepare()` on every node to validate inputs and set the shapes of output and temporary tensors.
+2. Attach the caller's output buffer to the result tensor of each requested output.
+3. For each node, obtain GPU buffers for the output and temporary tensors that have none, and record GPU compute commands with `run(cmd)`.
 
 Connected slots share one tensor, so there is no step that passes results to the next nodes. Actual GPU computation happens after the recording is submitted. Buffer allocation for intermediate tensors is described in [Intermediate results](tensor.md#63-intermediate-results). The conditions for sharing a user-provided output buffer are in [Final outputs](tensor.md#64-final-outputs).
 

@@ -80,7 +80,7 @@ inline void SPPF::prepare()
 
     const auto& shape = inTen.shape();
     VAI_ASSERT(shape[1] * shape[2] <= 1024u);
-    (*this)["out0"].resize({ 4u * shape[0], shape[1], shape[2] }, oDtype);
+    (*this)["out0"] = vai::Tensor({ 4u * shape[0], shape[1], shape[2] }, oDtype);
 }
 
 inline void SPPF::run(eva::CommandBuffer cmdBuff)
