@@ -14,7 +14,7 @@
 #define QUANTIZE_BLOCK 32u
 
 // Whether dtype `t` is a quantized one: a float dtype and DTYPE_NONE are not.
-#define IS_QUANTIZED(t) ((t) == DTYPE_Q8 || (t) == DTYPE_Q4)
+#define IS_QUANT_DTYPE(t) ((t) == DTYPE_Q8 || (t) == DTYPE_Q4)
 
 // The scale of element `e` of a quantized [R, K], as an index into `scales`, the float16_t
 // alias of its binding: the R * K / QUANTIZE_BLOCK scales end the bound range, which a view's

@@ -39,7 +39,7 @@ inline void ensureDirExists(const char* who, const std::string& path)
 // asserts (or, with NDEBUG, miscounts the bytes) on a quantized one.
 inline void requireFloatDtype(vai::Dtype dtype, const std::string& what)
 {
-    if (vai::isQuantized(dtype))
+    if (vai::isQuantDtype(dtype))
         throw nb::value_error(
             (what + " must be Dtype.F32 or Dtype.F16; a quantized dtype is a weight tensor's").c_str());
 }
@@ -48,7 +48,7 @@ inline void requireFloatDtype(vai::Dtype dtype, const std::string& what)
 // any other shape.
 inline void requireQuantizedShape(vai::Dtype dtype, const std::vector<uint32_t>& shape, const std::string& what)
 {
-    if (!vai::isQuantized(dtype))
+    if (!vai::isQuantDtype(dtype))
         return;
     // clang-format off
     if (shape.size() != 2 || shape[0] == 0 || shape[1] == 0 || shape[1] % vai::quantizeBlock != 0)

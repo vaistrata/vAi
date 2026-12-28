@@ -175,8 +175,8 @@ NeuralNet::NeuralNet(const NeuralNetConfig& config)
 
     timeline_ = device_.createTimelineSemaphore();
 
-    VAI_ASSERT(config_.wDefaultDtype != Dtype::None && !isQuantized(config_.wDefaultDtype));
-    VAI_ASSERT(config_.oDefaultDtype != Dtype::None && !isQuantized(config_.oDefaultDtype));
+    VAI_ASSERT(config_.wDefaultDtype != Dtype::None && !isQuantDtype(config_.wDefaultDtype));
+    VAI_ASSERT(config_.oDefaultDtype != Dtype::None && !isQuantDtype(config_.oDefaultDtype));
 }
 
 const std::string& NeuralNet::profileTagOf(const Node* node) const
