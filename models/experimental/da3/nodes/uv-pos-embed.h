@@ -66,7 +66,7 @@ inline UvPosEmbed::UvPosEmbed(Config config)
     std::vector<float> freqs(q);
     for (uint32_t k = 0; k < q; ++k)
         freqs[k] = 1.0f / std::pow(100.0f, float(k) / float(q));
-    (*this)["freqs"] = vai::Tensor({ q }, vai::Dtype::Fp32).setFloats(std::move(freqs));
+    (*this)["freqs"] = vai::Tensor({ q }, vai::Dtype::Fp32) << std::move(freqs);
 }
 
 inline void UvPosEmbed::prepare()

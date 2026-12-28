@@ -138,14 +138,14 @@ int main(int argc, char** argv)
     uint32_t width = lfm2vlImageSize, height = lfm2vlImageSize;
     const std::vector<uint8_t> rgb =
         imagePath.empty() ? makeLfm2vlImage() : lfm2vl::decodeImage(imagePath, width, height);
-    const std::vector<lfm2vl::ImageView> views = lfm2vl::processImage(rgb, width, height, modelCfg.processorCfg);
+    std::vector<lfm2vl::ImageView> views = lfm2vl::processImage(rgb, width, height, modelCfg.processorCfg);
 
     std::vector<Tensor> inViews;
     uint32_t imageTokens = 0;
-    for (const lfm2vl::ImageView& view : views)
+    for (lfm2vl::ImageView& view : views)
     {
         const uint32_t rowSize = uint32_t(view.patches.size()) / (view.gridH * view.gridW);
-        inViews.push_back(Tensor({ view.gridH, view.gridW, rowSize }).setFloats(view.patches));
+        inViews.push_back(Tensor({ view.gridH, view.gridW, rowSize }) << std::move(view.patches));
         imageTokens += view.numTokens(modelCfg.mergeSize);
     }
     printf("image: %ux%u, %zu view(s), %u image tokens\n", width, height, views.size(), imageTokens);
@@ -191,7 +191,7 @@ int main(int argc, char** argv)
         const std::vector<int> maxPrompt = makePrompt(nMax);
 
         net.resetCache();
-        net.prefill(inViews, Tensor({ (uint32_t)maxPrompt.size() }).setData(maxPrompt.data()), &outToken);
+        net.prefill(inViews, Tensor({ (uint32_t)maxPrompt.size() }) << maxPrompt, &outToken);
 
         for (int i = 0; i < nWarmGen; ++i)
             net.decode(&outToken);
@@ -209,11 +209,11 @@ int main(int argc, char** argv)
         // device buffer.
         Tensor inTokenIds({ (uint32_t)nPrompt });
 
-        // setData marks the tokens for upload again, so each prefill still copies its
+        // << marks the tokens for upload again, so each prefill still copies its
         // prompt to the device, as llama.cpp's does. A prefill runs the vision tower too.
         auto prefill = [&]() -> int {
             net.resetCache();
-            inTokenIds.setData(promptTokens.data());
+            inTokenIds << promptTokens;
             net.prefill(inViews, inTokenIds, &outToken);
             return (int)outToken.getData<uint32_t>()[0];
         };

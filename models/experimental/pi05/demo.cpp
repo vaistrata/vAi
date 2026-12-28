@@ -93,11 +93,11 @@ int main()
     const uint32_t promptLength = (uint32_t)ids.size();
 
     // Initialize the input tensors
-    Tensor inImages = Tensor({ B, C, S, S }).setFloats(std::move(pixels));
-    Tensor promptTokenIds = Tensor({ promptLength }).setData(ids.data());
+    Tensor inImages = Tensor({ B, C, S, S }) << std::move(pixels);
+    Tensor promptTokenIds = Tensor({ promptLength }) << ids;
     Tensor nextAction =
         Tensor({ modelCfg.actionChunk, modelCfg.actionDim })
-            .setFloats(std::vector<float>(size_t(modelCfg.actionChunk) * modelCfg.actionDim));
+        << std::vector<float>(size_t(modelCfg.actionChunk) * modelCfg.actionDim);
 
     // Warm-up.
     {
@@ -111,7 +111,7 @@ int main()
     // its recording, so a round costs its GPU time alone.
     for (uint32_t round = 0; round < 3; ++round)
     {
-        nextAction.setFloats(pi05::sampleNoise(size_t(modelCfg.actionChunk) * modelCfg.actionDim, 0));
+        nextAction << pi05::sampleNoise(size_t(modelCfg.actionChunk) * modelCfg.actionDim, 0);
 
         utils::TimeChecker roundTimer("▶ Round {}: prefill + denoise in {}ms", round);
 
@@ -128,7 +128,7 @@ int main()
     printf("\n=== Action chunk (%u steps x %u dims) ===\n", modelCfg.actionChunk, modelCfg.actionDim);
     const uint32_t showSteps = std::min(modelCfg.actionChunk, 5u);
     const uint32_t showDims = std::min(modelCfg.actionDim, 8u);
-    const float* a = nextAction.getData<float>();
+    const std::vector<float> a = nextAction.getData<float>();
     for (uint32_t s = 0; s < showSteps; ++s)
     {
         printf("  t%-2u ", s);

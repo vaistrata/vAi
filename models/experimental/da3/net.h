@@ -198,8 +198,7 @@ struct Net : public vai::NeuralNet
             visionEncoder.setGridHeight(visionEncoder.gridHeight);
 
             // The camera token goes over a view's first row, the class token's.
-            const uint32_t row = 0;
-            cameraRow = vai::Tensor({ 1 }).setData(&row);
+            cameraRow = vai::Tensor({ 1 }) << std::vector{ 0u };
             visionEncoder.setCameraRow(cameraRow);
         }
     }

@@ -992,7 +992,7 @@ inline Attention::Attention(Config config)
         if (config_.ropeCfg->posType == RopePosType::MRoPE)
             addSlot("positions");
         (*this)["freqs"] =
-            Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
+            Tensor({ config_.headDim / 2 }, Dtype::Fp32) << ropeFrequencies(*config_.ropeCfg, config_.headDim);
     }
 
     Hkv = config_.numKVHeads;

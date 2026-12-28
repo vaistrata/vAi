@@ -31,8 +31,10 @@ int main()
 
     // Pillow's antialias squashes the image to 640x640 in [0, 1].
     vai::utils::ImageProcessor image(imagePath);
-    vai::Tensor input({ 3, 640, 640 }, dtype);
-    input.setFloats(image.resize(640, vai::utils::Resize::BilinearAntialias).normalize(0.0f, 1.0f).chw());
+    const vai::utils::ImageGeometry geometry = image.geometry();
+    std::vector<float> pixels =
+        std::move(image).resize(640, vai::utils::Resize::BilinearAntialias).normalize(0.0f, 1.0f).chw();
+    vai::Tensor input = vai::Tensor({ 3, 640, 640 }, dtype) << std::move(pixels);
 
     vai::Tensor logits, boxes;
     for (uint32_t i = 0; i < 5u; ++i)
@@ -44,10 +46,10 @@ int main()
     net.printProfile();
 
     auto detections = rtdetrv2::postprocess(
-        logits.getData<float>(),
-        boxes.getData<float>(),
-        image.geometry().sourceWidth,
-        image.geometry().sourceHeight,
+        logits.getData<float>().data(),
+        boxes.getData<float>().data(),
+        geometry.sourceWidth,
+        geometry.sourceHeight,
         threshold);
 
     std::printf("\n=== Detections (%zu) ===\n", detections.size());

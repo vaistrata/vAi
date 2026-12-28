@@ -11,7 +11,6 @@
 #include "processing.h"
 #include "vai/utils/image-processor.h"
 #include <cstdio>
-#include <cstring>
 #include <string>
 #include <vector>
 
@@ -54,7 +53,7 @@ int main(int argc, char** argv)
         pixels.insert(pixels.end(), data.begin(), data.end());
         geometry.push_back(image.geometry());
     }
-    Tensor input = Tensor({ batch, 3u, sz, sz }).setFloats(std::move(pixels));
+    Tensor input = Tensor({ batch, 3u, sz, sz }) << std::move(pixels);
     Tensor output;
 
     for (uint32_t i = 0; i < 5u; ++i)
@@ -64,8 +63,7 @@ int main(int argc, char** argv)
     for (uint32_t i = 0; i < 10u; ++i)
         net({ { "in0", input } }, { { "out0", &output } });
     net.printProfile();
-    std::vector<float> raw(output.numElements());
-    std::memcpy(raw.data(), output.getData(), raw.size() * sizeof(float));
+    const std::vector<float> raw = output.getData();
     const auto detections =
         yolox::postprocessBatch(raw, geometry, runtimeCfg.confThreshold, runtimeCfg.iouThreshold, cfg.numClasses);
     for (uint32_t b = 0; b < batch; ++b)

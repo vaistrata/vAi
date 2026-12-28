@@ -50,7 +50,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         for (float& value : scale)
             value += 1.0f;
 
-        rn["scale"] = vai::Tensor(centered.shape(), normDt).setFloats(std::move(scale));
+        rn["scale"] = vai::Tensor(centered.shape(), normDt) << std::move(scale);
     };
 
     // Vision tower (SigLIP)

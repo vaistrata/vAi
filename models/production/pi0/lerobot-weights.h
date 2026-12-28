@@ -76,7 +76,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         for (float& value : scale)
             value += 1.0f;
 
-        rn["scale"] = vai::Tensor(centered.shape(), normDt).setFloats(std::move(scale));
+        rn["scale"] = vai::Tensor(centered.shape(), normDt) << std::move(scale);
     };
 
     // The PaliGemma half of the policy: the VLM pi0 was initialized from. Its
@@ -174,7 +174,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
 
     const uint32_t A = net.modelCfg.actionDim;
     net.velocityHead["scale"] =
-        vai::Tensor({ A }, vai::Dtype::Fp32).setFloats(std::vector<float>(A, -1.0f / net.runtimeCfg.denoiseSteps));
+        vai::Tensor({ A }, vai::Dtype::Fp32) << std::vector<float>(A, -1.0f / net.runtimeCfg.denoiseSteps);
 
     // action_time_mlp_in [D, 2D] splits by its input: the action half stays a
     // projection, and the time half with the bias becomes one row per step,
@@ -192,7 +192,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         std::vector<float> wAction(size_t(D) * D);
         for (uint32_t j = 0; j < D; ++j)
             std::copy_n(w + size_t(j) * 2 * D, D, wAction.begin() + size_t(j) * D);
-        net.actionTimeIn["weight"] = vai::Tensor({ D, D }, wDt).setFloats(std::move(wAction));
+        net.actionTimeIn["weight"] = vai::Tensor({ D, D }, wDt) << std::move(wAction);
 
         std::vector<float> table(size_t(S) * D);
         for (uint32_t k = 0; k < S; ++k)
@@ -207,7 +207,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                 table[size_t(k) * D + j] = acc;
             }
         }
-        net.stepTimeBias["table"] = vai::Tensor({ S, 1, D }, vai::Dtype::Fp32).setFloats(std::move(table));
+        net.stepTimeBias["table"] = vai::Tensor({ S, 1, D }, vai::Dtype::Fp32) << std::move(table);
     }
 }
 

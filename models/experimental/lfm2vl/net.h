@@ -266,7 +266,7 @@ struct Net : public vai::NeuralNet
             const uint32_t to = last ? total : runs[i + 1].first;
             VAI_ASSERT(to > from);   // the chat template puts text after every view
 
-            vai::Tensor text = vai::Tensor({ to - from }).setData(ids + from);
+            vai::Tensor text = vai::Tensor({ to - from }).setRawData(ids + from);
             step(views[i], text, last ? nextTokenId : nullptr);
         }
     }
@@ -309,7 +309,7 @@ private:
         for (uint32_t off = 0; off < n; off += chunk)
         {
             const uint32_t len = std::min(chunk, n - off);
-            vai::Tensor text = vai::Tensor({ len }).setData(ids + off);
+            vai::Tensor text = vai::Tensor({ len }).setRawData(ids + off);
             step({}, text, off + len == n ? nextTokenId : nullptr);
         }
     }
@@ -349,7 +349,7 @@ private:
         if (added)
             it->second =
                 vai::Tensor({ gridH * gridW, vit.embedDim }, config().oDefaultDtype)
-                    .setFloats(resizeGrid(posTable.data(), side, side, vit.embedDim, gridH, gridW));
+                << resizeGrid(posTable.data(), side, side, vit.embedDim, gridH, gridW);
 
         inputs.emplace("inPatches", view.reshape({ gridH * gridW, view.shape()[2] }));
         inputs.emplace("inPosition", it->second);

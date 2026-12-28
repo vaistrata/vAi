@@ -276,7 +276,7 @@ struct Net : public vai::NeuralNet
 
                 if (chunkInput.shape()[0] != n)
                     chunkInput = vai::Tensor({ n });
-                chunkInput.setData((const uint32_t*)promptTokenIds.hostData() + off);
+                chunkInput.setRawData((const uint32_t*)promptTokenIds.hostData() + off);
             }
 
             // The blocks the chunk reaches, their ends counted from its start.
@@ -312,7 +312,7 @@ struct Net : public vai::NeuralNet
                 VAI_ASSERT(images.hasHostData() && images.dtype() == vai::Dtype::Fp32);
                 const size_t imageFloats = images.numElements() / imageCount;
                 chunkImages = vai::Tensor({ chunkImageCount, shape[1], shape[2], shape[3] });
-                chunkImages.setData((const float*)images.hostData() + firstImage * imageFloats);
+                chunkImages.setRawData((const float*)images.hostData() + firstImage * imageFloats);
             }
 
             sync();   // The GPU may still be reading the masks.
@@ -328,7 +328,7 @@ struct Net : public vai::NeuralNet
                         *row++ = start + t;
                 if (!imageIndex.isShapeOf(rows.size()))
                     imageIndex = vai::Tensor({ uint32_t(rows.size()) });
-                imageIndex.setData(rows.data());
+                imageIndex << std::move(rows);
             }
 
             step(chunkImages, chunkInput, producesToken ? nextTokenId : nullptr);

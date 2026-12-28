@@ -177,7 +177,7 @@ int main()
     net.enableProfile();
 #endif
 
-    Tensor input = Tensor({1, 28, 28}, Dtype::Fp32).setFloats(std::move(inputData));
+    Tensor input = Tensor({ 1, 28, 28 }, Dtype::Fp32) << std::move(inputData);
     Tensor output;
     
 #ifdef PROFILE_ON
@@ -205,8 +205,7 @@ int main()
     net({ { "in0", input } }, { { "out0", &output } });
 #endif
 
-    // The network output is fp32.
-    const float* data = output.getData();
+    const std::vector<float> data = output.getData();
 
     // Print the logits for each class
     printf("\n=== Output logits ===\n");

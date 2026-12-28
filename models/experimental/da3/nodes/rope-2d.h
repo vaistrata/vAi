@@ -76,8 +76,7 @@ inline Rope2D::Rope2D(Config config)
     addSlot("freqs");
 
     (*this)["freqs"] =
-        vai::Tensor({ config_.headDim / 2 }, vai::Dtype::Fp32)
-            .setFloats(vai::ropeFrequencies(config_.cfg, config_.headDim));
+        vai::Tensor({ config_.headDim / 2 }, vai::Dtype::Fp32) << vai::ropeFrequencies(config_.cfg, config_.headDim);
 }
 
 inline void Rope2D::setGridWidth(uint32_t width)

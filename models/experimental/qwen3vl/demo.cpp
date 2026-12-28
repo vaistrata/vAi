@@ -71,8 +71,8 @@ int main()
     const uint32_t promptLength = (uint32_t)ids.size();
 
     // Initialize the input tensors
-    Tensor inImages = Tensor({ B, C, S, S }).setFloats(std::move(pixels));
-    Tensor promptTokenIds = Tensor({ promptLength }).setData(ids.data());
+    Tensor inImages = Tensor({ B, C, S, S }) << std::move(pixels);
+    Tensor promptTokenIds = Tensor({ promptLength }) << ids;
     Tensor nextTokenId;
 
     // Warm-up

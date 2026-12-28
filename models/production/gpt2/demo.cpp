@@ -62,7 +62,7 @@ int main()
     const uint32_t promptLength = (uint32_t)ids.size();
 
     // Initialize the input tensors
-    Tensor promptTokenIds = Tensor({ promptLength }).setData(ids.data());
+    Tensor promptTokenIds = Tensor({ promptLength }) << ids;
     Tensor nextTokenId;
 
     // Warm-up

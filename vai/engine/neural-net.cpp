@@ -441,7 +441,7 @@ void NeuralNet::uploadModelParams()
 
                 uploader->upload(tensor.hostData(), tensor.data_->hostData_.size(), pooledBuffer);
 
-                tensor.clearHostData(true);
+                tensor.clearHostData();
             }
 
             tensor.bindBuffer(std::move(pooledBuffer));

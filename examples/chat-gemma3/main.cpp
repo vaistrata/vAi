@@ -85,7 +85,7 @@ struct ChatSession
         if (tokensSoFar + tokens.size() > net.runtimeCfg.maxRuntimeContext)
             return std::nullopt;
 
-        Tensor inTokens = Tensor({ (uint32_t)tokens.size() }).setData(tokens.data());
+        Tensor inTokens = Tensor({ (uint32_t)tokens.size() }) << tokens;
         Tensor outToken;
 
         net.prefill(images, inTokens, &outToken);
@@ -157,7 +157,7 @@ void chat(gemma3::Net& net, const utils::Tokenizer& tokenizer)
                 const uint32_t S = net.modelCfg.imageSize;
                 for (std::string& path : imagePaths)
                     path = VAI_DATA_DIR "/images/" + path;
-                images = Tensor({ B, C, S, S }).setFloats(gemma3::loadImages(imagePaths, S));
+                images = Tensor({ B, C, S, S }) << gemma3::loadImages(imagePaths, S);
             }
         }
         catch (const std::exception& e)

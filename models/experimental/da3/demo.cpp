@@ -79,7 +79,7 @@ int main()
     }
 
     // Initialize the input tensor, and an output tensor for each map the checkpoint has
-    Tensor inImages = Tensor({ S, C, H, W }).setFloats(std::move(pixels));
+    Tensor inImages = Tensor({ S, C, H, W }) << std::move(pixels);
     Tensor depth, confidence, pose, sky, refView;
     TensorRefDict outputs = { { "depth", &depth } };
     if (modelCfg.anyViewStart)
@@ -124,33 +124,38 @@ int main()
     };
 
     printf("\n=== Depth (%u view(s) at %ux%u) ===\n", S, W, H);
+    const std::vector<float> depths = depth.getData<float>();
+    std::vector<float> confidences, poses, skies;
     if (modelCfg.anyViewStart)
     {
-        const uint32_t* roles = refView.getData<uint32_t>();
-        printf("reference view %u\n", uint32_t(std::find(roles, roles + S, 0u) - roles));
+        confidences = confidence.getData<float>();
+        poses = pose.getData<float>();
+        const std::vector<uint32_t> roles = refView.getData<uint32_t>();
+        printf("reference view %u\n", uint32_t(std::find(roles.begin(), roles.begin() + S, 0u) - roles.begin()));
     }
+    else
+        skies = sky.getData<float>();
 
     // Metric-Large: the sky at the far end of the scene, filled over every view together.
     std::vector<float> filled;
     if (modelCfg.metric && sourceFocal > 0.0f)
     {
-        filled.assign(depth.getData<float>(), depth.getData<float>() + S * plane);
-        da3::fillSky(filled, std::vector<float>(sky.getData<float>(), sky.getData<float>() + S * plane));
+        filled = depths;
+        da3::fillSky(filled, skies);
     }
 
     for (uint32_t s = 0; s < S; ++s)
     {
         printf("[view %u] %s\n", s, imagePaths[s]);
 
-        const float* viewDepth = depth.getData<float>() + s * plane;
-        printRange("depth", viewDepth, plane);
+        printRange("depth", depths.data() + s * plane, plane);
 
         if (modelCfg.anyViewStart)
         {
-            printRange("confidence", confidence.getData<float>() + s * plane, plane);
+            printRange("confidence", confidences.data() + s * plane, plane);
 
             // translation | quaternion xyzw | fov_h, fov_w
-            const float* p = pose.getData<float>() + size_t(s) * da3::group::CameraDecoder::poseDim;
+            const float* p = poses.data() + size_t(s) * da3::group::CameraDecoder::poseDim;
             printf("  pose       ");
             for (uint32_t i = 0; i < da3::group::CameraDecoder::poseDim; ++i)
                 printf("%s % .6f", (i == 3 || i == 7) ? " |" : "", p[i]);
@@ -167,7 +172,7 @@ int main()
         }
         else
         {
-            const float* viewSky = sky.getData<float>() + s * plane;
+            const float* viewSky = skies.data() + s * plane;
             const size_t skyPixels = size_t(std::count_if(viewSky, viewSky + plane, [](float v) {
                 return v >= da3::skyThreshold;
             }));

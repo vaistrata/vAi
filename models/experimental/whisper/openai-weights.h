@@ -50,7 +50,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         std::vector<float> bias(3 * size_t(D), 0.0f);
         std::copy_n(static_cast<const float*>(q.hostData()), D, bias.begin());
         std::copy_n(static_cast<const float*>(v.hostData()), D, bias.begin() + 2 * size_t(D));
-        lin["bias"] = vai::Tensor({ 3 * D }, wDt).setFloats(std::move(bias));
+        lin["bias"] = vai::Tensor({ 3 * D }, wDt) << std::move(bias);
     };
 
     auto loadLN = [&](auto& ln, const std::string& key) {
@@ -70,7 +70,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             for (uint32_t kx = 0; kx < 3; ++kx)
                 w2d[oc * 9 + 3 + kx] = src[oc * 3 + kx];
 
-        conv["weight"] = vai::Tensor(std::vector<uint32_t>{ s[0], s[1], 3, 3 }, wDt).setFloats(w2d);
+        conv["weight"] = vai::Tensor(std::vector<uint32_t>{ s[0], s[1], 3, 3 }, wDt) << w2d;
         conv["bias"] = vai::Tensor(ckpt[key + ".bias"], wDt);
     };
 

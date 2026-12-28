@@ -70,8 +70,8 @@ inline void loadRepVGG(vai::node::Convolution& node, const vai::Checkpoint& ckpt
     };
     fuseBranch(key + ".conv1", 3);
     fuseBranch(key + ".conv2", 1);
-    node["weight"] = vai::Tensor({ co, ci, 3, 3 }, node.wDefaultDtype()).setFloats(std::move(weight));
-    node["bias"] = vai::Tensor(std::vector<uint32_t>{ co }, node.wDefaultDtype()).setFloats(std::move(bias));
+    node["weight"] = vai::Tensor({ co, ci, 3, 3 }, node.wDefaultDtype()) << std::move(weight);
+    node["bias"] = vai::Tensor(std::vector<uint32_t>{ co }, node.wDefaultDtype()) << std::move(bias);
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -104,8 +104,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             scale[c] = gamma[c] / std::sqrt(variance[c] + 1e-5f);
             bias[c] = beta[c] - mean[c] * scale[c];
         }
-        node["scale"] = vai::Tensor(std::vector<uint32_t>{ channels }, dtype).setFloats(std::move(scale));
-        node["bias"] = vai::Tensor(std::vector<uint32_t>{ channels }, dtype).setFloats(std::move(bias));
+        node["scale"] = vai::Tensor(std::vector<uint32_t>{ channels }, dtype) << std::move(scale);
+        node["bias"] = vai::Tensor(std::vector<uint32_t>{ channels }, dtype) << std::move(bias);
     };
 
     auto loadNorm = [&](vai::node::LayerNorm& node, const std::string& key) {

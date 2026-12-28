@@ -240,8 +240,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             vai::concat({ ckpt[prefix + "to_q.bias"], ckpt[prefix + "to_k.bias"], ckpt[prefix + "to_v.bias"] }, wDt);
     };
     auto loadEmbodimentLin = [&](auto& lin, const EmbodimentLinear& src) {
-        lin["weight"] = vai::Tensor({ src.outDim, src.inDim }, wDt).setFloats(src.weight);
-        lin["bias"] = vai::Tensor({ src.outDim }, wDt).setFloats(src.bias);
+        lin["weight"] = vai::Tensor({ src.outDim, src.inDim }, wDt) << src.weight;
+        lin["bias"] = vai::Tensor({ src.outDim }, wDt) << src.bias;
     };
 
     // Vision tower
@@ -269,7 +269,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                         const size_t frame0 = ((size_t(o) * C + c) * 2) * PP + k;
                         kernel[(size_t(o) * C + c) * PP + k] = w[frame0] + w[frame0 + PP];
                     }
-            vision.patchEmbed.project["weight"] = vai::Tensor({ D, C * PP }, wDt).setFloats(std::move(kernel));
+            vision.patchEmbed.project["weight"] = vai::Tensor({ D, C * PP }, wDt) << std::move(kernel);
         }
 
         // The learned position table stays a side x side grid; posEmbed resamples it
@@ -405,7 +405,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                 loadLin(self->projOut, prefix + "attn1.to_out.0");
             }
 
-            block.norm3["scale"] = vai::Tensor({ D }, normDt).setFloats(std::vector<float>(D, 1.0f));
+            block.norm3["scale"] = vai::Tensor({ D }, normDt) << std::vector<float>(D, 1.0f);
 
             loadLin(block.ffn.fc1, prefix + "ff.net.0.proj");
             loadLin(block.ffn.fc2, prefix + "ff.net.2");
@@ -449,7 +449,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             }
             w12Bias[o] = b;
         }
-        net.actionEncoder.fc1["weight"] = vai::Tensor({ D, A }, wDt).setFloats(std::move(weight));
+        net.actionEncoder.fc1["weight"] = vai::Tensor({ D, A }, wDt) << std::move(weight);
     }
     {
         // The position rows don't change with the step: W3's bias joins each row a chunk
@@ -463,8 +463,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         std::vector<float> bias(size_t(net.actionChunk) * D);
         for (size_t i = 0; i < bias.size(); ++i)
             bias[i] = pos[i] + w3.bias[i % D];
-        net.actionEncoder.fc2["weight"] = vai::Tensor({ D, w3.inDim }, wDt).setFloats(w3.weight);
-        net.actionEncoder.fc2["bias"] = vai::Tensor({ net.actionChunk, D }, wDt).setFloats(std::move(bias));
+        net.actionEncoder.fc2["weight"] = vai::Tensor({ D, w3.inDim }, wDt) << w3.weight;
+        net.actionEncoder.fc2["bias"] = vai::Tensor({ net.actionChunk, D }, wDt) << std::move(bias);
     }
 
     {
@@ -496,17 +496,17 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
             }
             bias[o] = b;
         }
-        net.actionDecoder.fc1["weight"] = vai::Tensor({ H, K }, wDt).setFloats(std::move(weight));
-        net.actionDecoder.fc1["bias"] = vai::Tensor({ H }, wDt).setFloats(std::move(bias));
+        net.actionDecoder.fc1["weight"] = vai::Tensor({ H, K }, wDt) << std::move(weight);
+        net.actionDecoder.fc1["bias"] = vai::Tensor({ H }, wDt) << std::move(bias);
     }
     loadEmbodimentLin(net.actionDecoder.fc2, embodimentLinear(ckpt, "action_head.action_decoder.layer2", embodiment));
     const uint32_t A = modelCfg.actionDim;
     net.actionDecoder.fc2["scale"] =
-        vai::Tensor({ A }, vai::Dtype::Fp32).setFloats(std::vector<float>(A, 1.0f / net.runtimeCfg.denoiseSteps));
+        vai::Tensor({ A }, vai::Dtype::Fp32) << std::vector<float>(A, 1.0f / net.runtimeCfg.denoiseSteps);
 
     net.stepTable["table"] =
         vai::Tensor({ net.runtimeCfg.denoiseSteps, net.stepRows(), modelCfg.action.embedDim }, vai::Dtype::Fp32)
-            .setFloats(stepTable(net, ckpt, w2, w12Bias));
+        << stepTable(net, ckpt, w2, w12Bias);
 }
 
 }   // namespace model::experimental::gr00t17::nvidia

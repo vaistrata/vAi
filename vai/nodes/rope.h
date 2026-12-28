@@ -121,8 +121,7 @@ inline Rope::Rope(Config config)
     if (config_.cfg.posType == RopePosType::MRoPE)
         addSlot("positions");
 
-    (*this)["freqs"] =
-        Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(config_.cfg, config_.headDim));
+    (*this)["freqs"] = Tensor({ config_.headDim / 2 }, Dtype::Fp32) << ropeFrequencies(config_.cfg, config_.headDim);
 }
 
 // The recording binds the positions' buffer and checks them against Tq, so a change to either re-records.

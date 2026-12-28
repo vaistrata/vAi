@@ -135,15 +135,16 @@ int main(int argc, char** argv)
     Tensor nextAction({ config.actionChunk, common::Pi05Model::actionDim });
 
     // Upload every input on each call. Readback waits for the complete action chunk.
+    std::vector<float> chunk;
     auto predict = [&] {
-        inImages.setData(inputs.pixels.data());
-        inTokenIds.setData(inputs.tokens.data());
-        nextAction.setData(inputs.noise.data());
+        inImages.setRawData(inputs.pixels.data());
+        inTokenIds << inputs.tokens;
+        nextAction << inputs.noise;
         net.prefill(inImages, inTokenIds);
         net.decode(&nextAction);
-        nextAction.getData<float>();
+        chunk = nextAction.getData<float>();
     };
-    auto actions = [&] { return nextAction.getData<float>(); };
+    auto actions = [&] { return chunk.data(); };
 
     common::printVlaConfig(config, inputs);
     options.referencePath = config.referencePath().string();

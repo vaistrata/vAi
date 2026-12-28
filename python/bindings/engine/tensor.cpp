@@ -95,7 +95,7 @@ void refuseQuantized(const vai::Tensor& t, const char* where, const char* why)
 }
 
 
-// The core's setFloats / setData assert (abort) on each of these.
+// The core's setData asserts (aborts) on each of these.
 void checkWritable(const vai::Tensor& dst, size_t count, const char* where)
 {
     if (!dst.validShape())
@@ -115,7 +115,7 @@ void checkWritable(const vai::Tensor& dst, size_t count, const char* where)
 
 
 // Float values in, converted to the tensor's dtype. Same-width sources are a
-// straight copy (float32 -> F32, float16 -> F16); the rest go through fp32.
+// straight copy (float32 -> F32, float16 -> F16); float64 goes through fp32.
 void ingestFloats(vai::Tensor& dst, const NpAny& array, const char* where)
 {
     const nb::dlpack::dtype dt = array.dtype();
@@ -136,7 +136,8 @@ void ingestFloats(vai::Tensor& dst, const NpAny& array, const char* where)
     {
         if (is(dt, Code::Float, 32))
         {
-            dst.setFloats(static_cast<const float*>(p));
+            const float* src = static_cast<const float*>(p);
+            dst << std::vector<float>(src, src + n);
         }
         else if (is(dt, Code::Float, 64))
         {
@@ -144,17 +145,12 @@ void ingestFloats(vai::Tensor& dst, const NpAny& array, const char* where)
             const double* src = static_cast<const double*>(p);
             for (size_t i = 0; i < n; ++i)
                 tmp[i] = static_cast<float>(src[i]);
-            dst.setFloats(tmp.data());
-        }
-        else if (dst.dtype() == vai::Dtype::Fp16)
-        {
-            dst.setData(static_cast<const uint16_t*>(p));   // fp16 -> F16: bit-exact
+            dst << std::move(tmp);
         }
         else
         {
-            std::vector<float> tmp(n);
-            vai::convertDtype(p, vai::Dtype::Fp16, tmp.data(), vai::Dtype::Fp32, n);
-            dst.setFloats(tmp.data());
+            const uint16_t* src = static_cast<const uint16_t*>(p);
+            dst << std::vector<uint16_t>(src, src + n);
         }
     }
     catch (const std::runtime_error&)
@@ -183,7 +179,8 @@ void ingestU32(vai::Tensor& dst, const NpAny& array, const char* where)
     // clang-format on
 
     checkWritable(dst, array.size(), where);
-    dst.setData(static_cast<const uint32_t*>(array.data()));
+    const uint32_t* src = static_cast<const uint32_t*>(array.data());
+    dst << std::vector<uint32_t>(src, src + array.size());
 }
 
 

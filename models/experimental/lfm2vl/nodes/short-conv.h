@@ -78,7 +78,7 @@ inline ShortConv::ShortConv(Config config)
     const uint32_t lm1 = config_.convLen - 1u;
     (*this)["convState"] =
         vai::Tensor({ config_.channels, lm1 }, vai::Dtype::Fp32)
-            .setFloats(std::vector<float>(size_t(config_.channels) * lm1, 0.0f));
+        << std::vector<float>(size_t(config_.channels) * lm1, 0.0f);
 }
 
 inline void ShortConv::prepare()

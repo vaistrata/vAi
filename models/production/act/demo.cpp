@@ -80,8 +80,8 @@ int main()
     net.normalizeState(states);
 
     // Initialize the input tensors
-    Tensor inImages = Tensor({ B, 3, H, W }).setFloats(std::move(pixels));
-    Tensor inState = Tensor({ 1, modelCfg.stateDim }).setFloats(std::move(states));
+    Tensor inImages = Tensor({ B, 3, H, W }) << std::move(pixels);
+    Tensor inState = Tensor({ 1, modelCfg.stateDim }) << std::move(states);
     Tensor actions;
 
     // Warm-up.
@@ -112,8 +112,7 @@ int main()
     printf("\n=== Action chunk (%u steps x %u dims) ===\n", modelCfg.actionChunk, modelCfg.actionDim);
     const uint32_t showSteps = std::min(modelCfg.actionChunk, 5u);
     const uint32_t showDims = std::min(modelCfg.actionDim, 8u);
-    const float* data = actions.getData<float>();
-    std::vector<float> a(data, data + size_t(modelCfg.actionChunk) * modelCfg.actionDim);
+    std::vector<float> a = actions.getData<float>();
     net.denormalizeActions(a);
     for (uint32_t s = 0; s < showSteps; ++s)
     {

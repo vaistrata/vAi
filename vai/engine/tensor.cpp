@@ -332,7 +332,7 @@ static void loadInto(
     for (unsigned w = 0; w < workers; ++w)
     {
         if (!same && staging[w].size() < kPartBytes)
-            staging[w].resize(kPartBytes);
+            staging[w].allocate(kPartBytes);
         buf[w] = staging[w].data();
     }
 
@@ -384,7 +384,7 @@ Tensor::Tensor(const SafetensorRef& ref, Dtype targetDtype)
     const size_t srcBytes = ref.byteSize();
     const size_t dstBytes = tensorBytes(dtype(), count);
 
-    data_->hostData_.resize(dstBytes);
+    data_->hostData_.allocate(dstBytes);
     loadInto(ref, 0, srcBytes, storedType, data_->hostData_.data(), dtype());
 }
 
@@ -430,7 +430,7 @@ Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype)
 
     Tensor out(shape, targetDtype);
     HostBuffer& host = out.data_->hostData_;
-    host.resize(out.numBytes());
+    host.allocate(out.numBytes());
 
     // Each part lands at its own offset of the one buffer.
     const size_t srcElem = (storedType == "BF16") ? 2 : bytesPerElement(dtypeFromString(storedType));
@@ -467,7 +467,7 @@ Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targe
 
     Tensor out(shape, targetDtype);
     HostBuffer& host = out.data_->hostData_;
-    host.resize(out.numBytes());
+    host.allocate(out.numBytes());
     loadInto(ref, srcOffset, srcBytes, storedType, host.data(), targetDtype);
 
     return out;
@@ -549,7 +549,7 @@ Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype)
         targetDtype = Dtype::Fp16;   // what a quantized dtype cannot hold
 
     Tensor result(shape, targetDtype);
-    result.data_->hostData_.resize(result.numBytes());
+    result.data_->hostData_.allocate(result.numBytes());
     convertDtype(out, Dtype::Fp32, result.data_->hostData_.data(), targetDtype, count);
     return result;
 }
@@ -565,38 +565,9 @@ Tensor convert(const Tensor& src, Dtype dtype)
         return src;
 
     Tensor out(src.shape_, dtype);
-    out.data_->hostData_.resize(out.numBytes());
+    out.data_->hostData_.allocate(out.numBytes());
     convertDtype(src.hostData(), src.dtype(), out.data_->hostData_.data(), dtype, src.numElements());
     return out;
-}
-
-
-Tensor& Tensor::setFloats(const std::vector<float>& inData)
-{
-    VAI_ASSERT(numElements() == inData.size());
-    return setFloats(inData.data());
-}
-
-
-Tensor& Tensor::setFloats(std::vector<float>&& inData)
-{
-    const std::vector<float> consumed = std::move(inData);   // the caller's buffer is freed on return
-    return setFloats(consumed);
-}
-
-
-Tensor& Tensor::setFloats(const float* inData)
-{
-    VAI_ASSERT(validShape() && baseOffset_ == 0 && scaleOffset_ == 0);
-    VAI_ASSERT(!isQuantized(data_->dtype_) || (shape_.size() == 2 && shape_[1] % quantizeBlock == 0));
-    const size_t count = numElements();
-
-    data_->lastSubmission_ = {nullptr, 0};
-    data_->hostUploaded_ = false;
-
-    data_->hostData_.resize(numBytes());
-    convertDtype(inData, Dtype::Fp32, data_->hostData_.data(), data_->dtype_, count);
-    return *this;
 }
 
 
@@ -635,7 +606,7 @@ Tensor& Tensor::downloadToHost()
             .copyBuffer(data_->buffer_.buffer, readback.buffer, byteOffset(), 0, bytes)
         .end().submit().wait();
 
-        data_->hostData_.resize(bytes);
+        data_->hostData_.allocate(bytes);
 
         // HOST_CACHED: invalidate (after map) so the device write is visible to the CPU
         uint8_t* src = readback.buffer.map();

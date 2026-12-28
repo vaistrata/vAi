@@ -350,9 +350,9 @@ struct Net : public vai::NeuralNet
         for (; n < runtimeCfg.maxTokens; ++n)
             text(n);
 
-        imageIndex = vai::Tensor({ uint32_t(imageRows.size()) }).setData(imageRows.data());
-        textIndex = vai::Tensor({ uint32_t(textRows.size()) }).setData(textRows.data());
-        tokenPositions = vai::Tensor({ runtimeCfg.maxTokens, 3 }).setData((const uint32_t*)pos.data());
+        imageIndex = vai::Tensor({ uint32_t(imageRows.size()) }) << std::move(imageRows);
+        textIndex = vai::Tensor({ uint32_t(textRows.size()) }) << std::move(textRows);
+        tokenPositions = vai::Tensor({ runtimeCfg.maxTokens, 3 }) << std::move(pos);
 
         imageCopy.setIndex(imageIndex);
         languageEncoder.setImageIndex(imageIndex);
