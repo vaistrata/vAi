@@ -296,8 +296,7 @@ void NeuralNet::prepareInputs(const TensorDict& inputs)
     {
         const Tensor& in = node["in0"];
         const eva::Buffer buffer = in.validShape() ? in.buffer().buffer : eva::Buffer();
-        if (node.recordedShape_ != in.shape() ||
-            node.recordedInputBuffer_ != buffer ||
+        if (node.recordedShape_ != in.shape() || node.recordedInputBuffer_ != buffer ||
             node.recordedInputBaseOffset_ != in.baseOffset())
         {
             node.recordedShape_ = in.shape();
@@ -496,15 +495,14 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
                 {
                     const size_t byteSize = tensor.numBytes();
 
+                    // TODO: TRANSFER_SRC is only needed for final output tensors, so we should remove for general case.
+                    // TRANSFER_DST keeps this allocation in the same buffer-pool cache group as transfer destinations.
                     tensor.bindBuffer(bufferPool_->requestBuffer(
-                        eva::BUFFER_USAGE::STORAGE_BUFFER
-                        | eva::BUFFER_USAGE::TRANSFER_SRC // TODO: only needed for final output tensors, so we should remove for general case.
-                        | eva::BUFFER_USAGE::TRANSFER_DST // Keep this allocation in the same buffer-pool cache group as transfer destinations.
-                        ,
+                        eva::BUFFER_USAGE::STORAGE_BUFFER | eva::BUFFER_USAGE::TRANSFER_SRC |
+                            eva::BUFFER_USAGE::TRANSFER_DST,
                         eva::MEMORY_PROPERTY::DEVICE_LOCAL,
                         byteSize,
-                        byteSize * 2.5f
-                    ));
+                        byteSize * 2.5f));
                 }
             }
 
