@@ -110,6 +110,7 @@ int main(int argc, char** argv)
     llama3::Net net({
         .device = device,
         .wDefaultDtype = Dtype::Fp16,
+        .oDefaultDtype = Dtype::Fp32,   // llama.cpp keeps its activations in F32
     }, modelCfg, {
         .maxRuntimeContext = nCtx,
     });

@@ -112,6 +112,7 @@ int main(int argc, char** argv)
     gpt2::Net net({
         .device = device,
         .wDefaultDtype = Dtype::Fp16,
+        .oDefaultDtype = Dtype::Fp32,   // llama.cpp keeps its activations in F32
     }, modelCfg, {
         .maxRuntimeContext = nCtx,
     });
