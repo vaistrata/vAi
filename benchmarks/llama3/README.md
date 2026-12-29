@@ -9,16 +9,8 @@ Runs Llama 3 under vAi and llama.cpp on the same GPU and compares prefill / deco
 
 ## Model preparation
 
-Begin once the Llama 3 checkpoint (`data/tokenizers/llama3/tokenizer.json` + `data/ckpts/llama3/meta/<size>/*.safetensors`, two shards for 3.2-3B) is in place, taken from the size's repository listed in [meta-weights.h](../../models/production/llama3/meta-weights.h). The vAi bench needs only these files.
-
-The llama.cpp bench reads `data/benchmarks/llama3/<size>/model.gguf`, converted from the checkpoint as in [SETUP.md](../SETUP.md#llamacpp). The converter also needs these files in the checkpoint folder: the tokenizer, copied from where vAi keeps it, and the rest from the same repository:
-
-```bash
-cp data/tokenizers/llama3/tokenizer.json data/ckpts/llama3/meta/<size>/
-curl -fL -o data/ckpts/llama3/meta/<size>/config.json https://huggingface.co/<repository>/resolve/main/config.json
-curl -fL -o data/ckpts/llama3/meta/<size>/tokenizer_config.json https://huggingface.co/<repository>/resolve/main/tokenizer_config.json
-curl -fL -o data/ckpts/llama3/meta/<size>/special_tokens_map.json https://huggingface.co/<repository>/resolve/main/special_tokens_map.json
-```
+- vAi reads `data/tokenizers/llama3/tokenizer.json` and `data/ckpts/llama3/meta/<size>/*.safetensors` (two shards for 3.2-3B), from the size's repository listed in [meta-weights.h](../../models/production/llama3/meta-weights.h).
+- llama.cpp reads `data/benchmarks/llama3/<size>/model.gguf`, converted from the checkpoint as in [SETUP.md](../SETUP.md#llamacpp). The converter also needs `tokenizer.json`, copied from `data/tokenizers/llama3/`, and the repository's `config.json`, `tokenizer_config.json` and `special_tokens_map.json` in the checkpoint folder.
 
 ## Building and running
 

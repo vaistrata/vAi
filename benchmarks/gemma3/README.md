@@ -9,18 +9,8 @@ Runs Gemma 3 under vAi and llama.cpp on the same GPU and compares prefill / deco
 
 ## Model preparation
 
-Begin once the Gemma 3 checkpoint (`data/tokenizers/gemma3/tokenizer.json` + `data/ckpts/gemma3/google/<size>/*.safetensors`, two shards for 4B) is in place, taken from the size's repository listed in [google-weights.h](../../models/production/gemma3/google-weights.h). The vAi bench needs only these files.
-
-The llama.cpp bench reads `data/benchmarks/gemma3/<size>/model.gguf`, converted from the checkpoint as in [SETUP.md](../SETUP.md#llamacpp). The converter also needs these files in the checkpoint folder: the tokenizer, copied from where vAi keeps it, and the rest from the same repository:
-
-```bash
-cp data/tokenizers/gemma3/tokenizer.json data/ckpts/gemma3/google/<size>/
-curl -fL -o data/ckpts/gemma3/google/<size>/config.json https://huggingface.co/<repository>/resolve/main/config.json
-curl -fL -o data/ckpts/gemma3/google/<size>/tokenizer.model https://huggingface.co/<repository>/resolve/main/tokenizer.model
-curl -fL -o data/ckpts/gemma3/google/<size>/tokenizer_config.json https://huggingface.co/<repository>/resolve/main/tokenizer_config.json
-curl -fL -o data/ckpts/gemma3/google/<size>/special_tokens_map.json https://huggingface.co/<repository>/resolve/main/special_tokens_map.json
-curl -fL -o data/ckpts/gemma3/google/<size>/added_tokens.json https://huggingface.co/<repository>/resolve/main/added_tokens.json
-```
+- vAi reads `data/tokenizers/gemma3/tokenizer.json` and `data/ckpts/gemma3/google/<size>/*.safetensors` (two shards for 4B), from the size's repository listed in [google-weights.h](../../models/production/gemma3/google-weights.h).
+- llama.cpp reads `data/benchmarks/gemma3/<size>/model.gguf`, converted from the checkpoint as in [SETUP.md](../SETUP.md#llamacpp). The converter also needs `tokenizer.json`, copied from `data/tokenizers/gemma3/`, and the repository's `config.json`, `tokenizer.model`, `tokenizer_config.json`, `special_tokens_map.json` and `added_tokens.json` in the checkpoint folder.
 
 ## Building and running
 

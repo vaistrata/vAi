@@ -12,14 +12,8 @@ Runs GPT-2 under vAi and llama.cpp on the same GPU and compares prefill / decode
 
 ## Model preparation
 
-Begin once the GPT-2 checkpoint (`data/tokenizers/gpt2/tokenizer.json` + `data/ckpts/gpt2/openai/<size>/model.safetensors`) is in place, taken from the size's repository listed in [openai-weights.h](../../models/production/gpt2/openai-weights.h). The vAi bench needs only these files.
-
-The llama.cpp bench reads `data/benchmarks/gpt2/<size>/model.gguf`, converted from the checkpoint as in [SETUP.md](../SETUP.md#llamacpp). The converter also needs these files in the checkpoint folder: the tokenizer, copied from where vAi keeps it, and the rest from the same repository:
-
-```bash
-cp data/tokenizers/gpt2/tokenizer.json data/ckpts/gpt2/openai/<size>/
-curl -fL -o data/ckpts/gpt2/openai/<size>/config.json https://huggingface.co/<repository>/resolve/main/config.json
-```
+- vAi reads `data/tokenizers/gpt2/tokenizer.json` and `data/ckpts/gpt2/openai/<size>/model.safetensors`, from the size's repository listed in [openai-weights.h](../../models/production/gpt2/openai-weights.h).
+- llama.cpp reads `data/benchmarks/gpt2/<size>/model.gguf`, converted from the checkpoint as in [SETUP.md](../SETUP.md#llamacpp). The converter also needs `tokenizer.json`, copied from `data/tokenizers/gpt2/`, and the repository's `config.json` in the checkpoint folder.
 
 > [!WARNING]
 > llama.cpp's converter fails on this checkpoint with `Can not map tensor 'h.0.attn.bias'`. Remove the `.attn.bias` tensors from `model.safetensors` before converting; vAi does not need them.
