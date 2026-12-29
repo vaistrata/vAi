@@ -98,3 +98,20 @@ The bench warned of a large SD for vAi's prefill at 256 and llama.cpp's prefill 
 |  | llama.cpp | 14,647 ± 91 | 298.9 ± 0.7 |
 | 512 | vAi | 38,783 ± 696 | 300.1 ± 4.8 |
 |  | llama.cpp | 16,442 ± 525 | 284.2 ± 0.4 |
+
+#### AMD Strix Halo (Radeon 8060S, gfx1151)
+
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 24.04.4 LTS | RADV, Mesa 26.3.3 | 2900 MHz | `c2aff25` | v0.8.0 |
+
+| prompt | framework | prefill (t/s) | decode (t/s) |
+|---:|---|---:|---:|
+| 128 | vAi | 42,871 ± 1,272 | 684.5 ± 69.8 |
+|  | llama.cpp | 21,936 ± 766 | 658.7 ± 2.1 |
+| 256 | vAi | 60,289 ± 811 | 572.5 ± 13.7 |
+|  | llama.cpp | 33,453 ± 144 | 662.2 ± 1.0 |
+| 512 | vAi | 74,803 ± 1,715 | 526.1 ± 26.4 |
+|  | llama.cpp | 41,815 ± 637 | 638.4 ± 4.9 |
+
+The bench warned of a large SD for vAi's decode at 128.

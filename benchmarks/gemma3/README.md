@@ -107,6 +107,25 @@ The bench warned of a large SD for vAi's prefill at 256.
 | 2048 | vAi | 8,697 ± 44 | 48.69 ± 0.12 |
 |  | llama.cpp | 5,081 ± 83 | 48.19 ± 0.20 |
 
+#### AMD Strix Halo (Radeon 8060S, gfx1151)
+
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 24.04.4 LTS | RADV, Mesa 26.3.3 | 2900 MHz | `c2aff25` | v0.8.0 |
+
+| prompt | framework | prefill (t/s) | decode (t/s) |
+|---:|---|---:|---:|
+| 128 | vAi | 6,790 ± 44 | 100.9 ± 0.4 |
+|  | llama.cpp | 5,465 ± 34 | 96.1 ± 1.3 |
+| 256 | vAi | 11,192 ± 104 | 101.2 ± 1.1 |
+|  | llama.cpp | 7,489 ± 28 | 96.1 ± 0.8 |
+| 512 | vAi | 13,375 ± 91 | 100.6 ± 1.8 |
+|  | llama.cpp | 9,170 ± 20 | 94.7 ± 1.4 |
+| 1024 | vAi | 15,544 ± 61 | 100.5 ± 1.3 |
+|  | llama.cpp | 10,819 ± 21 | 96.0 ± 0.3 |
+| 2048 | vAi | 14,875 ± 356 | 101.0 ± 0.9 |
+|  | llama.cpp | 10,316 ± 144 | 93.9 ± 1.4 |
+
 ### Gemma 3 4B (text)
 
 #### NVIDIA GeForce RTX 5090 (vast.ai)
@@ -167,3 +186,22 @@ The bench warned of a large SD for vAi's prefill at 256.
 |  | llama.cpp | 1,395 ± 2 | 13.57 ± 0.01 |
 | 2048 | vAi | 2,522 ± 4 | 13.54 ± 0.02 |
 |  | llama.cpp | 1,306 ± 7 | 13.33 ± 0.02 |
+
+#### AMD Strix Halo (Radeon 8060S, gfx1151)
+
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 24.04.4 LTS | RADV, Mesa 26.3.3 | 2900 MHz | `c2aff25` | v0.8.0 |
+
+| prompt | framework | prefill (t/s) | decode (t/s) |
+|---:|---|---:|---:|
+| 128 | vAi | 1,819 ± 8 | 28.54 ± 0.08 |
+|  | llama.cpp | 1,036 ± 13 | 25.58 ± 0.06 |
+| 256 | vAi | 2,798 ± 35 | 28.46 ± 0.07 |
+|  | llama.cpp | 1,237 ± 56 | 25.44 ± 0.05 |
+| 512 | vAi | 3,487 ± 62 | 28.30 ± 0.09 |
+|  | llama.cpp | 1,688 ± 51 | 25.33 ± 0.02 |
+| 1024 | vAi | 3,381 ± 12 | 28.06 ± 0.05 |
+|  | llama.cpp | 1,836 ± 18 | 24.97 ± 0.03 |
+| 2048 | vAi | 3,266 ± 3 | 27.97 ± 0.05 |
+|  | llama.cpp | 1,879 ± 9 | 24.94 ± 0.03 |
