@@ -37,46 +37,88 @@ Options:
 
 ## Results
 
-Each cell is mean ± SD, as the bench prints it; the Vulkan driver is its name and version from `vulkaninfo --summary` (in `vulkan-tools` or the Vulkan SDK).
+Each cell is the mean ± SD the bench prints, rounded; the Vulkan driver is its name and version from `vulkaninfo --summary` (in `vulkan-tools` or the Vulkan SDK).
 
 ### Llama 3.2-1B
 
-#### {GPU name}
+#### NVIDIA GeForce RTX 5090 (vast.ai)
 
-| OS | Vulkan driver | GPU clock (core / memory) | vAi |
-|---|---|---|---|
-| {OS} | {driver} | {core} / {memory} | {commit} |
+| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 24.04.5 LTS | NVIDIA 595.99.02 | Unavailable | `c2aff25` | v0.8.0 |
 
 | prompt | framework | prefill (t/s) | decode (t/s) |
 |---:|---|---:|---:|
-| 128 | vAi | - | - |
-|  | llama.cpp | - | - |
-| 256 | vAi | - | - |
-|  | llama.cpp | - | - |
-| 512 | vAi | - | - |
-|  | llama.cpp | - | - |
-| 1024 | vAi | - | - |
-|  | llama.cpp | - | - |
-| 2048 | vAi | - | - |
-|  | llama.cpp | - | - |
+| 128 | vAi | 26,753 ± 135 | 454.7 ± 32.0 |
+|  | llama.cpp | 20,734 ± 1,894 | 408.8 ± 2.1 |
+| 256 | vAi | 44,361 ± 151 | 438.9 ± 15.3 |
+|  | llama.cpp | 34,519 ± 4,310 | 407.1 ± 3.1 |
+| 512 | vAi | 61,703 ± 102 | 457.6 ± 22.9 |
+|  | llama.cpp | 49,290 ± 5,027 | 406.5 ± 1.8 |
+| 1024 | vAi | 74,599 ± 196 | 435.1 ± 25.3 |
+|  | llama.cpp | 60,809 ± 102 | 404.7 ± 1.2 |
+| 2048 | vAi | 80,337 ± 524 | 401.1 ± 7.8 |
+|  | llama.cpp | 53,988 ± 3,798 | 394.8 ± 10.7 |
+
+The bench warned of a large SD for llama.cpp's prefill at 256 and 512.
+
+#### NVIDIA GeForce RTX 4090 (vast.ai)
+
+| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 24.04.5 LTS | NVIDIA 595.112.13 | Unavailable | `c2aff25` | v0.8.0 |
+
+| prompt | framework | prefill (t/s) | decode (t/s) |
+|---:|---|---:|---:|
+| 128 | vAi | 22,744 ± 1,310 | 317.9 ± 0.8 |
+|  | llama.cpp | 18,506 ± 258 | 291.0 ± 1.1 |
+| 256 | vAi | 44,724 ± 375 | 317.8 ± 0.6 |
+|  | llama.cpp | 31,534 ± 3,482 | 289.0 ± 1.5 |
+| 512 | vAi | 54,629 ± 487 | 316.5 ± 1.6 |
+|  | llama.cpp | 48,944 ± 505 | 287.9 ± 1.0 |
+| 1024 | vAi | 68,241 ± 96 | 314.3 ± 1.3 |
+|  | llama.cpp | 56,487 ± 266 | 286.3 ± 2.1 |
+| 2048 | vAi | 67,637 ± 807 | 306.3 ± 1.1 |
+|  | llama.cpp | 54,856 ± 219 | 282.7 ± 1.9 |
+
+The bench warned of a large SD for llama.cpp's prefill at 256.
 
 ### Llama 3.2-3B
 
-#### {GPU name}
+#### NVIDIA GeForce RTX 5090 (vast.ai)
 
-| OS | Vulkan driver | GPU clock (core / memory) | vAi |
-|---|---|---|---|
-| {OS} | {driver} | {core} / {memory} | {commit} |
+| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 24.04.5 LTS | NVIDIA 595.99.02 | Unavailable | `c2aff25` | v0.8.0 |
 
 | prompt | framework | prefill (t/s) | decode (t/s) |
 |---:|---|---:|---:|
-| 128 | vAi | - | - |
-|  | llama.cpp | - | - |
-| 256 | vAi | - | - |
-|  | llama.cpp | - | - |
-| 512 | vAi | - | - |
-|  | llama.cpp | - | - |
-| 1024 | vAi | - | - |
-|  | llama.cpp | - | - |
-| 2048 | vAi | - | - |
-|  | llama.cpp | - | - |
+| 128 | vAi | 12,185 ± 31 | 184.5 ± 4.4 |
+|  | llama.cpp | 10,947 ± 292 | 194.2 ± 0.4 |
+| 256 | vAi | 19,177 ± 26 | 181.9 ± 6.6 |
+|  | llama.cpp | 17,420 ± 1,067 | 193.3 ± 0.2 |
+| 512 | vAi | 24,046 ± 63 | 176.7 ± 10.3 |
+|  | llama.cpp | 23,756 ± 732 | 192.1 ± 0.6 |
+| 1024 | vAi | 28,021 ± 675 | 173.3 ± 6.2 |
+|  | llama.cpp | 25,672 ± 62 | 186.5 ± 4.7 |
+| 2048 | vAi | 27,910 ± 566 | 180.4 ± 9.8 |
+|  | llama.cpp | 22,764 ± 37 | 176.6 ± 0.8 |
+
+#### NVIDIA GeForce RTX 4090 (vast.ai)
+
+| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 24.04.5 LTS | NVIDIA 595.112.13 | Unavailable | `c2aff25` | v0.8.0 |
+
+| prompt | framework | prefill (t/s) | decode (t/s) |
+|---:|---|---:|---:|
+| 128 | vAi | 9,755 ± 23 | 130.1 ± 0.2 |
+|  | llama.cpp | 8,870 ± 668 | 126.7 ± 0.4 |
+| 256 | vAi | 18,797 ± 108 | 129.7 ± 0.1 |
+|  | llama.cpp | 14,711 ± 805 | 127.6 ± 0.3 |
+| 512 | vAi | 20,463 ± 121 | 128.5 ± 0.7 |
+|  | llama.cpp | 21,156 ± 135 | 126.3 ± 0.7 |
+| 1024 | vAi | 22,194 ± 598 | 128.4 ± 0.1 |
+|  | llama.cpp | 23,686 ± 141 | 123.1 ± 1.4 |
+| 2048 | vAi | 22,843 ± 108 | 126.4 ± 0.1 |
+|  | llama.cpp | 23,214 ± 72 | 122.2 ± 0.2 |

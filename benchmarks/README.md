@@ -20,7 +20,7 @@ Every comparison framework is optional (CMake leaves out a bench whose framework
     </tr>
     <tr>
       <td><a href="gemma3/README.md">Gemma 3</a></td>
-      <td>270M, 1B, 4B as text</td>
+      <td>1B, 4B as text</td>
     </tr>
     <tr>
       <td><a href="#vla-benchmarks">VLA</a></td>

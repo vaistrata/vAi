@@ -43,21 +43,40 @@ Options:
 
 ## Results
 
-Each cell is mean ± SD, as the bench prints it; the Vulkan driver is its name and version from `vulkaninfo --summary` (in `vulkan-tools` or the Vulkan SDK).
+Each cell is the mean ± SD the bench prints, rounded; the Vulkan driver is its name and version from `vulkaninfo --summary` (in `vulkan-tools` or the Vulkan SDK).
 
 ### GPT-2 124M
 
-#### {GPU name}
+#### NVIDIA GeForce RTX 5090 (vast.ai)
 
-| OS | Vulkan driver | GPU clock (core / memory) | vAi |
-|---|---|---|---|
-| {OS} | {driver} | {core} / {memory} | {commit} |
+| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 24.04.5 LTS | NVIDIA 595.99.02 | Unavailable | `c2aff25` | v0.8.0 |
 
 | prompt | framework | prefill (t/s) | decode (t/s) |
 |---:|---|---:|---:|
-| 128 | vAi | - | - |
-|  | llama.cpp | - | - |
-| 256 | vAi | - | - |
-|  | llama.cpp | - | - |
-| 512 | vAi | - | - |
-|  | llama.cpp | - | - |
+| 128 | vAi | 88,732 ± 557 | 1,961 ± 40 |
+|  | llama.cpp | 36,468 ± 113 | 862 ± 12 |
+| 256 | vAi | 167,357 ± 545 | 1,965 ± 32 |
+|  | llama.cpp | 60,501 ± 12,440 | 869 ± 7 |
+| 512 | vAi | 273,838 ± 732 | 1,910 ± 45 |
+|  | llama.cpp | 98,368 ± 13,444 | 860 ± 9 |
+
+The bench warned of a large SD for llama.cpp's prefill at 256 and 512.
+
+#### NVIDIA GeForce RTX 4090 (vast.ai)
+
+| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 24.04.5 LTS | NVIDIA 595.112.13 | Unavailable | `c2aff25` | v0.8.0 |
+
+| prompt | framework | prefill (t/s) | decode (t/s) |
+|---:|---|---:|---:|
+| 128 | vAi | 92,512 ± 339 | 1,690 ± 22 |
+|  | llama.cpp | 42,242 ± 142 | 924 ± 14 |
+| 256 | vAi | 144,704 ± 38,155 | 1,689 ± 24 |
+|  | llama.cpp | 68,768 ± 16,109 | 927 ± 9 |
+| 512 | vAi | 242,755 ± 8,763 | 1,647 ± 28 |
+|  | llama.cpp | 109,100 ± 14,949 | 918 ± 12 |
+
+The bench warned of a large SD for vAi's prefill at 256 and llama.cpp's prefill at 256 and 512.
