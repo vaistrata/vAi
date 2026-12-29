@@ -6,6 +6,7 @@ Runs Llama 3 under vAi and llama.cpp on the same GPU and compares prefill / deco
 
 - Checkpoint: the same for both; llama.cpp reads the [f16 GGUF](#model-preparation) converted from it.
 - Conditions, and where the frameworks differ: [benchmarks/README.md](../README.md#llm-benchmarks). Their command submission differs, which may affect decode.
+- Results measured so far: [Results](#results).
 
 ## Model preparation
 
@@ -43,7 +44,7 @@ Each cell is the mean ± SD the bench prints, rounded; the Vulkan driver is its 
 
 #### NVIDIA GeForce RTX 5090 (vast.ai)
 
-| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
 |---|---|---|---|---|
 | Ubuntu 24.04.5 LTS | NVIDIA 595.99.02 | Unavailable | `c2aff25` | v0.8.0 |
 
@@ -64,7 +65,7 @@ The bench warned of a large SD for llama.cpp's prefill at 256 and 512.
 
 #### NVIDIA GeForce RTX 4090 (vast.ai)
 
-| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
 |---|---|---|---|---|
 | Ubuntu 24.04.5 LTS | NVIDIA 595.112.13 | Unavailable | `c2aff25` | v0.8.0 |
 
@@ -83,11 +84,32 @@ The bench warned of a large SD for llama.cpp's prefill at 256 and 512.
 
 The bench warned of a large SD for llama.cpp's prefill at 256.
 
+#### Intel Panther Lake (Arc B390, Xe3)
+
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 26.04.1 LTS | ANV, Mesa 26.3.0<sup>*</sup> | 2500 MHz | `c2aff25` | v0.8.0 |
+
+<sup>*</sup> An in-house development build of Mesa, run with `ANV_CMAT_BLOCK2D=1` and `ANV_SPLIT_BARRIER=1`.
+
+| prompt | framework | prefill (t/s) | decode (t/s) |
+|---:|---|---:|---:|
+| 128 | vAi | 4,116 ± 17 | 40.92 ± 0.06 |
+|  | llama.cpp | 2,653 ± 5 | 43.57 ± 0.06 |
+| 256 | vAi | 6,789 ± 65 | 40.78 ± 0.11 |
+|  | llama.cpp | 3,557 ± 10 | 43.17 ± 0.17 |
+| 512 | vAi | 9,022 ± 36 | 40.77 ± 0.11 |
+|  | llama.cpp | 3,565 ± 5 | 43.05 ± 0.06 |
+| 1024 | vAi | 7,933 ± 15 | 40.52 ± 0.13 |
+|  | llama.cpp | 3,254 ± 20 | 42.46 ± 0.20 |
+| 2048 | vAi | 6,410 ± 8 | 39.95 ± 0.10 |
+|  | llama.cpp | 2,437 ± 8 | 41.91 ± 0.14 |
+
 ### Llama 3.2-3B
 
 #### NVIDIA GeForce RTX 5090 (vast.ai)
 
-| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
 |---|---|---|---|---|
 | Ubuntu 24.04.5 LTS | NVIDIA 595.99.02 | Unavailable | `c2aff25` | v0.8.0 |
 
@@ -106,7 +128,7 @@ The bench warned of a large SD for llama.cpp's prefill at 256.
 
 #### NVIDIA GeForce RTX 4090 (vast.ai)
 
-| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
 |---|---|---|---|---|
 | Ubuntu 24.04.5 LTS | NVIDIA 595.112.13 | Unavailable | `c2aff25` | v0.8.0 |
 
@@ -122,3 +144,24 @@ The bench warned of a large SD for llama.cpp's prefill at 256.
 |  | llama.cpp | 23,686 ± 141 | 123.1 ± 1.4 |
 | 2048 | vAi | 22,843 ± 108 | 126.4 ± 0.1 |
 |  | llama.cpp | 23,214 ± 72 | 122.2 ± 0.2 |
+
+#### Intel Panther Lake (Arc B390, Xe3)
+
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 26.04.1 LTS | ANV, Mesa 26.3.0<sup>*</sup> | 2500 MHz | `c2aff25` | v0.8.0 |
+
+<sup>*</sup> An in-house development build of Mesa, run with `ANV_CMAT_BLOCK2D=1` and `ANV_SPLIT_BARRIER=1`.
+
+| prompt | framework | prefill (t/s) | decode (t/s) |
+|---:|---|---:|---:|
+| 128 | vAi | 1,673 ± 14 | 16.66 ± 0.02 |
+|  | llama.cpp | 1,192 ± 2 | 17.00 ± 0.05 |
+| 256 | vAi | 2,782 ± 33 | 16.62 ± 0.02 |
+|  | llama.cpp | 1,559 ± 5 | 16.89 ± 0.04 |
+| 512 | vAi | 3,739 ± 25 | 16.55 ± 0.03 |
+|  | llama.cpp | 1,619 ± 2 | 16.79 ± 0.03 |
+| 1024 | vAi | 3,255 ± 3 | 16.39 ± 0.02 |
+|  | llama.cpp | 1,502 ± 7 | 16.61 ± 0.02 |
+| 2048 | vAi | 2,518 ± 6 | 16.11 ± 0.04 |
+|  | llama.cpp | 1,233 ± 1 | 16.32 ± 0.02 |

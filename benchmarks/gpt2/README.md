@@ -6,6 +6,7 @@ Runs GPT-2 under vAi and llama.cpp on the same GPU and compares prefill / decode
 
 - Checkpoint: the same for both; llama.cpp reads the [f16 GGUF](#model-preparation) converted from it.
 - Conditions, and where the frameworks differ: [benchmarks/README.md](../README.md#llm-benchmarks). Their command submission differs, which may affect decode.
+- Results measured so far: [Results](#results).
 
 > [!IMPORTANT]
 > vAi holds GPT-2's linear biases and position embedding in FP16, where llama.cpp's GGUF keeps them in F32. Tested to cost no precision: in a PyTorch FP32 forward this moves the output about a thousandth as much as the F16 weights both frameworks share, and both pick the same top-1 token at every position checked.
@@ -49,7 +50,7 @@ Each cell is the mean ± SD the bench prints, rounded; the Vulkan driver is its 
 
 #### NVIDIA GeForce RTX 5090 (vast.ai)
 
-| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
 |---|---|---|---|---|
 | Ubuntu 24.04.5 LTS | NVIDIA 595.99.02 | Unavailable | `c2aff25` | v0.8.0 |
 
@@ -66,7 +67,7 @@ The bench warned of a large SD for llama.cpp's prefill at 256 and 512.
 
 #### NVIDIA GeForce RTX 4090 (vast.ai)
 
-| OS | Vulkan driver | GPU clock (core / memory) | vAi | llama.cpp |
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
 |---|---|---|---|---|
 | Ubuntu 24.04.5 LTS | NVIDIA 595.112.13 | Unavailable | `c2aff25` | v0.8.0 |
 
@@ -80,3 +81,20 @@ The bench warned of a large SD for llama.cpp's prefill at 256 and 512.
 |  | llama.cpp | 109,100 ± 14,949 | 918 ± 12 |
 
 The bench warned of a large SD for vAi's prefill at 256 and llama.cpp's prefill at 256 and 512.
+
+#### Intel Panther Lake (Arc B390, Xe3)
+
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 26.04.1 LTS | ANV, Mesa 26.3.0<sup>*</sup> | 2500 MHz | `c2aff25` | v0.8.0 |
+
+<sup>*</sup> An in-house development build of Mesa, run with `ANV_CMAT_BLOCK2D=1` and `ANV_SPLIT_BARRIER=1`.
+
+| prompt | framework | prefill (t/s) | decode (t/s) |
+|---:|---|---:|---:|
+| 128 | vAi | 19,967 ± 680 | 315.8 ± 0.9 |
+|  | llama.cpp | 11,247 ± 144 | 312.1 ± 0.5 |
+| 256 | vAi | 31,207 ± 269 | 311.6 ± 0.7 |
+|  | llama.cpp | 14,647 ± 91 | 298.9 ± 0.7 |
+| 512 | vAi | 38,783 ± 696 | 300.1 ± 4.8 |
+|  | llama.cpp | 16,442 ± 525 | 284.2 ± 0.4 |
