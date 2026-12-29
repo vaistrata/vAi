@@ -30,8 +30,8 @@ Options:
   4B runs as text only: vAi loads its vision weights but never runs them, and llama.cpp's converter writes the language model alone, so the results do not measure image input.
 
   ```bash
-  build/bin/bench-gemma3-vai      --size 270M
-  build/bin/bench-gemma3-llamacpp --size 270M
+  build/bin/bench-gemma3-vai      --size 1B
+  build/bin/bench-gemma3-llamacpp --size 1B
   ```
 
 - `--showText`: print rep 0's generated text for the last length after the table (off by default, so the output stays just the table)
