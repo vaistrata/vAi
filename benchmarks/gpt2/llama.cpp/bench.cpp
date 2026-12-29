@@ -92,7 +92,7 @@ int main(int argc, char** argv)
     constexpr int nWarmPre = 1;   // untimed prefills per length after the decode warm-up
     constexpr int nWarmGen = 8;   // untimed decode steps per length
     constexpr int nCtx = 1024;    // GPT-2's trained context
-    constexpr int topK = 40;      // = vAi TopKSampling::Options::k
+    constexpr int topK = 40;      // = vAi TopKSampling::Config::k
     constexpr uint32_t seed = 42;
 
     // N takes the first N tokens of llmParagraph in bench-inputs.h.
