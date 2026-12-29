@@ -3,12 +3,35 @@
 Measures vAi against other inference frameworks under the same conditions.
 Every comparison framework is optional (CMake leaves out a bench whose framework it cannot find at the pinned release, see `<model>/CMakeLists.txt`; the vAi bench is always built).
 
-| Benches | Models | Compared against |
-|---|---|---|
-| [LLM](#llm-benchmarks) | [GPT-2](gpt2/README.md) (124M) · [Llama 3](llama3/README.md) (3.2-1B, 3.2-3B) · [Gemma 3](gemma3/README.md) (270M, 1B, 4B as text) · [LFM2.5-VL](lfm2vl/README.md) (450M, 1.6B, 3B, image + text) | [llama.cpp](SETUP.md#llamacpp) |
-| [VLA](#vla-benchmarks) | [pi0.5](pi05/README.md) (LIBERO) | [vla.cpp](SETUP.md#vlacpp) and [TensorRT Edge-LLM](SETUP.md#tensorrt-edge-llm) on NVIDIA, [MIGraphX](SETUP.md#migraphx) on AMD |
+<table>
+  <thead>
+    <tr><th>Bench</th><th>Model</th><th>Measured</th><th>Compared against</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td rowspan="3"><a href="#llm-benchmarks">LLM</a></td>
+      <td><a href="gpt2/README.md">GPT-2</a></td>
+      <td>124M</td>
+      <td rowspan="3"><a href="SETUP.md#llamacpp">llama.cpp</a></td>
+    </tr>
+    <tr>
+      <td><a href="llama3/README.md">Llama 3</a></td>
+      <td>3.2-1B, 3.2-3B</td>
+    </tr>
+    <tr>
+      <td><a href="gemma3/README.md">Gemma 3</a></td>
+      <td>270M, 1B, 4B as text</td>
+    </tr>
+    <tr>
+      <td><a href="#vla-benchmarks">VLA</a></td>
+      <td><a href="pi05/README.md">pi0.5</a></td>
+      <td>LIBERO</td>
+      <td><a href="SETUP.md#vlacpp">vla.cpp</a> and <a href="SETUP.md#tensorrt-edge-llm">TensorRT Edge-LLM</a> on NVIDIA, <a href="SETUP.md#migraphx">MIGraphX</a> on AMD</td>
+    </tr>
+  </tbody>
+</table>
 
-Sizes listed are the ones measured; each bench's `--size` takes more, listed in the model's README.
+Where a bench's `--size` takes more than the ones measured, the model's README lists them.
 
 ## Building and running
 
@@ -30,42 +53,50 @@ With more than one GPU, run every framework on the same one; each bench prints t
 
 ## LLM benchmarks
 
-- Benches, with their results and how to run them: [GPT-2](gpt2/README.md) · [Llama 3](llama3/README.md) · [Gemma 3](gemma3/README.md) · [LFM2.5-VL](lfm2vl/README.md)
+- Benches, with their results and how to run them: [GPT-2](gpt2/README.md) · [Llama 3](llama3/README.md) · [Gemma 3](gemma3/README.md), the LLMs under [`models/production/`](../models/production/)
 - Comparison framework: [llama.cpp](https://github.com/ggml-org/llama.cpp)
 
 ### Requirements
 
-vAi reads the checkpoint where the demos do, the tokenizer from `data/tokenizers/<model>/` and the weights from `data/ckpts/<model>/<source>/<size>/`. The comparison framework reads a file converted from it, in `data/benchmarks/<model>/<size>/`. The model's README lists the exact files. Installing llama.cpp and converting the models: see [SETUP.md](SETUP.md#llm-benchmarks).
+| | Reads | From | Found by (CMake) |
+|---|---|---|---|
+| vAi | `tokenizer.json` + `.safetensors` | `data/tokenizers/<model>/` and `data/ckpts/<model>/<source>/<size>/`, where the demos read them | always built |
+| llama.cpp | `.gguf`, converted from the checkpoint | `data/benchmarks/<model>/<size>/` | `llama_DIR` |
 
-| | Format | Found by (CMake) |
-|---|---|---|
-| vAi | `tokenizer.json` + `.safetensors` | always built |
-| llama.cpp | `.gguf` | `llama_DIR` |
+Installing llama.cpp and converting the models: see [SETUP.md](SETUP.md#llm-benchmarks).
 
 ### Shared conditions
 
 #### Measurement
 
-Whatever the model, the LLM benches share one code skeleton and one measurement protocol.
+Every LLM bench runs the same protocol, once per prompt length N.
 
-| | Shared condition |
-|---|---|
-| Model size | `--size <name>`: a folder under `data/ckpts/<model>/<source>/` and `data/benchmarks/<model>/`. Defaults: GPT-2 `124M`, Llama 3 `3.2-1B`, Gemma 3 `1B` |
-| Input | `common/bench-inputs.h`: a prompt of N tokens is the first N tokens of one paragraph |
-| Warmup | One global run at the longest length, then per length: 1 prefill, 8-token decode, 1 prefill |
-| Measurement | Per length, timed separately: five prefills, each after an untimed decode step, and five 128-token decodes, each after an untimed prefill |
-| Timing | Each timed prefill, and each step of a timed decode, ends with its sampled token copied to host memory |
-| Reported | Tokens per second, **mean ± SD**; a row whose SD exceeds 10% of its mean is flagged for a rerun |
+| Phase | Runs | Timed |
+|---|---|---|
+| Warm-up | 1 prefill, 8 decode steps, 1 prefill | Nothing |
+| Prefill | 5 times: 1 decode step, then 1 prefill | The prefill |
+| Decode | 5 times: 1 prefill, then 128 decode steps | The 128 steps |
+
+- **Before the first length**: one more warm-up at the longest length, 1 prefill and 8 decode steps.
+- **Prompt**: the first N tokens of the paragraph in `common/bench-inputs.h`; a BOS token counts toward N (Llama 3, Gemma 3).
+- **Model size**: `--size <name>`, the `<size>` folder above; the model's README gives the names and the default.
+- **Timed span**: a prefill starts from a cleared cache and uploads its prompt; it ends, as each decode step does, with the sampled token copied to host memory.
+- **Reported**: tokens per second (N over the prefill's time, 128 over the decode's), **mean ± SD** of the five runs.
+
+> [!WARNING]
+> A result with a large SD is hard to trust. The bench prints a warning under its row.
 
 #### Matched settings
 
-Where llama.cpp's defaults differ from vAi, the bench sets llama.cpp to match.
+Where llama.cpp's defaults differ from vAi, the bench sets llama.cpp to match. Where vAi's own default differs too, its column says so.
 
 | | vAi | llama.cpp default | llama.cpp in the bench |
 |---|---|---|---|
-| Prefill | The whole prompt in one forward | 512-token chunks | One forward, with `n_ubatch = n_ctx` |
+| Context | 4096 tokens, with `maxRuntimeContext`; its default is the trained context. GPT-2: 1024, its trained context | 512 tokens | The same as vAi, with `n_ctx` |
+| Prefill | The whole prompt in one forward. Gemma 3's default is 512-token chunks, so its bench sets `prefillChunk` | 512-token chunks | One forward, with `n_ubatch = n_ctx` |
 | Token embedding | On the GPU | On the CPU | On the GPU, with `tensor_buft_overrides` |
 | Sampling | Top-k 40, then a draw at T = 1, on the GPU | On the CPU | On the GPU, with a sampler chain: top-k 40, then a T = 1 draw |
+| Precision | FP16 weight matrices and KV cache, FP32 norm coefficients. FP32 activations, with `oDefaultDtype`; its default is FP16 | The same, with F32 activations | The default |
 
 ### Where the frameworks differ
 
@@ -73,9 +104,9 @@ What the benches leave to each framework, to keep in mind when reading the resul
 
 | | vAi | llama.cpp |
 |---|---|---|
-| Vulkan kernels | `KHR_cooperative_matrix` | `NV_coopmat2` where the driver exposes it, otherwise `KHR_cooperative_matrix` |
+| Cooperative matrices | `KHR_cooperative_matrix` | `NV_cooperative_matrix2` where the driver exposes it, otherwise `KHR_cooperative_matrix` on the GPUs it allows |
 | Command submission | One command buffer per forward, recorded when the input shape changes and then submitted whole; later calls only resubmit it | Recorded on every call and submitted in chunks as it is recorded, so recording overlaps GPU work |
-| Precision | FP16 weight matrices and KV cache, FP32 norms; GPT-2's linear biases and position embedding FP16 | The same, except GPT-2's linear biases and position embedding, which the converter keeps F32. Tested to cost vAi no precision: see the [GPT-2 README](gpt2/README.md#summary) |
+| Sums inside a kernel | Attention in FP32; Linear in FP16 at prefill, FP32 at decode. Some AMD and Intel kernels differ | Attention scores in F32, output in F16; Linear in F16 at prefill, F32 at decode |
 
 ## VLA benchmarks
 
