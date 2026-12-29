@@ -53,13 +53,17 @@ public:
         bool ceilMode = false;          // a last window that would start in the right padding is dropped
         bool countIncludePad = true;    // Avg: padding counts in the divisor, as PyTorch's default
         bool channelsLast = false;
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     Pool2d(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
+
     // in0 as {B, C, H, W}: B is the product of the axes ahead of the image.
     std::array<uint32_t, 4> dims();
     uint32_t outSize(uint32_t in) const;

@@ -63,8 +63,10 @@ struct Transformer : public vai::NodeGroup
         // clang-format off
         for (size_t i = 0; i < blocks.size(); ++i)
         {
-            positions - "positions"/blocks[i].mhAttn.attn;
-            positions - "positions"/blocks[i].mhAttn.cacheMgr;
+            auto& mhAttn = blocks[i].mhAttn;
+            positions - "positions"/mhAttn.attn;
+            if (mhAttn.cacheMgr)
+                positions - "positions"/ *mhAttn.cacheMgr;
             if (i < deepAdds.size())
                 blocks[i] - deepAdds[i] - blocks[i + 1];
             else if (i + 1 < blocks.size())

@@ -7,8 +7,10 @@
 #include "buffer-pool.h"
 #include "quantize.h"
 #include <array>
+#include <initializer_list>
 #include <memory>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 #include <cstring>
 #include <utility>
@@ -110,7 +112,63 @@ inline size_t nextPow2(size_t n) noexcept
 }
 
 
-using HostBuffer = std::vector<char>;
+// A tensor's host bytes: its own allocation, a vector taken from the caller, or the caller's memory.
+class HostBuffer
+{
+    std::shared_ptr<char[]> bytes_;
+    size_t size_ = 0;
+    size_t capacity_ = 0;
+
+public:
+    HostBuffer() = default;
+    HostBuffer(const HostBuffer&) = delete;
+    HostBuffer& operator=(const HostBuffer&) = delete;
+
+    // Neither keeps the old bytes nor zeroes the new ones: the caller writes them all.
+    void allocate(size_t size)
+    {
+        if (size > capacity_)
+        {
+            bytes_.reset(new char[size]);
+            capacity_ = size;
+        }
+        size_ = size;
+    }
+
+    template <typename T>
+    void take(std::vector<T>&& values)
+    {
+        auto owner = std::make_shared<std::vector<T>>(std::move(values));
+        bytes_ = std::shared_ptr<char[]>(owner, reinterpret_cast<char*>(owner->data()));
+        size_ = capacity_ = owner->size() * sizeof(T);
+    }
+
+    // The bytes stay the caller's. Capacity 0 makes the next allocate() leave them alone.
+    void borrow(const void* bytes, size_t size)
+    {
+        bytes_ = std::shared_ptr<char[]>(std::shared_ptr<void>(), static_cast<char*>(const_cast<void*>(bytes)));
+        size_ = size;
+        capacity_ = 0;
+    }
+
+    void release()
+    {
+        bytes_.reset();
+        size_ = capacity_ = 0;
+    }
+
+    char* data() { return bytes_.get(); }
+    const char* data() const { return bytes_.get(); }
+    size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+};
+
+
+// The host types the setters and getters of a Tensor take. uint16_t holds fp16 bits.
+template <typename T>
+inline constexpr bool isHostType =
+    std::is_same_v<T, float> || std::is_same_v<T, uint16_t> || std::is_same_v<T, int32_t> ||
+    std::is_same_v<T, uint32_t>;
 
 
 class TensorData
@@ -158,12 +216,56 @@ class Tensor
 
     void markHostUploaded() { VAI_ASSERT(data_); data_->hostUploaded_ = true; }
 
-    void clearHostData(bool shrink = false)
+    void clearHostData()
     {
         VAI_ASSERT(data_);
-        data_->hostData_.clear();
-        if (shrink)
-            data_->hostData_.shrink_to_fit();
+        data_->hostData_.release();
+    }
+
+    // What every setter does first: the values to come are neither uploaded nor a forward output.
+    void beginHostWrite()
+    {
+        VAI_ASSERT(validShape() && baseOffset_ == 0 && scaleOffset_ == 0);
+        VAI_ASSERT(!isQuantized(dtype()) || (shape_.size() == 2 && shape_[1] % quantizeBlock == 0));
+        data_->lastSubmission_ = { nullptr, 0 };
+        data_->hostUploaded_ = false;
+    }
+
+    // Copies or converts numElements() values.
+    template <typename T>
+    Tensor& setData(const T* src)
+    {
+        static_assert(isHostType<T>, "setData: the values are float, uint16_t (fp16 bits), int32_t or uint32_t");
+        beginHostWrite();
+        data_->hostData_.allocate(numBytes());
+        char* dst = data_->hostData_.data();
+
+        if constexpr (std::is_same_v<T, float>)
+            convertDtype(src, Dtype::Fp32, dst, dtype(), numElements());
+        else if constexpr (std::is_same_v<T, uint16_t>)
+            convertDtype(src, Dtype::Fp16, dst, dtype(), numElements());
+        else
+        {
+            VAI_ASSERT(dtype() == Dtype::Fp32 && "setData: integers go into an Fp32 tensor");
+            std::memcpy(dst, src, numBytes());
+        }
+        return *this;
+    }
+
+    // An Element is a T or an array of T's.
+    template <typename T, typename Element>
+    Tensor& takeVector(std::vector<Element>&& src)
+    {
+        VAI_ASSERT(numElements() * sizeof(T) == src.size() * sizeof(Element));
+        if (sizeof(T) != bytesPerElement(dtype()))
+        {
+            const std::vector<Element> consumed = std::move(src);   // the caller's buffer is freed on return
+            return setData(reinterpret_cast<const T*>(consumed.data()));
+        }
+
+        beginHostWrite();
+        data_->hostData_.take(std::move(src));
+        return *this;
     }
 
     uint64_t scaleByteOffset() const { return byteOffset() + numElements() * quantBits(dtype()) / 8 + scaleOffset_; }
@@ -190,25 +292,44 @@ public:
         VAI_ASSERT(!data_->buffer_ || byteOffset() + numBytes() <= data_->buffer_.buffer.size());
     }
 
-    // Ingest float data, converting fp32 -> this tensor's dtype.
-    Tensor& setFloats(const std::vector<float>& inData);
-    Tensor& setFloats(std::vector<float>&& inData);
-    Tensor& setFloats(const float* inData);
-
-    // Raw typed write: memcpy src as-is (no dtype conversion). Mirror of getData<T>().
-    // sizeof(T) must match this tensor's element size (e.g. uint32_t into an fp32 slot).
+    // Writes every element. The type of the values decides how: float and fp16 values convert to
+    // this tensor's dtype, integers keep their bits in an Fp32 tensor.
     template <typename T>
-    Tensor& setData(const T* src)
+    Tensor& setData(const std::vector<T>& src)
     {
-        VAI_ASSERT(validShape() && baseOffset_ == 0);
-        VAI_ASSERT(sizeof(T) == bytesPerElement(data_->dtype_) && "setData<T>: sizeof(T) != element size");
-        const size_t bytes = numBytes();
+        VAI_ASSERT(numElements() == src.size());
+        return setData(src.data());
+    }
 
-        data_->lastSubmission_ = {nullptr, 0};
-        data_->hostUploaded_ = false;
+    template <typename T>
+    Tensor& setData(std::initializer_list<T> src)
+    {
+        VAI_ASSERT(numElements() == src.size());
+        return setData(src.begin());
+    }
 
-        data_->hostData_.resize(bytes);
-        std::memcpy(data_->hostData_.data(), src, bytes);
+    // Takes the vector over without a copy, unless its values convert.
+    template <typename T>
+    Tensor& setData(std::vector<T>&& src)
+    {
+        return takeVector<T>(std::move(src));
+    }
+
+    // The same for the rows of a [n, N] tensor.
+    template <typename T, size_t N>
+    Tensor& setData(std::vector<std::array<T, N>>&& src)
+    {
+        return takeVector<T>(std::move(src));
+    }
+
+    // Keeps only the pointer: the values must stay alive until another setter or this tensor's end.
+    template <typename T>
+    Tensor& setRawData(const T* src)
+    {
+        static_assert(isHostType<T>, "setRawData: the values are float, uint16_t (fp16 bits), int32_t or uint32_t");
+        beginHostWrite();
+        VAI_ASSERT(sizeof(T) == bytesPerElement(dtype()) && "setRawData<T>: sizeof(T) != element size");
+        data_->hostData_.borrow(src, numBytes());
         return *this;
     }
 
@@ -378,17 +499,56 @@ public:
 
     // Copy device data into a host vector.
     Tensor& downloadToHost();
-    
+
+    // Copies a forward output out. As float, an Fp16 tensor is converted; any other T gets the stored bits.
     template <typename T = float>
-    const T* getData()   // downloadToHost() + typed pointer into the host copy
+    std::vector<T> getData()
     {
-        return reinterpret_cast<const T*>(downloadToHost().data_->hostData_.data());
+        static_assert(isHostType<T>, "getData: T is float, uint16_t (fp16 bits), int32_t or uint32_t");
+        downloadToHost();
+
+        if constexpr (std::is_same_v<T, float>)
+        {
+            if (dtype() != Dtype::Fp32)
+            {
+                std::vector<float> out(numElements());
+                convertDtype(hostData(), dtype(), out.data(), Dtype::Fp32, out.size());
+                return out;
+            }
+        }
+
+        VAI_ASSERT(sizeof(T) == bytesPerElement(dtype()) && "getData<T>: sizeof(T) != element size");
+        const T* values = static_cast<const T*>(hostData());
+        return std::vector<T>(values, values + numElements());
+    }
+
+    // Returns only the pointer, unconverted: the values live until the next download, a setter or this tensor's end.
+    template <typename T = float>
+    const T* getRawData()
+    {
+        static_assert(isHostType<T>, "getRawData: T is float, uint16_t (fp16 bits), int32_t or uint32_t");
+        VAI_ASSERT(sizeof(T) == bytesPerElement(dtype()) && "getRawData<T>: sizeof(T) != element size");
+        return static_cast<const T*>(downloadToHost().hostData());
     }
 
 private:
     // Engine-default pool for downloadToHost() readback buffers — not tied to any NeuralNet.
     static std::shared_ptr<BufferPool> pool();
 };
+
+
+// t << values is t.setData(values).
+template <typename V>
+inline Tensor& operator<<(Tensor& t, V&& values)
+{
+    return t.setData(std::forward<V>(values));
+}
+
+template <typename V>
+inline Tensor& operator<<(Tensor&& t, V&& values)
+{
+    return t.setData(std::forward<V>(values));
+}
 
 
 template <typename... Ts>
@@ -425,14 +585,14 @@ inline Tensor Tensor::permute(Ts... Perms) const
     const size_t n = numElements();
     const size_t elemSize = bytesPerElement(data_->dtype_);
     const char* srcData = data_->hostData_.data();
-    HostBuffer dstData(n * elemSize);
+    Tensor out(dstShape, data_->dtype_);
+    out.data_->hostData_.allocate(n * elemSize);
+    char* dstData = out.data_->hostData_.data();
 
     // A matrix transpose (e.g. a checkpoint's [in, out] linear) takes the tiled path.
     if (rank == 2 && permutation[0] == 1 && (elemSize == 2 || elemSize == 4))
     {
-        transpose2d(srcData, dstData.data(), shape_[0], shape_[1], elemSize);
-        Tensor out(dstShape, data_->dtype_);
-        out.data_->hostData_ = std::move(dstData);
+        transpose2d(srcData, dstData, shape_[0], shape_[1], elemSize);
         return out;
     }
     std::vector<uint32_t> srcIndices(rank);
@@ -458,9 +618,6 @@ inline Tensor Tensor::permute(Ts... Perms) const
 
         std::memcpy(&dstData[dstLinear * elemSize], &srcData[linear * elemSize], elemSize);
     }
-
-    Tensor out(dstShape, data_->dtype_);
-    out.data_->hostData_ = std::move(dstData);
     return out;
 }
 
@@ -488,19 +645,18 @@ inline auto Tensor::split(Ts... offsets) const
         shape[0] = bounds[i] - begin;
 
         parts[i] = Tensor(shape, data_->dtype_);
+        HostBuffer& piece = parts[i].data_->hostData_;
+        piece.allocate(parts[i].numBytes());
         if (isQuantized(dtype()))
         {
-            HostBuffer& piece = parts[i].data_->hostData_;
             const size_t n = parts[i].numElements(), first = begin * (numElements() / shape_[0]);
             const uint32_t bits = quantBits(dtype());
             const char* quants = data_->hostData_.data() + byteOffset() + first * bits / 8;
             const char* scales = data_->hostData_.data() + scaleByteOffset() + first / quantizeBlock * 2;
-            piece.resize(parts[i].numBytes());
             copyQuantized(bits, quants, scales, piece.data(), piece.data() + parts[i].scaleByteOffset(), n);
         }
         else
-            parts[i].data_->hostData_.assign(
-                data_->hostData_.begin() + begin * stride, data_->hostData_.begin() + bounds[i] * stride);
+            std::memcpy(piece.data(), data_->hostData_.data() + begin * stride, piece.size());
         begin = bounds[i];
     }
     return std::apply([](auto&... part) { return std::make_tuple(std::move(part)...); }, parts);
@@ -518,7 +674,6 @@ inline Tensor Tensor::concat(const Ts&... others) const
 
     std::vector<uint32_t> shape = shape_;
     shape[0] = 0;
-    size_t bytes = 0;
     for (const Tensor* p : parts)
     {
         VAI_ASSERT(p->data_ && !p->data_->hostData_.empty());
@@ -528,17 +683,16 @@ inline Tensor Tensor::concat(const Ts&... others) const
             VAI_ASSERT(p->shape_[d] == shape_[d]);
 
         shape[0] += p->shape_[0];
-        bytes += p->data_->hostData_.size();
     }
 
     Tensor out(shape, data_->dtype_);
-    HostBuffer dstData;
+    out.data_->hostData_.allocate(out.numBytes());
+    char* dstData = out.data_->hostData_.data();
     if (isQuantized(dtype()))
     {
         const uint32_t bits = quantBits(dtype());
-        dstData.resize(out.numBytes());
-        char* quants = dstData.data();
-        char* scales = dstData.data() + out.scaleByteOffset();
+        char* quants = dstData;
+        char* scales = dstData + out.scaleByteOffset();
         for (const Tensor* p : parts)
         {
             const size_t n = p->numElements();
@@ -550,12 +704,12 @@ inline Tensor Tensor::concat(const Ts&... others) const
     }
     else
     {
-        dstData.reserve(bytes);
         for (const Tensor* p : parts)
-            dstData.insert(dstData.end(), p->data_->hostData_.begin(), p->data_->hostData_.end());
+        {
+            std::memcpy(dstData, p->data_->hostData_.data() + p->byteOffset(), p->numBytes());
+            dstData += p->numBytes();
+        }
     }
-
-    out.data_->hostData_ = std::move(dstData);
     return out;
 }
 

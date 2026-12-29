@@ -119,7 +119,7 @@ struct Net : public vai::NeuralNet
           .normEps = modelCfg.normEps,
       })
     , decoderNorm({ .eps = modelCfg.normEps, .inPlace = true })
-    , actionHead({ .inDim = modelCfg.embedDim, .outDim = modelCfg.actionDim })
+    , actionHead({ .inDim = modelCfg.embedDim, .outDim = modelCfg.actionDim, .oDtype = vai::Dtype::Fp32 })
     {
         encoder.reserve(modelCfg.numEncoderBlocks);
         for (uint32_t i = 0; i < modelCfg.numEncoderBlocks; ++i)

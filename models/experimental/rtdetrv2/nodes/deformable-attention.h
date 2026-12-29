@@ -109,8 +109,8 @@ inline DeformableAttention::DeformableAttention(Config config)
     addSlot("weights");
     addSlot("paramsMetadata");
     addSlot("sampleMetadata");
-    (*this)["paramsMetadata"] = vai::Tensor({ uint32_t(levels), 3 }, vai::Dtype::Fp32).setData(paramsMetadata.data());
-    (*this)["sampleMetadata"] = vai::Tensor({ uint32_t(levels), 5 }, vai::Dtype::Fp32).setData(sampleMetadata.data());
+    (*this)["paramsMetadata"] = vai::Tensor({ uint32_t(levels), 3 }, vai::Dtype::Fp32) << std::move(paramsMetadata);
+    (*this)["sampleMetadata"] = vai::Tensor({ uint32_t(levels), 5 }, vai::Dtype::Fp32) << std::move(sampleMetadata);
     paramsPipe_ =
         pipelinePool().request(EXPERIMENTAL_RTDETRV2_SHADER_OUTPUT_DIR, "ms-deformable-sampling-params", {}, {});
 

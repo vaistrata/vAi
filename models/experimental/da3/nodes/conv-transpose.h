@@ -40,14 +40,17 @@ public:
     {
         uint32_t inChannels;
         uint32_t outChannels;
-        uint32_t kernelSize;   // k, the stride as well
+        uint32_t kernelSize;                    // k, the stride as well
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     ConvTranspose(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
     PipeParams pipeParams_;
 };
 

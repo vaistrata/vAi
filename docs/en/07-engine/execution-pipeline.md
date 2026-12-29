@@ -16,10 +16,10 @@ Inside the call, processing follows this order. The step numbers match [Step-by-
 
 ```text
 model(inputs, outputs)
-  ① Validate and assign inputs          InputNode::in0
-  ② Wait for the previous run           sync() (default)
-  ③ Prepare and upload inputs           prepareInputs()
-  ④ Check command re-recording conditions
+  ① Wait for the previous run           sync() (default)
+  ② Validate and assign inputs          prepareInputs()
+  ③ Upload and compare inputs           prepareInputs()
+  ④ Compare and prepare outputs         prepareOutputs()
   ⑤ Analyze the graph                   sortNodes() (first call)
   ⑥ Prepare weights                     uploadModelParams() (first call)
   ⑦ Record GPU commands                 recordCommands() (when needed)
@@ -37,29 +37,31 @@ Input transfer and compute command buffers are also managed separately. Even if 
 
 The following is the processing order of `NeuralNet::operator()`. Inputs are passed as a map of model input names to `Tensor`, and outputs as a map of `Tensor*` that receive the results. The function's return type is `void`, and the results are assigned to the output pointers.
 
-### 2.1 Input validation and assignment
-
-This step checks that the input map is not empty and that each input name is registered in the model. The `InputNode` for each name is looked up, and the tensor is assigned to its `in0` slot. This assignment passes a shared reference to the storage, so CPU data and GPU buffer contents are not copied.
-
-The inputs passed in this call form the active input list. If the list differs from the previous call, `needToRerecordCommands_` is set. Previous values of omitted inputs are not automatically reused, and the nodes that can run with the current inputs are selected in the command recording step.
-
-### 2.2 Waiting for the previous run
+### 2.1 Waiting for the previous run
 
 GPU work from the previous call may still be running, so with the default `syncPrev = true`, `sync()` waits for the previous submission to finish. `sync()` uses the timeline semaphore's submission number, and if `syncedCount_ == submitCount_`, the submission has already been synchronized, so it returns immediately.
 
 `syncPrev = false` skips only the wait at this step. When commands are re-recorded, `recordCommands()` calls `sync()`, and waits can also occur when input upload command buffers are reused in rotation. The relationship between timeline values and waiting for completion is covered in [Timeline Semaphore](../09-vulkan-objects.md#32-timeline-semaphore).
 
-### 2.3 Input preparation and upload
+### 2.2 Input validation and assignment
 
-`prepareInputs()` prepares the active inputs for use on the GPU. It obtains a GPU buffer if there is none, and uploads any data newly written on the CPU. If a result already on the GPU was passed as input and there is no new CPU data, the transfer is skipped.
+`prepareInputs()` checks that each input name is registered in the model and fills the `in0` slot of every registered `InputNode`. An input passed in this call gets its tensor, and an omitted input gets an empty tensor. This assignment passes a shared reference to the storage, so CPU data and GPU buffer contents are not copied.
 
-To transfer an input, the CPU data is copied into a staging buffer, and a command that moves it to the input GPU buffer is recorded and submitted. The staging buffer is kept until the transfer finishes. The next step compares the prepared input buffer with the buffer from the previous command recording. Upload state, barriers, and the staging buffer's lifetime are described in [Input upload implementation](tensor.md#41-inputs).
+Previous values of omitted inputs are not automatically reused, and the nodes that can run with the current inputs are selected in the command recording step.
 
-### 2.4 Checking command re-recording conditions
+### 2.3 Input upload and comparison
 
-The input's shape, GPU buffer, and offset are compared with the values from the previous recording. The requested output pointers are checked for null, and the output tensor's storage is also compared with the cached output storage. If any of these values that affect the recording differ, re-recording is marked.
+`prepareInputs()` then prepares the active inputs for use on the GPU. It obtains a GPU buffer if there is none, and uploads any data newly written on the CPU. If a result already on the GPU was passed as input and there is no new CPU data, the transfer is skipped.
 
-Input data values themselves are not compared. If only new values were uploaded to the same buffer, the compute commands can be reused. The full list of compared values and explicit invalidation paths is in [Conditions for re-recording commands](#32-conditions-for-re-recording-commands).
+To transfer an input, the CPU data is copied into a staging buffer, and a command that moves it to the input GPU buffer is recorded and submitted. The staging buffer is kept until the transfer finishes. Upload state, barriers, and the staging buffer's lifetime are described in [Input upload implementation](tensor.md#41-inputs).
+
+After the upload, each input's shape, GPU buffer, and offset are compared with the values from the previous recording, and re-recording is marked if they differ. This comparison also catches inputs that were added or omitted. Input data values themselves are not compared, so if only new values were uploaded to the same buffer, the compute commands can be reused.
+
+### 2.4 Output comparison and preparation
+
+`prepareOutputs()` checks the requested output pointers for null, compares the requested output list with the previous call, and compares the output tensor's storage with that of the last result, which the `OutputNode` keeps in `cachedOutput_`. If they differ, re-recording is marked.
+
+If re-recording is marked, `cachedOutput_` is cleared. The full list of compared values and explicit invalidation paths is in [Conditions for re-recording commands](#32-conditions-for-re-recording-commands).
 
 ### 2.5 Graph analysis
 
@@ -69,24 +71,23 @@ This analysis runs on the first call. There is no path that detects later connec
 
 ### 2.6 Weight preparation
 
-If `needToUploadParams_` is set, `uploadModelParams()` prepares buffers for the tensors in the sorted nodes' slots that have a valid shape and no GPU buffer, and transfers any CPU data. Values a recording fills are cleared after it, and graph inputs are bound first by `prepareInputs()`, so what meets this condition is the values the loader or a setter put in from outside. Weights on branches not selected by the current Gate are also processed.
+If `needToUploadParams_` is set, `uploadModelParams()` prepares buffers for the tensors in the sorted nodes' slots that have a valid shape and no GPU buffer, and transfers any CPU data. Values a recording fills are cleared during it, and graph inputs are bound first by `prepareInputs()`, so what meets this condition is the values the loader or a setter put in from outside. Weights on branches not selected by the current Gate are also processed.
 
 Weights are transferred in chunks, and the transfer is complete when the function returns. CPU copies of weights prepared for transfer are removed. When preparation is done, `needToUploadParams_` is cleared and command re-recording is marked. Ordinary command re-recording does not prepare weights again. Chunk handling and buffer attachment are covered in [Weight upload implementation](tensor.md#42-weights).
 
 ### 2.7 GPU command recording
 
-If re-recording is marked, `recordCommands(outputs)` is called. It first confirms with `sync()` that the previous submission has finished, then applies the current inputs and Gate states with `GraphController::beginRecord(activeInputs_)`.
+If re-recording is marked, `recordCommands()` is called. It first confirms with `sync()` that the previous submission has finished, then applies the current inputs and Gate states with `GraphController::beginRecord()`.
 
-It traverses the sorted nodes and performs the following for each node needed on the current path.
+It processes the nodes needed on the current path in sorted order, as follows.
 
-1. Validate inputs and prepare output and temporary tensors with `prepare()`.
-2. Obtain the GPU buffers needed for outputs and valid temporary tensors.
-3. Pass output tensor handles to the input slots of the connected next nodes.
-4. Record GPU compute commands with `run(cmd)`.
+1. Call `prepare()` on every node to validate inputs and set the shapes of output and temporary tensors.
+2. Attach the caller's output buffer to the result tensor of each requested output.
+3. For each node, obtain GPU buffers for the output and temporary tensors that have none, and record GPU compute commands with `run(cmd)`.
 
-This process connects tensor handles and records commands. Actual GPU computation happens after the recording is submitted. Buffer allocation and passing for intermediate tensors are described in [Intermediate results](tensor.md#63-intermediate-results). The conditions for sharing a user-provided output buffer are in [Final outputs](tensor.md#64-final-outputs).
+Connected slots share one tensor, so there is no step that passes results to the next nodes. Actual GPU computation happens after the recording is submitted. Buffer allocation for intermediate tensors is described in [Intermediate results](tensor.md#63-intermediate-results). The conditions for sharing a user-provided output buffer are in [Final outputs](tensor.md#64-final-outputs).
 
-After each node's commands are recorded, the slot values that recording filled are cleared: slots that were empty before `prepare()` and got a value, and input slots a preceding node filled. A node excluded from the execution path clears only the input slots preceding nodes filled. A graph input this recording does not use lets go of the tensor from an earlier call when recording starts. Final outputs remain as separate references in `OutputNode::cachedOutput_`. Reuse of intermediate buffers returned when slot references are cleared is covered in [Return and reuse](tensor.md#7-return-and-reuse).
+The shared tensor is in a [`Wire`](graph.md#21-structure). When recording starts, the last node that uses each `Wire` (`lastUser`) is determined, and the tensor is cleared after that node's turn. This also applies to nodes excluded from the execution path. Weights and caches, which already have a shape at that point, have a `nullptr` `lastUser` and are not cleared. Final outputs remain as separate references in `OutputNode::cachedOutput_`. Reuse of intermediate buffers returned when tensors are cleared is covered in [Return and reuse](tensor.md#7-return-and-reuse).
 
 ### 2.8 Submitting commands to the GPU queue
 
@@ -96,7 +97,7 @@ If no re-recording was needed, the existing command buffer is submitted as is. I
 
 ### 2.9 Assigning output tensor handles
 
-`lastSubmission_ = {this, submitCount_}` is recorded in the `cachedOutput_` of each output boundary reached in the current recording. That handle is assigned to the output pointer requested by the caller, and an empty `Tensor` is assigned to outputs that were not reached.
+`lastSubmission_ = {this, submitCount_}` is recorded in the `cachedOutput_` of each `OutputNode` reached in the current recording. That handle is assigned to the output pointer requested by the caller, and an empty `Tensor` is assigned to outputs that were not reached.
 
 The returned handles share the result storage.
 
@@ -108,8 +109,8 @@ The following table compares the two calls for the case where recording conditio
 
 | Operation | First call | Repeated call with the same recording conditions |
 |---|---|---|
-| Input validation and slot assignment | O | O |
 | Waiting for the previous run | No previous submission | Completion is checked if `syncPrev = true` |
+| Input validation and slot assignment | O | O |
 | Uploading new CPU inputs | If needed | If needed |
 | Checking command re-recording conditions | O | O |
 | Graph analysis | O | X |
@@ -128,17 +129,18 @@ Putting only new values into the same input buffer allows the recording to be re
 
 | What changes | Compared value or invalidation path |
 |---|---|
-| Active input list | Previous `activeInputs_` |
+| Adding or omitting an input | `InputNode::recordedShape_` (empty for an omitted input) |
+| Requested output list | Previous `requestedOutputs_` |
 | Input shape | `InputNode::recordedShape_` |
 | Input GPU buffer | `InputNode::recordedInputBuffer_` |
 | Input offset | `InputNode::recordedInputBaseOffset_` |
-| Output storage | `data_` of the requested output `Tensor` and `cachedOutput_.data_` |
+| Output storage | `data_` and offset of the requested output `Tensor` and of `cachedOutput_` |
 | Profile tags | Invalidated directly by `enableProfile()` and `disableProfile()` |
 | Gate selection | `Gate::setOpen()` calls `invalidateCommandBuffer()` when the state changes |
 | Explicit request | `invalidateCommandBuffer()` |
 | Weight preparation | Right after `uploadModelParams()` |
 
-`InputNode::prepare()` stores the shape, buffer, and offset in `recorded*_` when recording.
+`prepareInputs()` stores the new shape, buffer, and offset in `recorded*_` when a compared value differs.
 
 Command re-recording uses the already analyzed graph, even when requested through `invalidateCommandBuffer()`.
 

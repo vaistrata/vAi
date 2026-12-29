@@ -70,7 +70,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     };
     auto loadRMSNorm = [&](auto& rn, const std::string& wKey) {
         std::vector<float> scale = rmsScale(wKey);
-        rn["scale"] = vai::Tensor({ uint32_t(scale.size()) }, normDt).setFloats(std::move(scale));
+        rn["scale"] = vai::Tensor({ uint32_t(scale.size()) }, normDt) << std::move(scale);
     };
 
     // Vision encoder and multimodal projector, only in the VLM checkpoints
@@ -166,7 +166,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                 const std::vector<float>& row = h < attn.Hq ? q : k;
                 scale.insert(scale.end(), row.begin(), row.end());
             }
-            (*attn.normQK)["scale"] = vai::Tensor({ attn.Hq + attn.Hkv, attn.Dh }, normDt).setFloats(std::move(scale));
+            (*attn.normQK)["scale"] = vai::Tensor({ attn.Hq + attn.Hkv, attn.Dh }, normDt) << std::move(scale);
         }
 
         // FFN projections (GeGLU).

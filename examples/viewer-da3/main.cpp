@@ -155,7 +155,7 @@ struct Session
             const std::vector<float> chw = da3::standardize(image);
             pixels.insert(pixels.end(), chw.begin(), chw.end());
         }
-        inImages.setFloats(std::move(pixels));
+        inImages << std::move(pixels);
 
         Tensor depth, pose, refView, sky;
         TensorRefDict outputs = { { "depth", &depth } };
@@ -169,23 +169,27 @@ struct Session
 
         net({ { "inImages", inImages } }, outputs);
 
+        const std::vector<float> depths = depth.getData<float>();
+        std::vector<float> poses, skies;
         if (anyView)
         {
-            const uint32_t* roles = refView.getData<uint32_t>();
-            referenceView = uint32_t(std::find(roles, roles + S, 0u) - roles);
+            poses = pose.getData<float>();
+            const std::vector<uint32_t> roles = refView.getData<uint32_t>();
+            referenceView = uint32_t(std::find(roles.begin(), roles.begin() + S, 0u) - roles.begin());
         }
+        else
+            skies = sky.getData<float>();
 
-        const float* depths = depth.getData<float>();
         views.resize(S);
         for (uint32_t s = 0; s < S; ++s)
         {
             viewer::View& view = views[s];
             view.image = &images[s];
-            view.depth.assign(depths + s * plane, depths + (s + 1) * plane);
+            view.depth.assign(depths.begin() + s * plane, depths.begin() + (s + 1) * plane);
 
             if (anyView)
             {
-                const float* viewPose = pose.getData<float>() + size_t(s) * da3::group::CameraDecoder::poseDim;
+                const float* viewPose = poses.data() + size_t(s) * da3::group::CameraDecoder::poseDim;
                 view.camera = da3::decodePose(viewPose, size);
             }
             else
@@ -194,10 +198,10 @@ struct Session
                 view.camera = viewer::assumedCamera(size, 0.866f * float(size.width));
 
                 // Sky pixels stay out of the cloud.
-                const float* skies = sky.getData<float>() + s * plane;
+                const float* viewSky = skies.data() + s * plane;
                 view.sky.resize(plane);
                 for (size_t i = 0; i < plane; ++i)
-                    view.sky[i] = skies[i] >= da3::skyThreshold;
+                    view.sky[i] = viewSky[i] >= da3::skyThreshold;
             }
         }
     }

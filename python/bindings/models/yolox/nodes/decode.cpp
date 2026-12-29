@@ -17,7 +17,8 @@ static void bindDecode(nb::module_& m)
         "take sigmoid.",
         field("image_size", &C::imageSize)
             .check([](uint32_t s) { return s >= 32u && s % 32u == 0u; }, "must be a positive multiple of 32"),
-        field("num_classes", &C::numClasses).check(atLeast(1u), "must be >= 1"));
+        field("num_classes", &C::numClasses).check(atLeast(1u), "must be >= 1"),
+        field("o_dtype", &C::oDtype));
 }
 PYVAI_MODEL_NODE_BINDING(yolox, bindDecode);
 

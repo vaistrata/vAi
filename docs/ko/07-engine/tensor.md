@@ -119,7 +119,7 @@ GPU가 만든 결과를 CPU에서 읽으려면 반대 방향으로 복사해야 
   → Device 버퍼 유지
 ```
 
-기록 전부터 있던 슬롯 값은 명령 기록 뒤에도 초기화되지 않으므로, `TensorData` 참조가 남아 있는 동안 Device 버퍼를 계속 씁니다.
+밖에서 넣은 슬롯 값은 명령 기록 뒤에도 초기화되지 않으므로, `TensorData` 참조가 남아 있는 동안 Device 버퍼를 계속 씁니다.
 
 ### 6.2 입력
 
@@ -138,20 +138,22 @@ Shape, Device 버퍼, Offset이 그대로면 입력 값이 바뀌어도 커맨�
 ```text
 Node::prepare()에서 출력 Shape 결정
   → recordCommands()에서 BufferPool로 Device 버퍼 확보
-  → 다음 노드의 입력 슬롯에 같은 TensorData 전달
   → GPU 명령 기록
-  → 기록이 채운 슬롯 핸들 초기화
+  → 연결된 노드들이 같은 Tensor를 읽음
+  → 마지막으로 쓰는 노드의 기록 뒤 Tensor 초기화
   → 마지막 참조 해제 시 버퍼 반환
 ```
 
-Shape가 있고 Device 버퍼가 없는 슬롯은 `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`로 확보합니다. Shape가 없는 슬롯은 건너뜁니다. 노드의 `run(cmd)`을 기록한 직후 그 기록이 채운 슬롯을 비우므로, 반환된 버퍼는 같은 기록 안의 뒤쪽 노드가 다시 받을 수 있습니다.
+`prepare()`가 Shape를 정했지만 버퍼가 없는 텐서에는 `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`로 버퍼를 확보합니다. 텐서를 마지막으로 쓰는 노드의 `run(cmd)`을 기록한 직후 그 텐서를 비우므로, 반환된 버퍼는 같은 기록 안의 뒤쪽 노드가 다시 받을 수 있습니다.
 
 ### 6.4 최종 출력
 
-출력 경계에 연결된 출력 슬롯은 버퍼를 새로 받기 전에 사용자가 넘긴 출력 `Tensor`를 확인합니다. 그 `Tensor`에 Device 버퍼가 있고, Offset이 0이며, Dtype이 같고, 크기가 충분하면 그 `TensorData`를 그대로 씁니다. 그래서 반복 호출에서 같은 출력 `Tensor`를 넘기면 결과가 같은 버퍼에 덮어써집니다.
+모든 노드의 `prepare()`가 끝나면, 결과의 `TensorData`가 사용자가 넘긴 출력 `Tensor`의 Device 버퍼를 빌립니다. `Flatten`처럼 입력의 `TensorData`를 그대로 넘기는 노드가 출력 앞에 있어도, 결과를 만드는 노드가 그 버퍼에 바로 씁니다. Dtype이 다르거나, 넘긴 `Tensor`의 Offset이 0이 아니거나, 결과가 버퍼에 들어가지 않으면 풀에서 새 버퍼를 받습니다. 그래서 반복 호출에서 같은 출력 `Tensor`를 넘기면 결과가 같은 버퍼에 덮어써집니다.
+
+빌린 버퍼는 풀에 반환하지 않습니다. 기록이 끝나면 `cachedOutput_`이 버퍼의 소유자인 사용자의 `TensorData`를 가리킵니다.
 
 ```text
-OutputNode::run()이 결과를 cachedOutput_에 보관
+OutputNode::prepare()가 결과를 cachedOutput_에 보관
   → operator()가 제출 뒤 사용자 출력 Tensor에 핸들 대입
         ├─ CPU에서 사용: downloadToHost() / getData<T>()
         └─ GPU에서 사용: 같은 Device 버퍼를 다음 입력으로 전달

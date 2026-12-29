@@ -75,7 +75,7 @@ struct ChatSession
         if (tokensSoFar + tokens.size() > net.runtimeCfg.maxRuntimeContext)
             return std::nullopt;
 
-        Tensor inTokens = Tensor({ (uint32_t)tokens.size() }).setData(tokens.data());
+        Tensor inTokens = Tensor({ (uint32_t)tokens.size() }) << tokens;
         Tensor outToken;
 
         net.prefill(inTokens, &outToken);

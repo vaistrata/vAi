@@ -21,7 +21,8 @@ void bindPool2dMode(nb::module_& m, const char* name, const char* doc)
             .check([](uint32_t p, const C& c) { return p * 2 <= c.kernelSize; }, "must be at most half of kernel_size"),
         field("ceil_mode", &C::ceilMode),
         field("count_include_pad", &C::countIncludePad),
-        field("channels_last", &C::channelsLast));
+        field("channels_last", &C::channelsLast),
+        field("o_dtype", &C::oDtype));
 }
 
 }   // namespace

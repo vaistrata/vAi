@@ -8,7 +8,7 @@
                                     .resize(896, Resize::BilinearAntialiasInt16)
                                     .normalize(-1.0f, 1.0f)
                                     .chw();
-    Tensor image = Tensor({3, 896, 896}).setFloats(pixels);
+    Tensor image = Tensor({3, 896, 896}) << pixels;
 
   resize(), resizeShorter(), letterbox() and centerCrop() run in call order.
   normalize(), standardize(), bgr() and chw() describe the output, so where and

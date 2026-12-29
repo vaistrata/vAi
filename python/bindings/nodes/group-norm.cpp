@@ -19,7 +19,8 @@ static void bindGroupNorm(nb::module_& m)
         required("groups", &C::groups).check(atLeast(1u), "must be >= 1"),
         field("eps", &C::eps),
         field("act_type", &C::actType),
-        field("in_place", &C::inPlace));
+        field("in_place", &C::inPlace),
+        field("o_dtype", &C::oDtype).check(unsetInPlace, "must be None with in_place"));
 }
 PYVAI_NODE_BINDING(bindGroupNorm);
 

@@ -54,8 +54,8 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                 scale[c] = gammaData[c] / std::sqrt(varianceData[c] + eps);
                 bias[c] = betaData[c] - meanData[c] * scale[c];
             }
-            conv["scale"] = vai::Tensor(std::vector<uint32_t>{ channels }, wDt).setFloats(std::move(scale));
-            conv["bias"] = vai::Tensor(std::vector<uint32_t>{ channels }, wDt).setFloats(std::move(bias));
+            conv["scale"] = vai::Tensor(std::vector<uint32_t>{ channels }, wDt) << std::move(scale);
+            conv["bias"] = vai::Tensor(std::vector<uint32_t>{ channels }, wDt) << std::move(bias);
         };
 
     auto loadBaseConv = [&](auto& conv, const std::string& path) {

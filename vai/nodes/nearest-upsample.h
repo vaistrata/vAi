@@ -56,7 +56,6 @@ inline NearestUpsample::NearestUpsample(uint32_t scaleFactor, Config config)
 
 inline void NearestUpsample::prepare()
 {
-    const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
     const Tensor& inTen = (*this)["in0"];
 
     const Dtype iDtype = inTen.dtype();
@@ -68,7 +67,7 @@ inline void NearestUpsample::prepare()
         // clang-format off
         pipe = pipelinePool().request("upsample", {
             eva::constant_id<0>(scale),
-            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_O>(iDtype),   // dtypeO
             eva::constant_id<SPEC_ID_DTYPE_I>(iDtype)    // dtypeI
         });
         // clang-format on
@@ -80,7 +79,7 @@ inline void NearestUpsample::prepare()
     auto shape = inTen.shape();
     shape[shape.size() - 2] *= scale;
     shape.back() *= scale;
-    (*this)["out0"] = Tensor(shape, oDtype);
+    (*this)["out0"] = Tensor(shape, iDtype);
 }
 
 inline void NearestUpsample::run(eva::CommandBuffer cmdBuff)

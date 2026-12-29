@@ -228,6 +228,7 @@ public:
         std::optional<RopeConfig> ropeCfg;   // Q's rotation; absent: Q is read as it is
         uint32_t kHeadOffset = 0;            // token-major K: heads ahead of K's in a token row
         uint32_t vHeadOffset = 0;            // token-major V: heads ahead of V's in a token row
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     // Every path's key tile (fa / cm wgKv, Intel BK) divides it; prepare()
@@ -244,6 +245,8 @@ public:
     {
         causalMask = buffer;
     }
+
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
     vai::DtypeKnob& qkAccDtype() { return qkAccDtype_; }
 
@@ -272,6 +275,8 @@ public:
 private:
     // The output rows of one forward: what the split-K partials hold and the reduce folds.
     uint32_t outRows() const { return B * Tq_ * config_.numQHeads; }
+
+    vai::DtypeKnob oDtype_{ config_.oDtype };
 
     // Accumulators of the Intel kernel; the ggml kernels choose their own.
     vai::DtypeKnob qkAccDtype_{ vai::Dtype::Fp16 };   // Q K^T: Fp16 sums 32 head dims in fp16, the rest in fp32
@@ -987,7 +992,7 @@ inline Attention::Attention(Config config)
         if (config_.ropeCfg->posType == RopePosType::MRoPE)
             addSlot("positions");
         (*this)["freqs"] =
-            Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
+            Tensor({ config_.headDim / 2 }, Dtype::Fp32) << ropeFrequencies(*config_.ropeCfg, config_.headDim);
     }
 
     Hkv = config_.numKVHeads;
@@ -1209,13 +1214,17 @@ inline void Attention::prepare()
             descSetXe3Pv_.push_back(gVaiDestSetPool(pipeXe3Pv_.descSetLayout(0)));
         }
 
-        const bool three = !xe3OnePass_;   // the one pass keeps everything in registers
-        (*this)["xe3Kt"] = three && xe3CopyK_ ? Tensor({ groups, xe3KeyRows_, xe3Dh16_ }, Dtype::Fp16) : Tensor();
-        (*this)["xe3V"] = three ? Tensor({ groups, xe3KeyRows_, ldv }, Dtype::Fp16) : Tensor();
-        (*this)["xe3S"] = three ? Tensor({ chunkRows, xe3KeyRows_ }, Dtype::Fp32) : Tensor();
-        (*this)["xe3P"] = three ? Tensor({ chunkRows, xe3KeyRows_ }, Dtype::Fp16) : Tensor();
-        (*this)["xe3L"] = three ? Tensor({ chunkRows }, Dtype::Fp32) : Tensor();
-        (*this)["xe3Q"] = three && xe3CopyQ_ ? Tensor({ groups * groupRows, xe3Dh16_ }, Dtype::Fp16) : Tensor();
+        if (!xe3OnePass_)   // the one pass keeps everything in registers
+        {
+            if (xe3CopyK_)
+                (*this)["xe3Kt"] = Tensor({ groups, xe3KeyRows_, xe3Dh16_ }, Dtype::Fp16);
+            (*this)["xe3V"] = Tensor({ groups, xe3KeyRows_, ldv }, Dtype::Fp16);
+            (*this)["xe3S"] = Tensor({ chunkRows, xe3KeyRows_ }, Dtype::Fp32);
+            (*this)["xe3P"] = Tensor({ chunkRows, xe3KeyRows_ }, Dtype::Fp16);
+            (*this)["xe3L"] = Tensor({ chunkRows }, Dtype::Fp32);
+            if (xe3CopyQ_)
+                (*this)["xe3Q"] = Tensor({ groups * groupRows, xe3Dh16_ }, Dtype::Fp16);
+        }
     }
 
     useFa = !xe3_ && supportsFlashAttention(Dh, device());
@@ -1424,8 +1433,8 @@ inline void Attention::prepare()
     // is Q's heads alone, packed alike.
     std::vector<uint32_t> outShape = qShape;
     outShape[outShape.size() - 2] = config_.numQHeads;
-    if (rope)
-        (*this)["turnedQ"] = turnQ ? Tensor(outShape, iDtype) : Tensor();
+    if (turnQ)
+        (*this)["turnedQ"] = Tensor(outShape, iDtype);
     (*this)["out0"] = Tensor(outShape, oDtype);
 }
 

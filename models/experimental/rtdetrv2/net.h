@@ -185,6 +185,8 @@ inline void Net::tuneDtypes<"base">(vai::DtypeTuner& tune)
     for (auto& block : decoder.blocks)
     {
         tune(block.bbox2.oDtype(), vai::Dtype::Fp32);
+        if (block.classHead)
+            tune(block.classHead->oDtype(), vai::Dtype::Fp32);
         tune(block.layer.cross.offsets.oDtype(), vai::Dtype::Fp32);
         tune(block.layer.cross.logits.oDtype(), vai::Dtype::Fp32);
     }

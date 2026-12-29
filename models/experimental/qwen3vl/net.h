@@ -214,7 +214,7 @@ struct Net : public vai::NeuralNet
         // share t, spread over h and w by their row and column of its th x tw token
         // grid, and move the text after them on by the longer side.
         const uint32_t* ids = static_cast<const uint32_t*>(promptTokenIds.hostData());
-        std::vector<uint32_t> pos(size_t(total) * 3);
+        std::vector<std::array<uint32_t, 3>> pos(total);
         uint32_t p = nextPosition_;
         uint32_t image = 0;
         const uint32_t pixelsPerToken = modelCfg.patchSize * modelCfg.mergeSize;
@@ -228,7 +228,7 @@ struct Net : public vai::NeuralNet
         {
             if (ids[n] != modelCfg.imageTokenId)
             {
-                pos[3 * n] = pos[3 * n + 1] = pos[3 * n + 2] = p++;
+                pos[n] = { p, p, p++ };
                 ++n;
                 continue;
             }
@@ -242,9 +242,7 @@ struct Net : public vai::NeuralNet
                 for (uint32_t c = 0; c < tw; ++c)
                 {
                     const uint32_t k = n + r * tw + c;
-                    pos[3 * k] = p;
-                    pos[3 * k + 1] = p + r;
-                    pos[3 * k + 2] = p + c;
+                    pos[k] = { p, p + r, p + c };
                     *row++ = k;
                 }
 
@@ -257,12 +255,12 @@ struct Net : public vai::NeuralNet
             throw std::runtime_error("Qwen3-VL image placeholders do not match the image batch");
         if (!tokenPositions.isShapeOf(total, 3))
             tokenPositions = vai::Tensor({ total, 3 });
-        tokenPositions.setData(pos.data());
+        tokenPositions << std::move(pos);
         if (imageCount > 0)
         {
             if (!imageIndex.isShapeOf(rows.size()))
                 imageIndex = vai::Tensor({ uint32_t(rows.size()) });
-            imageIndex.setData(rows.data());
+            imageIndex << std::move(rows);
         }
 
         nextPosition_ = p;
@@ -275,10 +273,9 @@ struct Net : public vai::NeuralNet
         VAI_ASSERT(inoutTokenId);
 
         const uint32_t p = nextPosition_++;
-        const uint32_t pos[3] = { p, p, p };
         if (!tokenPositions.isShapeOf(1, 3))
             tokenPositions = vai::Tensor({ 1, 3 });
-        tokenPositions.setData(pos);
+        tokenPositions << std::vector{ p, p, p };
 
         step({}, *inoutTokenId, inoutTokenId);
     }

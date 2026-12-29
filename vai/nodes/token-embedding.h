@@ -44,16 +44,19 @@ public:
         uint32_t embedDim;
         uint32_t posTableSize = 0;          // learned positional table rows; 0 = token only
         float scale = 1.0f;                 // multiplies the looked-up embedding
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     TokenEmbedding(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
     // Position offset for incremental (KV-cache) decoding; only used with a positional table.
     void setKvCacheCounter(eva::Buffer buffer) { kvCacheCounter = buffer; }
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
     PipeParams pipeParams;
 };
 
@@ -92,7 +95,7 @@ inline void TokenEmbedding::prepare()
     const uint32_t seqCount = outerSize(inShape);
     std::vector<uint32_t> outShape = inShape;
     outShape.push_back(config_.embedDim);
-    (*this)["out0"] = Tensor(std::move(outShape), oDtype);
+    (*this)["out0"] = Tensor(outShape, oDtype);
 
     // Only more than one sequence makes a position wrap. The flag is baked in, so
     // a lone sequence runs the kernel it always did.

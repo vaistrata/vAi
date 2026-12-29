@@ -182,6 +182,12 @@ auto atLeast(NumberType minimum)
 }
 
 
+// An in-place node's o_dtype: out0 is in0, at its dtype.
+inline constexpr auto unsetInPlace = [](vai::Dtype dtype, const auto& config) {
+    return !config.inPlace || dtype == vai::Dtype::None;
+};
+
+
 template <typename NodeClass, typename... FieldTypes>
 nb::class_<NodeClass, vai::Node> bindNode(nb::module_& m, const char* pythonClassName, const char* docstring,
                                           FieldTypes... fields)

@@ -123,7 +123,7 @@ struct Net : public vai::NeuralNet
 
                 if (chunkInput.shape()[0] != n)
                     chunkInput = vai::Tensor({ n });
-                chunkInput.setData((const uint32_t*)promptTokenIds.hostData() + off);
+                chunkInput.setRawData((const uint32_t*)promptTokenIds.hostData() + off);
             }
 
             step(chunkInput, producesToken ? nextTokenId : nullptr);

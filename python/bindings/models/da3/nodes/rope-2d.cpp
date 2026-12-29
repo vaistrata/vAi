@@ -32,7 +32,8 @@ static void bindRope2D(nb::module_& m)
                 "must be GRID2D with tile_size 1"),
         field("prefix_tokens", &C::prefixTokens),
         field("shared_grid_pos", &C::sharedGridPos),
-        field("token_major", &C::tokenMajor))
+        field("token_major", &C::tokenMajor),
+        field("o_dtype", &C::oDtype))
         .def(
             "set_grid_width",
             [](Rope2D& self, uint32_t width) {

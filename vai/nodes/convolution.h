@@ -3200,11 +3200,13 @@ public:
 
         vai::ResidualOrder residualOrder = vai::ResidualOrder::AfterActivation;
         vai::ActType actType = vai::ActType::None;
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     };
 
     Convolution(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
     // The weight loader filled "bias" / "scale"; fixed once the weights are up.
     bool hasBias() const { return (*this)["bias"].validShape(); }
@@ -3347,6 +3349,9 @@ private:
 
 public:
     Config config_;
+
+private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
 };
 
 /////////////////////////////////////////////////////////////////////////////////////////

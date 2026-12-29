@@ -122,12 +122,12 @@ Precision is configured in three areas:
 | Configuration target | Configuration location | Default |
 |---|---|---|
 | Weights and node outputs | `wDefaultDtype`, `oDefaultDtype` in `NeuralNetConfig` | FP16, FP32 |
-| Per-node output and accumulation | Node dtype knobs `oDtype()`, `accDtype()` (set in the network's `tuneDtypes<Name>()`) | Output: network default. Linear accumulation: FP16 |
+| Per-node output and accumulation | Node dtype knobs `oDtype()`, `accDtype()` (set in the network's `tuneDtypes<Name>()`); the output also in the node's `Config::oDtype` | Output: network default. Linear accumulation: FP16 |
 | K/V cache | `RuntimeConfig::kvCacheDtype` | FP16 |
 
-A node dtype knob is a `DtypeKnob`. Anyone can read it, but only a `DtypeTuner` can set it.
+A node dtype knob is a `DtypeKnob`. Anyone can read it, but only a `DtypeTuner` can change it. `oDtype()` starts at the node's `Config::oDtype`.
 
-Only `NeuralNet` creates a `DtypeTuner`, and it passes the tuner only to the network's `tuneDtypes<Name>()`, which restricts precision configuration to that function.
+Only `NeuralNet` creates a `DtypeTuner`, and it passes the tuner only to the network's `tuneDtypes<Name>()`, which restricts changes to the knobs to that function.
 
 Model-specific precision settings are applied in a `tuneDtypes<Name>()` specialization. The application picks one with `selectDtypes<Name>()` before the first forward, and it runs right before the weights are uploaded.
 

@@ -67,7 +67,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
                         const size_t frame0 = ((size_t(o) * C + c) * 2) * PP + k;
                         kernel[(size_t(o) * C + c) * PP + k] = w[frame0] + w[frame0 + PP];
                     }
-            vision.patchEmbed.project["weight"] = vai::Tensor({ D, C * PP }, wDt).setFloats(std::move(kernel));
+            vision.patchEmbed.project["weight"] = vai::Tensor({ D, C * PP }, wDt) << std::move(kernel);
         }
 
         // The learned position table stays a side x side grid; posEmbed resamples it

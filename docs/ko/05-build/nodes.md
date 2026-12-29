@@ -16,11 +16,20 @@
 | 슬롯 이름 | 그래프에서 연결할 입력과 출력 | 입력 `in0`, 출력 `out0` |
 | 형상 | 각 축의 의미와 지원 크기 | 입력과 출력의 형상이 같음 |
 | dtype | 지원하는 입력과 출력의 저장 형식 | FP32와 FP16 |
-| 설정 | `Node`를 만들 때 정할 값 | 활성화 함수 `actType`, 제자리 연산 `inPlace` |
+| 설정 | `Node`를 만들 때 정할 값 | 활성화 함수 `actType`, 제자리 연산 `inPlace`, 출력 dtype `oDtype` |
 
 축 수, 차원 크기, 정렬 조건에 제한이 있으면 함께 적습니다. 예를 들어 마지막 차원만 정규화하는 연산은 그 축과 가중치의 크기를 명시합니다.
 
-설정은 `Node`를 만들 때 정합니다. 실제 입력의 형상과 `dtype`은 `prepare()`에서 읽습니다. 출력 `dtype`은 `Node`의 설정에 두지 않습니다. `prepare()`에서 `oDefaultDtype()`으로 모델의 기본 출력 `dtype`을 가져와 사용합니다. 특정 `Node`의 출력만 다른 `dtype`으로 내야 하면 모델이 `tuneDtypes<Name>()`에서 `tune(node.oDtype(), dtype)`으로 지정하고, `Node`는 그 값을 `oDtype_`으로 읽습니다. 가중치의 `dtype`도 설정이 아니라 슬롯에 들어온 `Tensor`에서 읽습니다.
+설정은 `Node`를 만들 때 정합니다. 실제 입력의 형상과 `dtype`은 `prepare()`에서 읽습니다. 가중치의 `dtype`은 설정이 아니라 슬롯에 들어온 `Tensor`에서 읽습니다.
+
+출력 `dtype`은 `Node`의 종류에 따라 정해집니다.
+
+| `Node` | 출력 `dtype` |
+|---|---|
+| 값을 계산하는 `Node` | 설정의 `oDtype`. 정하지 않으면 모델의 기본 출력 `dtype`인 `oDefaultDtype()` |
+| 값을 옮기기만 하는 `Node`, 제자리 연산 | 입력의 `dtype`. `Permute`는 설정의 `oDtype`으로 바꿀 수 있음 |
+
+값을 계산하는 `Node`의 출력 `dtype`은 모델이 `tuneDtypes<Name>()`에서 `tune(node.oDtype(), dtype)`으로도 정할 수 있고, 이 값이 설정보다 우선합니다. `Node`는 정해진 값을 `oDtype_`으로 읽습니다.
 
 다음 코드는 ReLU를 선택한 `Node`를 모델의 멤버로 선언하는 작성 예시입니다. `inPlace`는 기본값인 `false`를 사용하도록 했습니다.
 ```cpp
@@ -51,13 +60,16 @@ public:
     struct Config {
         vai::ActType actType = vai::ActType::None;
         bool inPlace = false;
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     Activation(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
     PipeParams pipeParams;
 };
 
@@ -133,13 +145,12 @@ void main()
 ```cpp
 inline void Activation::prepare()
 {
-    const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
     const Tensor& inTen = (*this)["in0"];
     VAI_ASSERT(inTen.validShape());
 
     const Dtype iDtype = inTen.dtype();
-    if (config_.inPlace)   // in-place reads and writes the same buffer
-        VAI_ASSERT(oDtype == iDtype);
+    VAI_ASSERT(!config_.inPlace || oDtype_ == Dtype::None);   // out0 is in0, at its dtype
+    const Dtype oDtype = config_.inPlace ? iDtype : (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
 
     const PipeParams p = { .iDtype = iDtype };
     if (!pipe || p != pipeParams)
@@ -155,11 +166,25 @@ inline void Activation::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = config_.inPlace ? inTen : Tensor(inTen.shape(), oDtype);
+    if (config_.inPlace)
+        (*this)["out0"] = inTen;
+    else
+        (*this)["out0"] = Tensor(inTen.shape(), oDtype);
 }
 ```
 
-`(*this)["in0"]`으로 입력을 읽고, `out0`에 출력 형상과 dtype을 지정합니다. 엔진은 출력과 임시 텐서에 GPU 버퍼를 배정한 뒤 `run()`을 호출하므로 새 출력의 버퍼는 `run()`에서 사용합니다.
+`(*this)["in0"]`으로 입력을 읽고, `out0`에 출력 형상과 dtype을 지정합니다. 엔진은 모든 노드의 `prepare()`를 호출한 뒤에 노드마다 GPU 버퍼를 배정하고 `run()`을 호출하므로, 입력과 출력의 버퍼는 `run()`에서 사용합니다.
+
+`prepare()`는 슬롯에 텐서를 대입합니다.
+
+| 대입하는 텐서 | 쓰는 경우 |
+|---|---|
+| `Tensor(형상, dtype)` | 새 출력과 작업 공간. 버퍼는 엔진이 배정합니다 |
+| 이미 있는 텐서 | 그대로, 또는 형상이나 오프셋만 바꿔 넘길 때 |
+
+앞 노드에 연결된 입력 슬롯은 바꾸지 않습니다. 연결된 슬롯은 텐서 하나를 공유하므로 같은 값을 읽는 다른 노드의 입력까지 바뀝니다.
+
+기록을 시작할 때 비어 있던 슬롯은 그 값을 마지막으로 쓰는 노드의 기록 뒤 비워집니다. 값이 있던 슬롯은 남으므로, 가중치를 재배치한 것으로 바꿀 때도 `(*this)["weight"] = packed`처럼 대입합니다.
 
 파이프라인은 커널과 특수화 설정을 묶은 GPU 실행 객체입니다. `pipelinePool().request()`에 커널 이름과 특수화 상수를 전달합니다. 같은 요청의 파이프라인은 풀에서 재사용합니다. 커널 이름은 확장자를 뺀 파일 이름입니다. 예를 들어 `activation.comp`는 `"activation"`으로 요청합니다. 이 형태는 vAi에 포함된 커널을 찾습니다. 직접 작성한 커널은 컴파일된 `.spv` 파일이 있는 폴더를 첫 인자로 함께 넘깁니다(`pipelinePool().request(폴더, "커널 이름", {...})`).
 
@@ -315,7 +340,7 @@ bool hasShift() const { return (*this)["shift"].validShape(); }
 
 ### 6.2 제자리 연산
 
-제자리 연산이 필요하면 모델에서 `Node`를 생성할 때 `Config`의 `inPlace`를 `true`로 지정합니다. 이 경로는 입력과 출력에 같은 `Tensor`를 사용하고 `readO()`로 읽은 위치에 결과를 씁니다. 입력도 출력 버퍼에서 읽으므로 두 번째 버퍼는 비워 둡니다. 입력과 출력 dtype이 같아야 합니다. 또한 다른 `Node`가 원래 입력값을 사용하는지도 확인합니다.
+제자리 연산이 필요하면 모델에서 `Node`를 생성할 때 `Config`의 `inPlace`를 `true`로 지정합니다. 이 경로는 입력과 출력에 같은 `Tensor`를 사용하고 `readO()`로 읽은 위치에 결과를 씁니다. 입력도 출력 버퍼에서 읽으므로 두 번째 버퍼는 비워 둡니다. 출력 dtype은 입력의 dtype이므로 `oDtype`을 함께 지정하지 않습니다. 또한 다른 `Node`가 원래 입력값을 사용하는지도 확인합니다.
 
 ### 6.3 여러 스레드의 결과 합산
 

@@ -59,8 +59,8 @@ inline std::pair<vai::Tensor, vai::Tensor> generateAnchors(
     }
     // Broadcast one validity value over each feature row. Binary 0/1 values
     // remain exact in FP16; anchor logits themselves always remain FP32.
-    return { vai::Tensor({ numTokens, 4 }, vai::Dtype::Fp32).setFloats(std::move(anchors)),
-             vai::Tensor({ numTokens, 1 }, maskDtype).setFloats(std::move(validMask)) };
+    return { vai::Tensor({ numTokens, 4 }, vai::Dtype::Fp32) << std::move(anchors),
+             vai::Tensor({ numTokens, 1 }, maskDtype) << std::move(validMask) };
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////

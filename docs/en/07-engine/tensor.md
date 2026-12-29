@@ -119,7 +119,7 @@ Create Host data from a checkpoint
   -> Keep the Device buffer
 ```
 
-Slot values that exist before recording are not reset after command recording, so the Device buffer stays in use while references to the `TensorData` remain.
+Values set from outside are not reset after command recording, so the Device buffer stays in use while references to the `TensorData` remain.
 
 ### 6.2 Inputs
 
@@ -138,20 +138,22 @@ If the Shape, Device buffer, and Offset stay the same, the command buffer can be
 ```text
 Determine the output Shape in Node::prepare()
   -> Obtain a Device buffer from BufferPool in recordCommands()
-  -> Pass the same TensorData to the next node's input slot
   -> Record GPU commands
-  -> Reset handles in the slots the recording filled
+  -> Connected nodes read the same Tensor
+  -> Reset the Tensor after the last node that uses it is recorded
   -> Return the buffer when the last reference is released
 ```
 
-A slot that has a Shape and no Device buffer gets one with `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`. Slots without a Shape are skipped. Right after a node's `run(cmd)` is recorded, the slots that recording filled are cleared, so a returned buffer can be handed again to a later node in the same recording.
+A tensor that `prepare()` gave a Shape but that has no buffer gets one with `requestBuffer(STORAGE | TRANSFER_SRC | TRANSFER_DST, DEVICE_LOCAL, bytes, bytes * 2.5)`. A tensor is cleared right after the `run(cmd)` of the last node that uses it is recorded, so a returned buffer can be handed again to a later node in the same recording.
 
 ### 6.4 Final outputs
 
-Before getting a new buffer, an output slot connected to an output boundary checks the output `Tensor` passed by the user. If that `Tensor` has a Device buffer, an Offset of 0, the same Dtype, and sufficient size, its `TensorData` is used as is. So passing the same output `Tensor` in repeated calls overwrites the result in the same buffer.
+When `prepare()` has finished on every node, the result's `TensorData` borrows the Device buffer of the output `Tensor` passed by the user. The node that makes the result writes there directly, even if a node that passes on its input's `TensorData`, such as `Flatten`, comes before the output. If the Dtype differs, the Offset of the passed `Tensor` is not 0, or the result does not fit in the buffer, a new buffer comes from the pool. So passing the same output `Tensor` in repeated calls overwrites the result in the same buffer.
+
+A borrowed buffer is not returned to the pool. When recording ends, `cachedOutput_` points to the user's `TensorData`, which owns the buffer.
 
 ```text
-OutputNode::run() keeps the result in cachedOutput_
+OutputNode::prepare() keeps the result in cachedOutput_
   -> operator() assigns the handle to the user's output Tensor after submission
         ├─ Use on CPU: downloadToHost() / getData<T>()
         └─ Use on GPU: pass the same Device buffer as the next input

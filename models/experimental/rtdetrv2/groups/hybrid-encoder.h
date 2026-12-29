@@ -51,8 +51,7 @@ inline vai::Tensor positionEmbedding(uint32_t dim)
             values[i * dim + 3 * pd + j] = std::cos(y);
         }
     }
-    return vai::Tensor({ numTokens, dim }, vai::NeuralNet::current()->config().oDefaultDtype)
-        .setFloats(std::move(values));
+    return vai::Tensor({ numTokens, dim }, vai::NeuralNet::current()->config().oDefaultDtype) << std::move(values);
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////

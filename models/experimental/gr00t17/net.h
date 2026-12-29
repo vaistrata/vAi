@@ -99,10 +99,10 @@ struct PrefillNet : public vai::NeuralNet
         }
 
         languageEncoder - vlln - vlSelfAttention;
-        vlSelfAttention - textTokens  - textKv  - output("outTextKv", config().oDefaultDtype);
-        vlSelfAttention - imageTokens - imageKv - output("outImageKv", config().oDefaultDtype);
+        vlSelfAttention - textTokens  - textKv  - output("outTextKv");
+        vlSelfAttention - imageTokens - imageKv - output("outImageKv");
 
-        input("inState") - stateEncoder - output("outStateFeatures", config().oDefaultDtype);
+        input("inState") - stateEncoder - output("outStateFeatures");
         // clang-format on
 
         causalMask = vai::createCausalMask(device(), 1);
@@ -158,9 +158,9 @@ struct PrefillNet : public vai::NeuralNet
         for (; n < runtimeCfg.maxTokens; ++n)
             text(n);
 
-        imageIndex = vai::Tensor({ uint32_t(imageRows.size()) }).setData(imageRows.data());
-        textIndex = vai::Tensor({ uint32_t(textRows.size()) }).setData(textRows.data());
-        tokenPositions = vai::Tensor({ runtimeCfg.maxTokens, 3 }).setData((const uint32_t*)pos.data());
+        imageIndex = vai::Tensor({ uint32_t(imageRows.size()) }) << std::move(imageRows);
+        textIndex = vai::Tensor({ uint32_t(textRows.size()) }) << std::move(textRows);
+        tokenPositions = vai::Tensor({ runtimeCfg.maxTokens, 3 }) << std::move(pos);
         imageCopy.setIndex(imageIndex);
         languageEncoder.setImageIndex(imageIndex);
         imageTokens.setIndex(imageIndex);
@@ -259,6 +259,7 @@ struct DecodeNet : public vai::NeuralNet
           .hiddenDim = modelCfg.hiddenDim,
           .outDim = modelCfg.actionDim,
           .actType = vai::ActType::Relu,
+          .oDtype = vai::Dtype::Fp32,
       })
     {
         VAI_ASSERT(modelCfg.embodiment.actionWidth() <= modelCfg.actionDim);

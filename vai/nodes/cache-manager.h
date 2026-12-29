@@ -139,7 +139,7 @@ inline CacheManager::CacheManager(Config config)
         if (config_.ropeCfg->posType == RopePosType::MRoPE)
             addSlot("positions");
         (*this)["freqs"] =
-            Tensor({ config_.headDim / 2 }, Dtype::Fp32).setFloats(ropeFrequencies(*config_.ropeCfg, config_.headDim));
+            Tensor({ config_.headDim / 2 }, Dtype::Fp32) << ropeFrequencies(*config_.ropeCfg, config_.headDim);
     }
 
     endPos_ = createCounter(device());

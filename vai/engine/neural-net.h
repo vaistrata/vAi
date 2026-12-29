@@ -6,7 +6,8 @@
 #include "fixed-string.h"
 #include <map>
 #include <memory>
-#include <ranges>
+#include <span>
+#include <stdexcept>
 
 namespace vai {
 
@@ -85,17 +86,17 @@ class NodeSlot
 {
     friend class NeuralNet;
 
-    // from's value goes into to. Both end slots hold the edge.
-    struct Edge
+    // What an output slot and the input slots it feeds share. An unconnected slot has its own.
+    struct Wire
     {
-        NodeSlot& from;
-        NodeSlot& to;
+        Tensor tensor;
+        NodeSlot* from = nullptr;
+        std::vector<NodeSlot*> to;
+        const Node* lastUser = nullptr;   // empties the wire when done; null: the tensor stays
     };
 
     Node& parent_;
-    std::vector<std::shared_ptr<const Edge>> edges_;
-
-    Tensor value_;
+    std::shared_ptr<Wire> wire_ = std::make_shared<Wire>();
 
 public:
     explicit NodeSlot(Node* parent)
@@ -108,60 +109,56 @@ public:
         return parent_;
     }
 
-    // A partner slot gone first already took the edge out of this list.
     ~NodeSlot()
     {
-        for (const auto& e : edges_)
-            std::erase(&e->from == this ? e->to.edges_ : e->from.edges_, e);
+        while (!toSlots().empty())
+            disconnect(*this, *toSlots().back());
+        if (NodeSlot* producer = fromSlot())
+            disconnect(*producer, *this);
     }
 
-    Tensor& getValueRef()
-    {
-        return value_;
-    }
+    Tensor& getValueRef() { return wire_->tensor; }
 
-    const Tensor& getValueRef() const
-    {
-        return value_;
-    }
+    const Tensor& getValueRef() const { return wire_->tensor; }
 
-    // The slots this one takes its value from.
-    auto fromSlots() const
-    {
-        return edges_ | std::views::filter([this](const auto& e) { return &e->to == this; }) |
-               std::views::transform([](const auto& e) { return &e->from; });
-    }
+    // The slot this one takes its value from, or null.
+    NodeSlot* fromSlot() const { return wire_->from == this ? nullptr : wire_->from; }
 
     // The slots this one gives its value to.
-    auto toSlots() const
+    std::span<NodeSlot* const> toSlots() const
     {
-        return edges_ | std::views::filter([this](const auto& e) { return &e->from == this; }) |
-               std::views::transform([](const auto& e) { return &e->to; });
+        if (wire_->from != this)
+            return {};
+        return wire_->to;
     }
 
     static void connect(NodeSlot& a, NodeSlot& b)
     {
-        for (NodeSlot* s : a.toSlots())
-            if (s == &b) return;
-        std::shared_ptr<const Edge> e = std::make_shared<Edge>(Edge{ a, b });
-        a.edges_.push_back(e);
-        b.edges_.push_back(e);
+        if (b.fromSlot() == &a)
+            return;
+        if (a.fromSlot() || b.wire_->from)
+            throw std::runtime_error("An input slot takes one output: join Gate branches with a Concat!");
+        a.wire_->from = &a;
+        a.wire_->to.push_back(&b);
+        b.wire_ = a.wire_;
     }
 
     static void disconnect(NodeSlot& a, NodeSlot& b)
     {
-        auto matches = [&](const auto& e) { return &e->from == &a && &e->to == &b; };
-        std::erase_if(a.edges_, matches);
-        std::erase_if(b.edges_, matches);
+        if (b.fromSlot() != &a)
+            return;
+        std::erase(a.wire_->to, &b);
+        if (a.wire_->to.empty())
+            a.wire_->from = nullptr;
+        b.wire_ = std::make_shared<Wire>();
     }
 };
 
 
-// A node's tunable dtype. Anyone reads it; only DtypeTuner and NeuralNet write it.
+// A node's tunable dtype. Anyone reads it; only DtypeTuner writes it.
 class DtypeKnob
 {
     friend class DtypeTuner;
-    friend class NeuralNet;
 
     vai::Dtype dtype_;
 
@@ -205,7 +202,6 @@ public:
 protected:
     const NeuralNet* ownedNet_ = nullptr;
     uint32_t flags_ = 0;
-    vai::DtypeKnob oDtype_{ vai::Dtype::None };   // None: the net's oDefaultDtype
 
     void addSlot(const std::string& name) { slots_.try_emplace(name, this); }
 
@@ -219,8 +215,6 @@ public:
     BufferPool& bufferPool() const;
 
     const std::string& getProfileTag() const;
-
-    DtypeKnob& oDtype() { return oDtype_; }
 
     uint32_t flags() const
     {
@@ -267,7 +261,7 @@ public:
 class InputNode : public Node
 {
     friend class NeuralNet;
-    std::vector<uint32_t> recordedShape_;
+    std::vector<uint32_t> recordedShape_;   // empty for an input the recording leaves out
     eva::Buffer recordedInputBuffer_;
     uint32_t recordedInputBaseOffset_ = 0;
 
@@ -281,13 +275,12 @@ public:
 class OutputNode : public Node
 {
     friend class NeuralNet;
-    Tensor cachedOutput_;
-    bool reached_ = false;
+    Tensor cachedOutput_;   // empty: the last recording did not reach it
 
 public:
     OutputNode();
     void prepare() override;
-    void run(eva::CommandBuffer) override;
+    void run(eva::CommandBuffer) override {}
 };
 
 
@@ -363,7 +356,7 @@ class NeuralNet
     std::map<std::string, InputNode> inputs_;
     std::map<std::string, OutputNode> outputs_;
 
-    std::vector<InputNode*> activeInputs_;
+    std::vector<OutputNode*> requestedOutputs_;
 
     bool needToRebuildGraph_ = true;
     bool needToUploadParams_ = true;
@@ -383,6 +376,12 @@ class NeuralNet
     void resetProfileTags(std::map<const Node*, std::string> tags);
 
     void (*selectedDtypes_)(NeuralNet&, DtypeTuner&) = nullptr;
+
+    void prepareInputs(const TensorDict& inputs);
+
+    void prepareOutputs(const TensorRefDict& outputs);
+
+    void recordCommands(const TensorRefDict& outputs);
 
 public:
     static NeuralNet* current() { return currentNet_; }
@@ -406,13 +405,8 @@ public:
         return inputs_.try_emplace(name).first->second;
     }
 
-    // The node feeding this output writes at dtype, for its other readers too.
-    OutputNode& output(const std::string& name, vai::Dtype dtype = vai::Dtype::Fp32)
-    {
-        OutputNode& node = outputs_.try_emplace(name).first->second;
-        node.oDtype_.dtype_ = dtype;
-        return node;
-    }
+    // The output comes back at the dtype its node writes.
+    OutputNode& output(const std::string& name) { return outputs_.try_emplace(name).first->second; }
 
     void invalidateCommandBuffer() const
     {
@@ -422,10 +416,6 @@ public:
     const std::string& profileTagOf(const Node* node) const;
 
     void sortNodes();
-
-    void prepareInputs();
-
-    void recordCommands(const TensorRefDict& outputs);
 
     void uploadModelParams();
 
@@ -461,43 +451,11 @@ public:
     {
         VAI_ASSERT(!inputs.empty());
 
-        std::vector<InputNode*> active;
-        active.reserve(inputs.size());
-        for (const auto& [name, tensor] : inputs)
-        {
-            auto found = inputs_.find(name);
-            VAI_ASSERT(found != inputs_.end());
-            found->second["in0"] = tensor;
-            active.push_back(&found->second);
-        }
-
-        if (active != activeInputs_)
-        {
-            activeInputs_ = std::move(active);
-            needToRerecordCommands_ = true;
-        }
-
         if (syncPrev)
             sync();
 
-        prepareInputs();
-
-        for (InputNode* node : activeInputs_)
-        {
-            Tensor& in = (*node)["in0"];
-            if (node->recordedShape_ != in.shape() ||
-                node->recordedInputBuffer_ != in.buffer().buffer ||
-                node->recordedInputBaseOffset_ != in.baseOffset())
-                needToRerecordCommands_ = true;
-        }
-
-        for (auto& [name, dst] : outputs)
-        {
-            VAI_ASSERT(dst);
-            const Tensor& cached = outputs_.at(name).cachedOutput_;
-            if (dst->data_ != cached.data_ || dst->baseOffset() != cached.baseOffset())
-                needToRerecordCommands_ = true;
-        }
+        prepareInputs(inputs);
+        prepareOutputs(outputs);
 
         if (needToRebuildGraph_)
         {
@@ -527,14 +485,11 @@ public:
         device_.queue() << cmdBuffer_ / timeline_(++submitCount_);
 
         for (auto& [name, node] : outputs_)
-            if (node.reached_)
+            if (node.cachedOutput_.validShape())
                 node.cachedOutput_.data_->lastSubmission_ = {this, submitCount_};
 
         for (auto& [name, dst] : outputs)
-        {
-            OutputNode& node = outputs_.at(name);
-            *dst = node.reached_ ? node.cachedOutput_ : Tensor{};
-        }
+            *dst = outputs_.at(name).cachedOutput_;
     }
 };
 

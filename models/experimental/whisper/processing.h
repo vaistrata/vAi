@@ -4,7 +4,7 @@
                matching HuggingFace WhisperFeatureExtractor.
 
     auto mel = whisper::logMel(samples.data() + start, count, cfg.numMels);
-    melTensor.setFloats(mel);   // [numMels, 1, 3000]
+    melTensor << mel;   // [numMels, 1, 3000]
 =============================================================================*/
 
 #ifndef EXPERIMENTAL_WHISPER_PROCESSING_H

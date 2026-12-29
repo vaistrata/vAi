@@ -158,7 +158,7 @@ int main(int argc, char** argv)
         const std::vector<int> maxPrompt(paragraphTokens.begin(), paragraphTokens.begin() + nMax);
 
         net.resetCache();
-        net.prefill(Tensor({ (uint32_t)nMax }).setData(maxPrompt.data()), &outToken);
+        net.prefill(Tensor({ (uint32_t)nMax }) << maxPrompt, &outToken);
 
         for (int i = 0; i < nWarmGen; ++i)
             net.decode(&outToken);
@@ -174,11 +174,11 @@ int main(int argc, char** argv)
         // device buffer.
         Tensor inTokenIds({ (uint32_t)nPrompt });
 
-        // setData marks the tokens for upload again, so each prefill still copies its
+        // << marks the tokens for upload again, so each prefill still copies its
         // prompt to the device, as llama.cpp's does.
         auto prefill = [&]() -> int {
             net.resetCache();
-            inTokenIds.setData(promptTokens.data());
+            inTokenIds << promptTokens;
             net.prefill(inTokenIds, &outToken);
             return (int)outToken.getData<uint32_t>()[0];
         };

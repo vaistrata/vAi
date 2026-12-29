@@ -64,11 +64,12 @@ Source: [`vai/nodes/activation.h`](../../vai/nodes/activation.h)
 |---|---|---|---|
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `inPlace` | `bool` | `false` |  |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
-The inPlace option aliases the output to the input and requires matching input
-and output dtypes. Otherwise, the output uses separate storage.
+The inPlace option aliases the output to the input, at its dtype. Otherwise, the
+output uses separate storage.
 
 **Kernels**
 
@@ -94,6 +95,12 @@ Source: [`vai/nodes/add.h`](../../vai/nodes/add.h)
 | `out0` |  |
 | `in0` |  |
 | `in1` |  |
+
+**Config**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -177,6 +184,7 @@ Source: [`vai/nodes/attention.h`](../../vai/nodes/attention.h)
 | `ropeCfg` | `std::optional<RopeConfig>` | Not specified | Q's rotation; absent: Q is read as it is |
 | `kHeadOffset` | `uint32_t` | `0` | token-major K: heads ahead of K's in a token row |
 | `vHeadOffset` | `uint32_t` | `0` | token-major V: heads ahead of V's in a token row |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -367,7 +375,7 @@ What the axes ahead of the cut multiply to decides the cost, not the axis number
 shader runs — axis 0 is always this case, and so is a deeper axis with nothing but
 size-1 axes in front. One input arriving is then the whole output and out0 aliases it.
 Past 1 the runs interleave and a gather kernel reads them, which is where the 8-input
-limit and the dtype conversion live.
+limit lives.
 
 allowPartialInputs lets a recording bring only some of them; the rest are not joined.
 Off, every input is required, so a recording that cannot supply one drops this node.
@@ -414,6 +422,7 @@ Source: [`vai/nodes/convolution.h`](../../vai/nodes/convolution.h)
 | `stride` | `uint32_t` | Not specified |  |
 | `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -474,6 +483,7 @@ Source: [`vai/nodes/cyclic-table-reader.h`](../../vai/nodes/cyclic-table-reader.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `numRows` | `uint32_t` | Not specified | number of rows in the table |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -507,6 +517,12 @@ Source: [`vai/nodes/ele-affine.h`](../../vai/nodes/ele-affine.h)
 | `in0` |  |
 | `scale` |  |
 | `shift` |  |
+
+**Config**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -557,7 +573,7 @@ Source: [`vai/nodes/gate.h`](../../vai/nodes/gate.h)
 **Signature**
 
 - Input: in0 [any shape]
-- Output: then [same shape], else [same shape] — both alias in0's buffer
+- Output: then [same shape], else [same shape] — the open one aliases in0's buffer
 
 **Slots**
 
@@ -578,10 +594,9 @@ The condition is host state, so flipping it re-records. Weights are uploaded
 by uploadModelParams(), which ignores gates — a branch closed on the first forward
 still gets its weights on the device.
 
-Two producers may share one input slot only where a gate's branches merge;
-sortNodes() rejects any other fan-in. The branches need not agree on shape or
-dtype: a flip re-records, so every recording derives the merge point and its
-downstream from whichever branch survived it.
+A Concat with allowPartialInputs joins the branches. They need not agree on
+shape or dtype: a flip re-records, so every recording derives the merge point
+and its downstream from whichever branch survived it.
 
 ---
 
@@ -608,6 +623,7 @@ Source: [`vai/nodes/gated-mul.h`](../../vai/nodes/gated-mul.h)
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `actType` | `vai::ActType` | `vai::ActType::Silu` |  |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -653,6 +669,7 @@ Source: [`vai/nodes/group-norm.h`](../../vai/nodes/group-norm.h)
 | `eps` | `float` | `1e-5f` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `inPlace` | `bool` | `false` | out0 is in0 |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -808,6 +825,7 @@ Source: [`vai/nodes/layer-norm.h`](../../vai/nodes/layer-norm.h)
 |---|---|---|---|
 | `eps` | `float` | `1e-5f` |  |
 | `inPlace` | `bool` | `false` | out0 is in0 |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -876,6 +894,7 @@ Source: [`vai/nodes/linear.h`](../../vai/nodes/linear.h)
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `splitSize` | `uint32_t` | `0` | split-K: K length per split (0: the vendor's count per shape) |
 | `glu` | `bool` | `false` |  |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -969,6 +988,12 @@ Source: [`vai/nodes/mul.h`](../../vai/nodes/mul.h)
 | `in0` |  |
 | `in1` |  |
 
+**Config**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
+
 **Behavior and constraints**
 
 Inputs must have identical shapes and dtypes.
@@ -1017,7 +1042,7 @@ Source: [`vai/nodes/permute.h`](../../vai/nodes/permute.h)
 **Signature**
 
 - Input: in0 [..., D0, .., Dk-1], k = perms.size()
-- Output: [..., the last k axes reordered by perms]; reshape-only fast path when layout is unchanged
+- Output: [..., the last k axes reordered by perms]; reshape-only fast path when layout and dtype are unchanged
 
 **Slots**
 
@@ -1026,14 +1051,20 @@ Source: [`vai/nodes/permute.h`](../../vai/nodes/permute.h)
 | `out0` |  |
 | `in0` |  |
 
+**Config**
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: in0's dtype |
+
 **Behavior and constraints**
 
 perms reorders the last k axes of in0 and the axes ahead of them pass through, so a
 leading batch axis may be there or not. Among the last k, output dimension i is input
 dimension perms[i], and perms must be a permutation of {0, .., k-1}. The leading axes
 fold into one, so k (plus one when there are leading axes) is at most
-PERMUTE_MAX_RANK. When the permutation preserves memory order and the dtype is
-unchanged, the output aliases the input; otherwise it uses new contiguous storage.
+PERMUTE_MAX_RANK. When the permutation preserves memory order and oDtype is in0's,
+the output aliases the input; otherwise it uses new contiguous storage.
 
 The rank is a specialization constant, so the pool holds one pipeline per rank.
 
@@ -1071,6 +1102,7 @@ Source: [`vai/nodes/pool2d.h`](../../vai/nodes/pool2d.h)
 | `ceilMode` | `bool` | `false` | a last window that would start in the right padding is dropped |
 | `countIncludePad` | `bool` | `true` | Avg: padding counts in the divisor, as PyTorch's default |
 | `channelsLast` | `bool` | `false` |  |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -1139,6 +1171,7 @@ Source: [`vai/nodes/rms-norm.h`](../../vai/nodes/rms-norm.h)
 | `inPlace` | `bool` | `false` | out0 is in0 |
 | `rowOffset` | `uint32_t` | `0` | with rowCount: rows of each [N, D] ahead of the first normalized |
 | `rowCount` | `uint32_t` | `0` | rows normalized of each [N, D]; 0: every row |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -1193,6 +1226,7 @@ Source: [`vai/nodes/rope.h`](../../vai/nodes/rope.h)
 |---|---|---|---|
 | `cfg` | `RopeConfig` | Not specified | frequencies; describe the whole model |
 | `headDim` | `uint32_t` | Not specified | Dh, must be even |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 
@@ -1323,6 +1357,7 @@ Source: [`vai/nodes/token-embedding.h`](../../vai/nodes/token-embedding.h)
 | `embedDim` | `uint32_t` | Not specified |  |
 | `posTableSize` | `uint32_t` | `0` | learned positional table rows; 0 = token only |
 | `scale` | `float` | `1.0f` | multiplies the looked-up embedding |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **Behavior and constraints**
 

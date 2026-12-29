@@ -64,11 +64,12 @@ Applies an element-wise activation.
 |---|---|---|---|
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `inPlace` | `bool` | `false` |  |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
-The inPlace option aliases the output to the input and requires matching input
-and output dtypes. Otherwise, the output uses separate storage.
+The inPlace option aliases the output to the input, at its dtype. Otherwise, the
+output uses separate storage.
 
 **커널**
 
@@ -94,6 +95,12 @@ element-wise addition for residual connections
 | `out0` |  |
 | `in0` |  |
 | `in1` |  |
+
+**Config**
+
+| 필드 | 타입 | 기본값 | 설명 |
+|---|---|---|---|
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -177,6 +184,7 @@ causal attention (GQA) over K / V rows, split between five paths
 | `ropeCfg` | `std::optional<RopeConfig>` | — | Q's rotation; absent: Q is read as it is |
 | `kHeadOffset` | `uint32_t` | `0` | token-major K: heads ahead of K's in a token row |
 | `vHeadOffset` | `uint32_t` | `0` | token-major V: heads ahead of V's in a token row |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -367,7 +375,7 @@ What the axes ahead of the cut multiply to decides the cost, not the axis number
 shader runs — axis 0 is always this case, and so is a deeper axis with nothing but
 size-1 axes in front. One input arriving is then the whole output and out0 aliases it.
 Past 1 the runs interleave and a gather kernel reads them, which is where the 8-input
-limit and the dtype conversion live.
+limit lives.
 
 allowPartialInputs lets a recording bring only some of them; the rest are not joined.
 Off, every input is required, so a recording that cannot supply one drops this node.
@@ -414,6 +422,7 @@ Off, every input is required, so a recording that cannot supply one drops this n
 | `stride` | `uint32_t` | — |  |
 | `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -474,6 +483,7 @@ read successive table rows, wrapping at the end
 | 필드 | 타입 | 기본값 | 설명 |
 |---|---|---|---|
 | `numRows` | `uint32_t` | — | number of rows in the table |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -507,6 +517,12 @@ element-wise affine, O = scale * in0 + shift
 | `in0` |  |
 | `scale` |  |
 | `shift` |  |
+
+**Config**
+
+| 필드 | 타입 | 기본값 | 설명 |
+|---|---|---|---|
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -557,7 +573,7 @@ conditional branch (no computation)
 **시그니처**
 
 - 입력: in0 [any shape]
-- 출력: then [same shape], else [same shape] — both alias in0's buffer
+- 출력: then [same shape], else [same shape] — the open one aliases in0's buffer
 
 **슬롯**
 
@@ -578,10 +594,9 @@ The condition is host state, so flipping it re-records. Weights are uploaded
 by uploadModelParams(), which ignores gates — a branch closed on the first forward
 still gets its weights on the device.
 
-Two producers may share one input slot only where a gate's branches merge;
-sortNodes() rejects any other fan-in. The branches need not agree on shape or
-dtype: a flip re-records, so every recording derives the merge point and its
-downstream from whichever branch survived it.
+A Concat with allowPartialInputs joins the branches. They need not agree on
+shape or dtype: a flip re-records, so every recording derives the merge point
+and its downstream from whichever branch survived it.
 
 ---
 
@@ -608,6 +623,7 @@ element-wise multiply with one operand activated (GLU gating)
 | 필드 | 타입 | 기본값 | 설명 |
 |---|---|---|---|
 | `actType` | `vai::ActType` | `vai::ActType::Silu` |  |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -653,6 +669,7 @@ group normalization over a CHW feature map
 | `eps` | `float` | `1e-5f` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `inPlace` | `bool` | `false` | out0 is in0 |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -808,6 +825,7 @@ layer normalization over the feature axis, single kernel
 |---|---|---|---|
 | `eps` | `float` | `1e-5f` |  |
 | `inPlace` | `bool` | `false` | out0 is in0 |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -876,6 +894,7 @@ O = I · Wᵀ, split between two output decompositions
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `splitSize` | `uint32_t` | `0` | split-K: K length per split (0: the vendor's count per shape) |
 | `glu` | `bool` | `false` |  |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -969,6 +988,12 @@ Element-wise multiplication
 | `in0` |  |
 | `in1` |  |
 
+**Config**
+
+| 필드 | 타입 | 기본값 | 설명 |
+|---|---|---|---|
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
+
 **동작 및 제약**
 
 Inputs must have identical shapes and dtypes.
@@ -1017,7 +1042,7 @@ Permutes the axes of a tensor of any rank.
 **시그니처**
 
 - 입력: in0 [..., D0, .., Dk-1], k = perms.size()
-- 출력: [..., the last k axes reordered by perms]; reshape-only fast path when layout is unchanged
+- 출력: [..., the last k axes reordered by perms]; reshape-only fast path when layout and dtype are unchanged
 
 **슬롯**
 
@@ -1026,14 +1051,20 @@ Permutes the axes of a tensor of any rank.
 | `out0` |  |
 | `in0` |  |
 
+**Config**
+
+| 필드 | 타입 | 기본값 | 설명 |
+|---|---|---|---|
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: in0's dtype |
+
 **동작 및 제약**
 
 perms reorders the last k axes of in0 and the axes ahead of them pass through, so a
 leading batch axis may be there or not. Among the last k, output dimension i is input
 dimension perms[i], and perms must be a permutation of {0, .., k-1}. The leading axes
 fold into one, so k (plus one when there are leading axes) is at most
-PERMUTE_MAX_RANK. When the permutation preserves memory order and the dtype is
-unchanged, the output aliases the input; otherwise it uses new contiguous storage.
+PERMUTE_MAX_RANK. When the permutation preserves memory order and oDtype is in0's,
+the output aliases the input; otherwise it uses new contiguous storage.
 
 The rank is a specialization constant, so the pool holds one pipeline per rank.
 
@@ -1071,6 +1102,7 @@ The rank is a specialization constant, so the pool holds one pipeline per rank.
 | `ceilMode` | `bool` | `false` | a last window that would start in the right padding is dropped |
 | `countIncludePad` | `bool` | `true` | Avg: padding counts in the divisor, as PyTorch's default |
 | `channelsLast` | `bool` | `false` |  |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -1139,6 +1171,7 @@ RMS normalization over the feature axis, single kernel
 | `inPlace` | `bool` | `false` | out0 is in0 |
 | `rowOffset` | `uint32_t` | `0` | with rowCount: rows of each [N, D] ahead of the first normalized |
 | `rowCount` | `uint32_t` | `0` | rows normalized of each [N, D]; 0: every row |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -1193,6 +1226,7 @@ rotary position embedding (half-split rotation)
 |---|---|---|---|
 | `cfg` | `RopeConfig` | — | frequencies; describe the whole model |
 | `headDim` | `uint32_t` | — | Dh, must be even |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 
@@ -1323,6 +1357,7 @@ token embedding, optionally fused with positional embedding
 | `embedDim` | `uint32_t` | — |  |
 | `posTableSize` | `uint32_t` | `0` | learned positional table rows; 0 = token only |
 | `scale` | `float` | `1.0f` | multiplies the looked-up embedding |
+| `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
 
 **동작 및 제약**
 

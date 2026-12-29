@@ -28,12 +28,17 @@ class Mul : public vai::Node
 public:
     struct Config
     {
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     Mul();
     Mul(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
+
+private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
 };
 
 

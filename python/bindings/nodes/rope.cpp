@@ -129,7 +129,8 @@ static void bindRope(nb::module_& m)
                     checkRopeConfig(rope, "RopeNode", "rope");
                     return true;
                 },
-                ""))
+                ""),
+        field("o_dtype", &C::oDtype))
         .def(
             "set_start_pos",
             [](vai::node::Rope& self, vai::node::CacheManager& cache) { self.setStartPos(cache.startPos()); },

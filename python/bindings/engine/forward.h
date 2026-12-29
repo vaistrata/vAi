@@ -125,17 +125,21 @@ inline void checkInputKeys(nb::handle net, nb::dict inputs)
     // clang-format on
 }
 
-// Host-byte copy into a same-shape, same-dtype tensor; setData() also marks
-// it for re-upload.
+// Host-byte copy into a same-shape, same-dtype tensor; << also marks it for re-upload.
 inline void copyHostBytes(vai::Tensor& dst, const vai::Tensor& src)
 {
     const void* p = src.hostData();
+    const auto copy = [&]<typename T>(const T* values) { dst << std::vector<T>(values, values + src.numElements()); };
     switch (vai::bytesPerElement(dst.dtype()))
     {
-        case 2: dst.setData(static_cast<const uint16_t*>(p)); break;
-        case 4: dst.setData(static_cast<const uint32_t*>(p)); break;
-        default:
-            throw std::runtime_error("NeuralNet.__call__: unsupported input element size");
+    case 2:
+        copy(static_cast<const uint16_t*>(p));
+        break;
+    case 4:
+        copy(static_cast<const uint32_t*>(p));
+        break;
+    default:
+        throw std::runtime_error("NeuralNet.__call__: unsupported input element size");
     }
 }
 

@@ -53,17 +53,20 @@ public:
 
     struct Config {
         float eps = 1e-5f;
-        bool inPlace = false;   // out0 is in0
+        bool inPlace = false;                   // out0 is in0
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     LayerNorm(Config config);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
     // The loader filled it, or the graph wires it.
     bool hasShift() const { return (*this)["shift"].validShape(); }
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
     PipeParams pipeParams;
     uint32_t modShift_ = 0;   // shift elements before it repeats (0: out0's shape)
 };
@@ -104,7 +107,6 @@ inline LayerNorm::LayerNorm(Config config)
 
 inline void LayerNorm::prepare()
 {
-    const Dtype oDtype = (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
     const Tensor& inTen = (*this)["in0"];
     const Tensor& scaleTen = (*this)["scale"];
     const Tensor* shiftTen = hasShift() ? &(*this)["shift"] : nullptr;
@@ -122,8 +124,8 @@ inline void LayerNorm::prepare()
     VAI_ASSERT(scaleTen.shape().back() == featSize && scaleTen.numElements() == featSize);
 
     const Dtype iDtype = inTen.dtype();
-    if (config_.inPlace)   // in-place reads and writes the same buffer
-        VAI_ASSERT(oDtype == iDtype);
+    VAI_ASSERT(!config_.inPlace || oDtype_ == Dtype::None);   // out0 is in0, at its dtype
+    const Dtype oDtype = config_.inPlace ? iDtype : (oDtype_ == Dtype::None) ? oDefaultDtype() : oDtype_;
 
     const Dtype shiftDtype = shiftTen ? shiftTen->dtype() : Dtype::None;
     modShift_ = 0;
@@ -134,7 +136,7 @@ inline void LayerNorm::prepare()
         modShift_ = repeats ? featSize : 0u;
     }
 
-    const PipeParams p = lnTuning(featSize, iDtype, wDtype, config_.inPlace ? iDtype : oDtype, device());
+    const PipeParams p = lnTuning(featSize, iDtype, wDtype, oDtype, device());
     if (!pipe || p != pipeParams)
     {
         pipeParams = p;
@@ -145,7 +147,7 @@ inline void LayerNorm::prepare()
             eva::constant_id<2>(shiftTen ? 1u : 0u),            // hasShift
             eva::constant_id<3>(shiftDtype),                    // dtypeShift
             eva::constant_id<4>(config_.inPlace ? 1u : 0u),     // inPlace
-            eva::constant_id<SPEC_ID_DTYPE_O>(config_.inPlace ? iDtype : oDtype),   // dtypeO
+            eva::constant_id<SPEC_ID_DTYPE_O>(oDtype),          // dtypeO
             eva::constant_id<SPEC_ID_DTYPE_I>(iDtype),          // dtypeI
             eva::constant_id<SPEC_ID_DTYPE_W>(wDtype),          // dtypeW (scale)
             eva::constant_id<SPEC_ID_ALIGNED>(p.aligned ? 1u : 0u)  // aligned (four-feature loads)
@@ -155,7 +157,10 @@ inline void LayerNorm::prepare()
             descSet = gVaiDestSetPool(pipe.descSetLayout(0));
     }
 
-    (*this)["out0"] = config_.inPlace ? inTen : Tensor(inTen.shape(), oDtype);
+    if (config_.inPlace)
+        (*this)["out0"] = inTen;
+    else
+        (*this)["out0"] = Tensor(inTen.shape(), oDtype);
 }
 
 inline void LayerNorm::run(eva::CommandBuffer cmdBuff)

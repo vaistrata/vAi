@@ -102,7 +102,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         return std::vector<float>(m.begin() + size_t(first) * cols, m.begin() + size_t(first + count) * cols);
     };
     auto tensor = [](std::vector<uint32_t> shape, vai::Dtype dt, std::vector<float> data) {
-        return vai::Tensor(std::move(shape), dt).setFloats(std::move(data));
+        return vai::Tensor(shape, dt) << std::move(data);
     };
 
     auto loadLin = [&](vai::node::Linear& lin, const std::string& prefix) {

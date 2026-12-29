@@ -33,9 +33,9 @@ struct CameraDecoder : public vai::NodeGroup
     CameraDecoder(Config config)
     : fc1({ .inDim = config.dim, .outDim = config.dim, .actType = vai::ActType::Relu })
     , fc2({ .inDim = config.dim, .outDim = config.dim, .actType = vai::ActType::Relu })
-    , translation({ .inDim = config.dim, .outDim = 3 })
-    , rotation({ .inDim = config.dim, .outDim = 4 })
-    , fov({ .inDim = config.dim, .outDim = 2, .actType = vai::ActType::Relu })
+    , translation({ .inDim = config.dim, .outDim = 3, .oDtype = vai::Dtype::Fp32 })
+    , rotation({ .inDim = config.dim, .outDim = 4, .oDtype = vai::Dtype::Fp32 })
+    , fov({ .inDim = config.dim, .outDim = 2, .actType = vai::ActType::Relu, .oDtype = vai::Dtype::Fp32 })
     , pose({ .axis = -1, .inputCount = 3 })
     {
         // clang-format off

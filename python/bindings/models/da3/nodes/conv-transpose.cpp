@@ -15,7 +15,8 @@ static void bindConvTranspose(nb::module_& m)
         "Every axis ahead of the channels is one more plane.",
         required("in_channels", &C::inChannels).check(atLeast(1u), "must be >= 1"),
         required("out_channels", &C::outChannels).check(atLeast(1u), "must be >= 1"),
-        required("kernel_size", &C::kernelSize).check(atLeast(1u), "must be >= 1"));
+        required("kernel_size", &C::kernelSize).check(atLeast(1u), "must be >= 1"),
+        field("o_dtype", &C::oDtype));
 }
 PYVAI_MODEL_NODE_BINDING(da3, bindConvTranspose);
 

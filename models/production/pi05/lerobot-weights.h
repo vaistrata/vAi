@@ -169,7 +169,7 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
         for (float& value : scale)
             value += 1.0f;
 
-        rn["scale"] = vai::Tensor(centered.shape(), normDt).setFloats(std::move(scale));
+        rn["scale"] = vai::Tensor(centered.shape(), normDt) << std::move(scale);
     };
 
     // The PaliGemma half of the policy. Its lm_head sits one level above this
@@ -266,10 +266,10 @@ inline void loadWeights(Net& net, const vai::Checkpoint& ckpt)
     const auto& modelCfg = net.modelCfg;
     const uint32_t A = modelCfg.actionDim;
     net.velocityHead["scale"] =
-        vai::Tensor({ A }, vai::Dtype::Fp32).setFloats(std::vector<float>(A, -1.0f / net.runtimeCfg.denoiseSteps));
+        vai::Tensor({ A }, vai::Dtype::Fp32) << std::vector<float>(A, -1.0f / net.runtimeCfg.denoiseSteps);
     net.condTable["table"] =
         vai::Tensor({ net.runtimeCfg.denoiseSteps, modelCfg.condRows(), modelCfg.action.embedDim }, vai::Dtype::Fp32)
-            .setFloats(condTable(net, ckpt));
+        << condTable(net, ckpt);
 }
 
 }   // namespace model::production::pi05::lerobot

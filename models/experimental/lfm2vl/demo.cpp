@@ -71,10 +71,10 @@ int main()
 
     std::vector<Tensor> inViews;
     uint32_t imageTokens = 0;
-    for (const auto& view : views)
+    for (auto& view : views)
     {
         const uint32_t rowSize = uint32_t(view.patches.size()) / (view.gridH * view.gridW);
-        inViews.push_back(Tensor({ view.gridH, view.gridW, rowSize }).setFloats(view.patches));
+        inViews.push_back(Tensor({ view.gridH, view.gridW, rowSize }) << std::move(view.patches));
         imageTokens += view.numTokens(downsample);
         printf(
             "  view %zu: %ux%u patches -> %u tokens %s\n",
@@ -95,7 +95,7 @@ int main()
     const uint32_t promptLength = (uint32_t)ids.size();
 
     // Initialize the input tensors
-    Tensor promptTokenIds = Tensor({ promptLength }).setData(ids.data());
+    Tensor promptTokenIds = Tensor({ promptLength }) << ids;
     Tensor nextTokenId;
 
     // Warm-up

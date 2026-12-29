@@ -46,7 +46,7 @@ Holds fixed values such as weights, or state that changes during execution such 
 - The user prepares the weights an operation needs, such as `Linear`'s `weight`. If a required weight is missing, the node fails when it validates shapes.
 - The node prepares its own state. Examples are `CacheManager`'s `K_cache` and `V_cache`, and `Rope`'s `freqs`. A KV cache is state that holds the keys and values of previous tokens, and `CacheManager` creates the cache tensors at construction when `kvCacheSize` is greater than 0.
 
-Values that exist before commands are recorded remain after recording. Values the recording fills (outputs, workspaces, inputs received from preceding nodes) are cleared after recording, so inference results are received through [model outputs](neural-net.md#1-model-inputs-and-outputs).
+Values set from outside remain after recording. Values the recording fills (outputs, workspaces, inputs received from preceding nodes) are cleared after recording, so inference results are received through [model outputs](neural-net.md#1-model-inputs-and-outputs). A connected slot cannot be given a tensor in advance.
 
 ### 1.4 Workspace
 
@@ -75,7 +75,7 @@ The slot tables in [Built-in nodes](../06-nodes.md) show the slot configuration 
 
 ## 2. Connecting node slots
 
-The connection operator `-` connects an output slot of the node on the left to an input slot of the node on the right.
+The connection operator `-` connects an output slot of the node on the left to an input slot of the node on the right. Connected slots share one tensor.
 
 ```cpp
 lmHead/"out0" - "in0"/topkSampling;
@@ -123,14 +123,14 @@ The two connections go to different inputs of `Add`, so `in0` and `in1` are dist
 
 ### 2.3 Merging Gate paths
 
-Normally, one output slot connects to one input slot. Two paths that split at a Gate can merge into the same input slot.
+An input slot takes only one output slot. Connecting a second one throws an exception. Two paths that split at a Gate are joined by a `Concat` with `allowPartialInputs` on.
 
 ```cpp
-gate/"then" - relu        - "in0"/merge;
-gate/"else" - passthrough - "in0"/merge;
+gate/"then" - relu        - "in0"/merge;   // merge: Concat, allowPartialInputs = true
+gate/"else" - passthrough - "in1"/merge;
 ```
 
-Only the selected path is recorded in the commands.
+Only the selected path is recorded in the commands, and its value becomes the output of `merge`.
 
 <a id="2-working-with-slots"></a>
 

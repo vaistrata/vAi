@@ -91,11 +91,11 @@ inline void TopK::prepare()
     (*this)["values"] = vai::Tensor(outShape, input.dtype());
     (*this)["indices"] = vai::Tensor(outShape, vai::Dtype::Fp32);
     // Only intermediate passes need candidate buffers; the final pass writes
-    // values and indices directly. Clear unused slots after a shape change.
-    (*this)["scratch0"] =
-        groups_ > 1 ? vai::Tensor({ rows_, groups_ * config_.k, 2 }, vai::Dtype::Fp32) : vai::Tensor{};
-    (*this)["scratch1"] =
-        groups_ > 2 ? vai::Tensor({ rows_, ((groups_ + 1) / 2) * config_.k, 2 }, vai::Dtype::Fp32) : vai::Tensor{};
+    // values and indices directly.
+    if (groups_ > 1)
+        (*this)["scratch0"] = vai::Tensor({ rows_, groups_ * config_.k, 2 }, vai::Dtype::Fp32);
+    if (groups_ > 2)
+        (*this)["scratch1"] = vai::Tensor({ rows_, ((groups_ + 1) / 2) * config_.k, 2 }, vai::Dtype::Fp32);
 
     size_t passes = 0;
     for (uint32_t g = groups_; g > 1; g = (g + 1) / 2)

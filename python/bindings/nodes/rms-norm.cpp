@@ -22,7 +22,8 @@ static void bindRmsNorm(nb::module_& m)
         field("eps", &C::eps),
         field("in_place", &C::inPlace),
         field("row_offset", &C::rowOffset),
-        field("row_count", &C::rowCount));
+        field("row_count", &C::rowCount),
+        field("o_dtype", &C::oDtype).check(unsetInPlace, "must be None with in_place"));
 }
 PYVAI_NODE_BINDING(bindRmsNorm);
 

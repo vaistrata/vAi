@@ -193,12 +193,12 @@ int main(int argc, char** argv)
 
     // Initialize the input tensors, reused by every window
     Tensor mel({ modelCfg.numMels, 1, whisper::kWindowFrames });
-    Tensor promptTokenIds = Tensor({ (uint32_t)prompt.size() }).setData(prompt.data());
+    Tensor promptTokenIds = Tensor({ (uint32_t)prompt.size() }) << prompt;
     Tensor nextTokenId;
 
     // Warm-up: compiles the pipelines and records both nets
     {
-        mel.setFloats(whisper::logMel(audio.data(), audio.size(), modelCfg.numMels));
+        mel << whisper::logMel(audio.data(), audio.size(), modelCfg.numMels);
         model.encode(mel);
         model.prefill(promptTokenIds, &nextTokenId);
         model.decode(&nextTokenId);
@@ -219,7 +219,7 @@ int main(int argc, char** argv)
         const size_t start = size_t(w) * whisper::kWindowSamples;
 
         auto t0 = std::chrono::high_resolution_clock::now();
-        mel.setFloats(whisper::logMel(audio.data() + start, audio.size() - start, modelCfg.numMels));
+        mel << whisper::logMel(audio.data() + start, audio.size() - start, modelCfg.numMels);
         melMs += msSince(t0);
 
         t0 = std::chrono::high_resolution_clock::now();

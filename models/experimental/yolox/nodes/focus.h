@@ -18,13 +18,17 @@ public:
     {
         uint32_t inChannels;
         uint32_t outChannels;
+        vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
     } config_;
 
     Focus(uint32_t inChannels, uint32_t outChannels, uint32_t kernelSize = 3u);
     void prepare() override;
     void run(eva::CommandBuffer cmdBuff) override;
+    vai::DtypeKnob& oDtype() { return oDtype_; }
 
 private:
+    vai::DtypeKnob oDtype_{ config_.oDtype };
+
     struct Plan
     {
         bool cooperativeMatrix = false;

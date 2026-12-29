@@ -245,6 +245,7 @@ struct Net : public vai::NeuralNet
           .hiddenDim = modelCfg.hiddenDim,
           .outDim = modelCfg.actionDim,
           .actType = vai::ActType::Relu,
+          .oDtype = vai::Dtype::Fp32,
       })
     {
         const Embodiment& emb = modelCfg.embodiment;
@@ -273,10 +274,10 @@ struct Net : public vai::NeuralNet
         }
 
         languageEncoder - vlln - vlSelfAttention;
-        vlSelfAttention - textTokens  - textKv  - output("outTextKv", config().oDefaultDtype);
-        vlSelfAttention - imageTokens - imageKv - output("outImageKv", config().oDefaultDtype);
+        vlSelfAttention - textTokens  - textKv  - output("outTextKv");
+        vlSelfAttention - imageTokens - imageKv - output("outImageKv");
 
-        input("inState") - stateEncoder - output("outStateFeatures", config().oDefaultDtype);
+        input("inState") - stateEncoder - output("outStateFeatures");
 
         // The action decode, i.e. the denoise steps, starts here.
         for (uint32_t j = 0; j < crossBlocks; ++j)
@@ -349,9 +350,9 @@ struct Net : public vai::NeuralNet
         for (; n < runtimeCfg.maxTokens; ++n)
             text(n);
 
-        imageIndex = vai::Tensor({ uint32_t(imageRows.size()) }).setData(imageRows.data());
-        textIndex = vai::Tensor({ uint32_t(textRows.size()) }).setData(textRows.data());
-        tokenPositions = vai::Tensor({ runtimeCfg.maxTokens, 3 }).setData((const uint32_t*)pos.data());
+        imageIndex = vai::Tensor({ uint32_t(imageRows.size()) }) << std::move(imageRows);
+        textIndex = vai::Tensor({ uint32_t(textRows.size()) }) << std::move(textRows);
+        tokenPositions = vai::Tensor({ runtimeCfg.maxTokens, 3 }) << std::move(pos);
 
         imageCopy.setIndex(imageIndex);
         languageEncoder.setImageIndex(imageIndex);

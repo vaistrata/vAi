@@ -138,6 +138,7 @@ struct Net : public vai::NeuralNet
     , velocityHead({
           .inDim = modelCfg.action.embedDim,
           .outDim = modelCfg.actionDim,
+          .oDtype = vai::Dtype::Fp32,
       })
     {
         // clang-format off
@@ -145,7 +146,7 @@ struct Net : public vai::NeuralNet
         input("inPromptTokenIds")                                   - promptEmbed - "in1"/catCamsPrompt;
         catCamsPrompt - languageEncoder;
 
-        input("inState") - stateProj - output("outStateToken", config().oDefaultDtype);
+        input("inState") - stateProj - output("outStateToken");
 
         input("inStateToken")                                                       - "in0"/catStateActs;
         input("inActions") - actionProj              - actionTimeIn - actionTimeOut - "in1"/catStateActs;
