@@ -2,11 +2,6 @@ cmake_minimum_required(VERSION 3.21)
 
 project(bench-gemma3)
 
-# The model owns its definition (net.h) and its checkpoint loader
-# (google-weights.h, which resolves data/ckpts/gemma3/google/...), so the bench and models/production/gemma3/demo.cpp
-# can never end up on different weights.
-set(MODEL_DIR ${CMAKE_SOURCE_DIR}/models/production/gemma3)
-
 ################################################################################
 # vai
 ################################################################################
@@ -15,7 +10,6 @@ add_executable(bench-gemma3-vai
 )
 
 target_include_directories(bench-gemma3-vai PRIVATE
-    ${MODEL_DIR}                           # net.h, google-weights.h
     ${CMAKE_SOURCE_DIR}/benchmarks/common  # bench-inputs.h, bench-utils.h
 )
 
