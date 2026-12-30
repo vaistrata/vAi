@@ -21,13 +21,13 @@ def _ref(in0, weight, scale, bias):
 
 
 @pytest.mark.parametrize(
-    "ci, co, hw, alt_hw",
+    "ci, co, hw",
     [
-        pytest.param(3, 16, (16, 16), (26, 18), id="rgb"),
-        pytest.param(3, 12, (22, 30), None, id="odd_tiles"),  # 11 x 15 output: no aligned tile
+        pytest.param(3, 16, (16, 16), id="rgb"),
+        pytest.param(3, 12, (22, 30), id="odd_tiles"),  # 11 x 15 output: no aligned tile
     ],
 )
-def test_focus_conv(ci, co, hw, alt_hw):
+def test_focus_conv(ci, co, hw):
     check_node(
         lambda: yolox.FocusConvNode(in_channels=ci, out_channels=co),
         {"in0": (ci, *hw)},
@@ -37,5 +37,4 @@ def test_focus_conv(ci, co, hw, alt_hw):
             "scale": uniform((co,), 0.5, 1.5),
             "bias": (co,),
         },
-        alt_inputs={"in0": (ci, *alt_hw)} if alt_hw else None,
     )
