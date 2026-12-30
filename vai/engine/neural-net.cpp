@@ -61,7 +61,7 @@ TensorUploader::TensorUploader(eva::Device& device, Config config)
         .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT
     });
 
-    cmdBuffer_ = device_.newCommandBuffer(
+    uploadCmds_ = device_.newCommandBuffer(
         eva::queue_compute,
         eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
 
@@ -71,8 +71,6 @@ TensorUploader::TensorUploader(eva::Device& device, Config config)
         uploadBuffer_.destroy();
         throw std::runtime_error("TensorUploader: Failed to map upload buffer");
     }
-
-    cmdBuffer_.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT);
 }
 
 TensorUploader::~TensorUploader() noexcept
@@ -108,15 +106,16 @@ void TensorUploader::upload(const void* hostData, size_t byteSize, vai::PooledBu
         VAI_ASSERT(copySize > 0);
         VAI_ASSERT(currentOffset_ + copySize <= chunkSizeBytes_);
 
-        
         std::memcpy(mappedPtr_ + currentOffset_, srcPtr, copySize);
 
-        
-        cmdBuffer_.copyBuffer(
+        if (!hasPendingCopies_)
+            uploadCmds_.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT)
+                .barrier(eva::PIPELINE_STAGE::COMPUTE_SHADER / eva::PIPELINE_STAGE::TRANSFER);
+
+        uploadCmds_.copyBuffer(
             uploadBuffer_(currentOffset_, copySize),
             dstBuffer.buffer(dstOffset, copySize));
 
-        
         currentOffset_ += detail::alignUp(copySize, config_.alignment);
         srcPtr += copySize;
         dstOffset += copySize;
@@ -129,8 +128,7 @@ void TensorUploader::flush()
 {
     if (hasPendingCopies_) 
     {
-        cmdBuffer_.end().submit().wait();
-        cmdBuffer_.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT);
+        uploadCmds_.end().submit().wait();
         currentOffset_ = 0;
         hasPendingCopies_ = false;
     }
@@ -172,12 +170,16 @@ NeuralNet::NeuralNet(const NeuralNetConfig& config)
     else
         pipelinePool_ = std::make_shared<vai::PipelinePool>(device_);
 
-    cmdBuffer_ = device_.newCommandBuffer(
+    graphCmds_ = device_.newCommandBuffer(
         eva::queue_compute,
         eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
+    
+    prepareCmds_ = device_.newCommandBuffer(
+        eva::queue_compute, 
+        eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
 
-    for (auto& uploadCmd : uploadCmds_)
-        uploadCmd = device_.newCommandBuffer(
+    for (auto& inputCmd : inputCmds_)
+        inputCmd = device_.newCommandBuffer(
             eva::queue_compute,
             eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
 
@@ -235,7 +237,7 @@ void NeuralNet::prepareInputs(const TensorDict& inputs)
     const uint64_t completed = timeline_.value();
     std::erase_if(pendingStaging_, [completed](const auto& e) { return e.first <= completed; });
 
-    eva::CommandBuffer uploadCmd = uploadCmds_[gen % detail::kInputUploadRing];
+    eva::CommandBuffer inputCmd = inputCmds_[gen % detail::kInputUploadRing];
     std::vector<PooledBuffer> staging;
 
     for (auto& [name, node] : inputs_)
@@ -266,7 +268,7 @@ void NeuralNet::prepareInputs(const TensorDict& inputs)
         {
             if (gen > detail::kInputUploadRing)
                 timeline_.wait(gen - detail::kInputUploadRing);
-            uploadCmd.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT);
+            inputCmd.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT);
         }
 
         PooledBuffer src = bufferPool_->requestBuffer(
@@ -275,7 +277,7 @@ void NeuralNet::prepareInputs(const TensorDict& inputs)
             bytes, nextPow2(bytes));
 
         std::memcpy(src.buffer.map(), in.hostData(), bytes);
-        uploadCmd
+        inputCmd
             .barrier(eva::PIPELINE_STAGE::COMPUTE_SHADER / eva::PIPELINE_STAGE::TRANSFER)
             // .barrier(eva::SYNC_SCOPE::COMPUTE_READ / in.buffer() / eva::SYNC_SCOPE::TRANSFER_DST)
             .copyBuffer(src.buffer, in.buffer().buffer, 0, in.byteOffset(), bytes)
@@ -288,7 +290,7 @@ void NeuralNet::prepareInputs(const TensorDict& inputs)
 
     if (!staging.empty())
     {
-        uploadCmd.end().submit();
+        inputCmd.end().submit();
         pendingStaging_.emplace(gen, std::move(staging));
     }
 
@@ -448,14 +450,28 @@ void NeuralNet::uploadModelParams()
     }
 }
 
+// For prepare(): what is recorded here runs once, ahead of the recording being made.
+eva::CommandBuffer NeuralNet::prepareCmds() const
+{
+    if (!prepareCmdsOpen_)
+        prepareCmds_.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT);
+    prepareCmdsOpen_ = true;
+    return prepareCmds_;
+}
+
+void NeuralNet::submitPrepareCmds()
+{
+    if (!prepareCmdsOpen_)
+        return;
+    prepareCmdsOpen_ = false;
+    device_.queue(eva::queue_compute) << prepareCmds_.end();
+}
+
 void NeuralNet::recordCommands(const TensorRefDict& outputs)
 {
     sync();
 
     controller_->beginRecord();
-
-    cmdBuffer_.begin(eva::COMMAND_BUFFER_USAGE::SIMULTANEOUS_USE);
-    profiler_->beginRecord(cmdBuffer_);
 
     // Every shape before any buffer: a node further on may hand a result on to a net output.
     for (size_t nodeIdx = 0; nodeIdx < sortedNodes_.size(); ++nodeIdx)
@@ -470,6 +486,8 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
         if (controller_->hasNeedsFed(nodeIdx))
             node->prepare();
     }
+    
+    submitPrepareCmds();   // the GPU starts on this while the CPU records the graph
 
     // Every wire that shares a net output's result borrows the caller's buffer with it.
     for (auto& [name, dst] : outputs)
@@ -479,6 +497,9 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
             dst->dtype() == result.dtype())
             result.data_->buffer_ = PooledBuffer(dst->data_->buffer_.buffer, nullptr);
     }
+
+    graphCmds_.begin(eva::COMMAND_BUFFER_USAGE::SIMULTANEOUS_USE);
+    profiler_->beginRecord(graphCmds_);
 
     for (size_t nodeIdx = 0; nodeIdx < sortedNodes_.size(); ++nodeIdx)
     {
@@ -508,12 +529,12 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
 
             const bool profileTarget = profiler_->isTagged(node);
             if (profileTarget)
-                profiler_->beginNode(cmdBuffer_, node);
+                profiler_->beginNode(graphCmds_, node);
 
-            node->run(cmdBuffer_);
+            node->run(graphCmds_);
 
             if (profileTarget)
-                profiler_->endNode(cmdBuffer_);
+                profiler_->endNode(graphCmds_);
         }
 
         // Buffers this node no longer needs go back here.
@@ -531,8 +552,8 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
                 result.data_ = dst->data_;
         }
 
-    profiler_->endRecord(cmdBuffer_);
-    cmdBuffer_.end();
+    profiler_->endRecord(graphCmds_);
+    graphCmds_.end();
 }
 
 

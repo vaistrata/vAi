@@ -48,6 +48,20 @@ def test_convolution(ci, co, k, stride, hw, activation, has_scale):
     )
 
 
+@pytest.mark.parametrize("shape", [(2, 16, 16, 16), (1, 16, 9, 11)])
+def test_convolution_dynamic_in_shape(shape):
+    check_node(
+        lambda: nodes.ConvolutionNode(
+            in_channels=16, out_channels=16, kernel_size=3, stride=1, dynamic_in_shape=True
+        ),
+        {"in0": (1, 16, 16, 16)},
+        lambda in0, weight: F.conv2d(in0, weight, padding=1),
+        params={"weight": normal((16, 16, 3, 3), 1.0 / 12)},
+        alt_inputs={"in0": shape},
+        tol=FP16,
+    )
+
+
 @pytest.mark.parametrize(
     "k, order",
     [

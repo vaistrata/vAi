@@ -16,7 +16,7 @@
  100=output dtype, 101=residual dtype, 102=partial dtype, 104=parameter dtype,
  111=hasBias, 116=hasScale.
  Bindings: O=0, I=1, BIAS=2, SCALE=3, RESIDUAL=4.
- Dispatch: one thread per four output elements of an image in x, z=pc.batch images.
+ Dispatch: one thread per four output elements of an image in x, folded into y past the x limit, z=pc.batch images.
  Per image, I holds pc.splitCount partials of the image's O.
  Push constants: PushConstants.
 =============================================================================*/
@@ -73,6 +73,11 @@ layout(push_constant) uniform PushConstants {
 // The workgroup's image within O and the residual, and within the partials I.
 uint imageOutputBase = 0u;
 uint imagePartialBase = 0u;
+
+uint threadIndex()
+{
+    return gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
+}
 
 void writeO(uint index, float value)
 {
@@ -148,7 +153,7 @@ void reduceReorder()
 {
     const uint plane4 = pc.co * pc.n / 4u;
     const uint total4 = 36u * plane4;
-    const uint index4 = gl_GlobalInvocationID.x;
+    const uint index4 = threadIndex();
     if (index4 >= total4)
         return;
 
@@ -165,7 +170,7 @@ void reduceReorder()
 void reduceF16()
 {
     const uint total4 = pc.co * pc.n / 4u;
-    const uint index4 = gl_GlobalInvocationID.x;
+    const uint index4 = threadIndex();
     if (index4 >= total4)
         return;
 
@@ -182,7 +187,7 @@ void reduceF32()
     if (alignedN)
     {
         const uint total4 = pc.co * pc.n / 4u;
-        const uint index4 = gl_GlobalInvocationID.x;
+        const uint index4 = threadIndex();
         if (index4 >= total4)
             return;
 
@@ -195,7 +200,7 @@ void reduceF32()
         return;
     }
 
-    const uint index = gl_GlobalInvocationID.x * 4u;
+    const uint index = threadIndex() * 4u;
     const uint total = pc.co * pc.n;
     if (index >= total)
         return;

@@ -3,20 +3,18 @@
  for the cm-family GEMMs. MODE spec-constant selects the source layout:
  Bindings: O=0, I=1.
 
-   MODE 0 (1x1)        bI_f16[Co, Ci] -> bO_f16[Co/16][Ci/16][16][16]
    MODE 1 (Winograd U) U[36, Co, Ci]  -> Ut[36][Co/16][Ci/16][16][16]  (36 batch)
    MODE 2 (3x3 s2)     bI_f16[Co, Ci, 3,3] -> bO_f16[Co/16][K'/16][16][16],
                        K dim tap-major  k' = tap*Ci + ci,  tap = kh*3+kw  (K'=9Ci)
-   MODE 3 (3x3 s1)     same source and fragment layout, but K is channel-major:
-                       k' = ci*9 + tap. This keeps all nine taps of 16 input
-                       channels in one K=144 panel for implicit-GEMM input reuse.
-   MODE 4 (general)    bI_f16[Co,Ci,K,K] -> padded 16x16 fragment layout;
-                       Co and Ci*K*K tails are explicitly zero-filled.
+   MODE 4 (general)    bI_f16[Co,Ci,K,K] -> padded 16x16 fragment layout, K dim
+                       channel-major  k' = ci*K*K + tap: a 3x3's nine taps of 16
+                       input channels stay in one K=144 panel. Co and Ci*K*K
+                       tails are explicitly zero-filled.
 
  Each 16x16 A-fragment becomes a contiguous 512B block (stride 16), so the
  GEMM's coopMatLoad reads it linearly instead of scattering 16 rows over 16
- cache lines. Runs once per node at first run() (bool-guarded).
- Host guarantees Co % 16 == 0 and Ci % 16 == 0.
+ cache lines. Runs once per node (Convolution::settleWeight).
+ Modes 1 and 2 need Co % 16 == 0 and Ci % 16 == 0.
 
  Scalar (one thread per output half) — the 3x3 source stride (9) has no
  vectorized read, and unifying on scalar costs nothing here (one-time init,
@@ -26,7 +24,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 
-layout(constant_id = 0) const uint MODE = 0u;   // 0=1x1, 1=Winograd-U, 2/3=3x3, 4=general
+layout(constant_id = 0) const uint MODE = 4u;   // 1=Winograd-U, 2=3x3 s2, 4=general
 
 layout(local_size_x = 128) in;
 
@@ -62,7 +60,7 @@ void main()
     uint index = gl_GlobalInvocationID.x;            // half index into bO_f16
 
     uint rawK     = MODE == 4u ? pc.ci * pc.kernel * pc.kernel
-                  : (MODE == 2u || MODE == 3u) ? pc.ci * 9u : pc.ci;
+                  : MODE == 2u ? pc.ci * 9u : pc.ci;
     uint K        = MODE == 4u ? ((rawK + 15u) / 16u) * 16u : rawK;
     uint M        = MODE == 4u ? ((pc.co + 15u) / 16u) * 16u : pc.co;
     uint perBatch = M * K;                         // halfs per batch
@@ -104,15 +102,9 @@ void main()
         uint ci  = k % pc.ci;
         sourceIndex = (m * pc.ci + ci) * 9u + tap;          // source [Co][Ci][kh][kw]
     }
-    else if (MODE == 3u)
-    {
-        uint ci = k / 9u;                        // channel-major k' -> (ci, tap)
-        uint tap = k % 9u;
-        sourceIndex = (m * pc.ci + ci) * 9u + tap;
-    }
     else
     {
-        sourceIndex = batch * pc.co * pc.ci + m * pc.ci + k; // 1x1: batch=0; U: + batch (K=Ci)
+        sourceIndex = batch * pc.co * pc.ci + m * pc.ci + k; // K=Ci
     }
     writeO(index, readI(sourceIndex));
 }

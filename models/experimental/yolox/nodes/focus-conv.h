@@ -55,18 +55,21 @@ private:
 
     uint32_t inputChannels_;
     vai::node::PipelineBinding gemm_;
-    vai::node::PipelineBinding transform_;
-    eva::Buffer transformedWeight_;
     vai::node::ShapeSpec preparedShape_;
     vai::Dtype preparedIDtype_ = vai::Dtype::None;   // the input dtype the pipeline was built for
     Plan plan_;
     bool pipelinePrepared_ = false;
-    bool weightTransformed_ = false;
+
+    // The slot holds focus-conv-transform's fragments, not the checkpoint's rows.
+    bool packed() const
+    {
+        const uint32_t mTiles = CEIL_DIV(config_.outChannels, 16u), kTiles = CEIL_DIV(config_.inChannels * 9u, 16u);
+        return (*this)["weight"].isShapeOf(mTiles, kTiles, 256u);
+    }
 
     vai::node::Workload makeFocusWorkload() const;
     Plan selectPlan(const vai::node::Workload& workload) const;
     void preparePipeline(const vai::node::Workload& workload, const Plan& plan);
-    void transformWeight(const vai::node::Workload& workload);
 };
 
 inline FocusConv::FocusConv(uint32_t inChannels, uint32_t outChannels, uint32_t kernelSize)
@@ -197,14 +200,6 @@ inline void FocusConv::preparePipeline(const vai::node::Workload& workload, cons
             .csStage = { focusConvCMSpv, std::move(specialization) },
             .requiredSubgroupSize = 32u,
         }));
-
-        if (!transform_.pipeline)
-        {
-            transform_ = vai::node::makePipelineBinding(device().createComputePipeline({
-                .csStage = focusConvTransformSpv,
-                .requiredSubgroupSize = 32u,
-            }));
-        }
     }
     else
     {
@@ -243,50 +238,37 @@ inline void FocusConv::prepare()
     VAI_ASSERT(workload.wDtype == vai::Dtype::Fp16 || workload.oDtype != vai::Dtype::Fp16);
     VAI_ASSERT(workload.wDtype == vai::Dtype::Fp16 ||
                workload.iDtype != vai::Dtype::Fp16);   // fp16 activations need fp16 weights
-    VAI_ASSERT(weight.isShapeOf(workload.co, workload.ci, 3u, 3u));
+    VAI_ASSERT(packed() || weight.isShapeOf(workload.co, workload.ci, 3u, 3u));
     VAI_ASSERT((*this)["scale"].dtype() == workload.wDtype && (*this)["scale"].isShapeOf(workload.co));
     VAI_ASSERT((*this)["bias"].dtype() == workload.wDtype && (*this)["bias"].isShapeOf(workload.co));
 
+    if (pipelinePrepared_ && !preparedShape_.matchSpatial(workload))
+        throw std::runtime_error("FocusConv: the image size changed after the first inference");
+
     preparePipeline(workload, selectPlan(workload));
+    if (plan_.cooperativeMatrix && !packed())
+    {
+        const uint32_t mTiles = CEIL_DIV(workload.co, 16u), kTiles = CEIL_DIV(workload.ci * 9u, 16u);
+        const eva::ComputePipeline pipe =
+            device().createComputePipeline({ .csStage = focusConvTransformSpv, .requiredSubgroupSize = 32u });
+        vai::rewriteWeight(
+            *this,
+            vai::Tensor({ mTiles, kTiles, 256u }, vai::Dtype::Fp16),
+            pipe,
+            vai::node::makePushConstants(workload),
+            mTiles * kTiles * 2u);
+    }
     (*this)["out0"] = vai::Tensor({ workload.co, workload.ho, workload.wo }, workload.oDtype);
-}
-
-inline void FocusConv::transformWeight(const vai::node::Workload& workload)
-{
-    if (!plan_.cooperativeMatrix || weightTransformed_)
-        return;
-
-    const uint32_t rawK = workload.ci * 9u;
-    const uint32_t paddedK = ROUNDUP(rawK, 16u);
-    const uint32_t paddedM = ROUNDUP(workload.co, 16u);
-    auto transformCmd = device().newCommandBuffer(eva::queue_compute);
-    transformCmd.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT);
-    const bool recorded = vai::node::ensureWeightTransform(device(),
-                                                           transformCmd,
-                                                           transform_,
-                                                           (*this)["weight"].buffer(),
-                                                           transformedWeight_,
-                                                           vai::node::makePushConstants(workload),
-                                                           size_t(paddedM) * paddedK * sizeof(uint16_t),
-                                                           paddedM * paddedK,
-                                                           weightTransformed_);
-    VAI_ASSERT(recorded);
-    transformCmd.end();
-    device().queue() << transformCmd << eva::waiting;
 }
 
 inline void FocusConv::run(eva::CommandBuffer cmdBuff)
 {
     const vai::node::Workload workload = makeFocusWorkload();
-    transformWeight(workload);
-
     vai::Tensor& output = (*this)["out0"];
-    const eva::Descriptor weight =
-        plan_.cooperativeMatrix ? eva::Descriptor(transformedWeight_) : eva::Descriptor((*this)["weight"].buffer());
     gemm_.descriptorSet.write({
         output.buffer(),
         (*this)["in0"].buffer(),
-        weight,
+        (*this)["weight"].buffer(),
         (*this)["bias"].buffer(),
         (*this)["scale"].buffer(),
     });

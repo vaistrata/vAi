@@ -1,7 +1,7 @@
 /*=============================================================================
  K=3/S=1 non-cooperative implicit-GEMM variant.
  Bindings: O=0, I=1, W=2, BIAS=3, SCALE=4, RESIDUAL=5.
- Dispatch: x=pc.n tiles, y=pc.co tiles, z=pc.batch images.
+ Dispatch: x=pc.n tiles, folded into z past the x limit, y=pc.co tiles, z=pc.batch images.
  Push constants: PushConstants.
 =============================================================================*/
 #version 460
@@ -271,7 +271,7 @@ void runWideFp32(uint Hi, uint Wi, uint Ho, uint Wo, uint Ci, uint Co)
     const uint N = Ho * Wo;
     const uint localId = gl_LocalInvocationID.x;
     const uint mBase = gl_WorkGroupID.y * wgM;
-    const uint nBase = gl_WorkGroupID.x * wgN;
+    const uint nBase = convFoldedX(pc.batch) * wgN;
     const uint nThreadTiles = wgN / 8u;
     const uint threadN = localId % nThreadTiles;
     const uint threadM = localId / nThreadTiles;
@@ -362,7 +362,9 @@ void main()
     const uint threadN = localId % threadsN;
     const uint threadM = localId / threadsN;
     const uint mBase = gl_WorkGroupID.y * wgM;
-    const uint nBase = gl_WorkGroupID.x * wgN;
+    const uint nBase = convFoldedX(pc.batch) * wgN;
+    if (nBase >= N)
+        return;
 
     if (wideFp32Tile)
     {

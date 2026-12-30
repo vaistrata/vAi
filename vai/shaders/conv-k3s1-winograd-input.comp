@@ -5,7 +5,7 @@
   Output: 4×4
  dtypeW selects transform precision; dtypeI selects input storage.
  Bindings: O=0, I=1.
- Dispatch covers pc.ci*Winograd tiles in x, z=pc.batch images.
+ Dispatch covers pc.ci*Winograd tiles in x, folded into y past the x limit, z=pc.batch images.
  Per image, O holds 36 * pc.ci * storage tiles.
  Push constants: PushConstants.
 =============================================================================*/
@@ -285,7 +285,7 @@ void main()
     const uint storageTiles = tileMajor
         ? (numTiles / 16u + (numTiles % 16u != 0u ? 1u : 0u)) * 16u
         : numTiles;
-    uint idx = gl_GlobalInvocationID.x;
+    uint idx = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x) + gl_GlobalInvocationID.x;
     if (idx >= pc.ci * storageTiles)
         return;
 

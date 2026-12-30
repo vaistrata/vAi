@@ -1,7 +1,7 @@
 /*=============================================================================
  General shared-memory tiled implicit-GEMM convolution fallback.
  Bindings: O=0, I=1, W=2, BIAS=3, SCALE=4, RESIDUAL=5.
- Dispatch: x=pc.n tiles, y=pc.co tiles, z=pc.batch images.
+ Dispatch: x=pc.n tiles, folded into z past the x limit, y=pc.co tiles, z=pc.batch images.
  directK1S2 (spec ID 9): x=ceil(ceil(Co/4)*Ho*Wo/wgSize), y=1; each lane
  reuses one K1/S2 input for four output channels. z still selects the image.
  Push constants: PushConstants.
@@ -194,7 +194,9 @@ void main()
     const uint threadN = localId % threadsN;
     const uint threadM = localId / threadsN;
     const uint mBase = gl_WorkGroupID.y * wgM;
-    const uint nBase = gl_WorkGroupID.x * wgN;
+    const uint nBase = convFoldedX(pc.batch) * wgN;
+    if (nBase >= N)
+        return;
 
     vec4 acc[8];
     [[unroll]]

@@ -78,6 +78,33 @@ inline uint32_t outerSize(const std::vector<uint32_t>& shape, size_t innerAxes =
     return n;
 }
 
+// The "weight" slot rewritten once into `packed`, which comes with its shape and takes the slot. The tensor
+// that was there goes back to its pool unless something else holds it. The kernel binds 0 = packed, 1 = it.
+template <typename Constants>
+inline void rewriteWeight(
+    Node& node, Tensor packed, eva::ComputePipeline pipe, const Constants& constants, uint32_t gx, uint32_t gy = 1u)
+{
+    Tensor& weight = node["weight"];
+    // TRANSFER_DST only to match the uploaded weights: the pool reuses a buffer for the same usage alone.
+    packed.bindBuffer(node.bufferPool().requestBuffer(
+        eva::BUFFER_USAGE::STORAGE_BUFFER | eva::BUFFER_USAGE::TRANSFER_DST,
+        eva::MEMORY_PROPERTY::DEVICE_LOCAL,
+        packed.numBytes(),
+        packed.numBytes()));
+    auto set = gVaiDestSetPool(pipe.descSetLayout(0));
+    set.write({ packed.buffer(), weight.buffer() });
+
+    node.prepareCmds()
+        .bindPipeline(pipe)
+        .bindDescSets({ set })
+        .setPushConstants(0, sizeof(constants), &constants)
+        .dispatch(gx, gy, 1u)
+        .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / packed.buffer() / eva::SYNC_SCOPE::COMPUTE_READ);
+
+    // The GPU has yet to read the buffer let go here: the next rewrite or upload into it waits by its barrier.
+    weight = std::move(packed);
+}
+
 // The SM version of an NVIDIA GPU: its CUDA compute capability as major * 10 + minor (RTX 3090: 86,
 // RTX 4090: 89, RTX 5090: 120). Vulkan does not report it, so it comes from the chip family the PCI device
 // ID lies in. 0: another vendor, or an ID outside these families.
