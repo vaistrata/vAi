@@ -115,3 +115,18 @@ The bench warned of a large SD for vAi's prefill at 256 and llama.cpp's prefill 
 |  | llama.cpp | 41,815 ± 637 | 638.4 ± 4.9 |
 
 The bench warned of a large SD for vAi's decode at 128.
+
+#### AMD Strix Point (Radeon 890M, gfx1150)
+
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 26.04.1 LTS | RADV, Mesa 26.3.3 | 2900 MHz | `c2aff25` | v0.8.0 |
+
+| prompt | framework | prefill (t/s) | decode (t/s) |
+|---:|---|---:|---:|
+| 128 | vAi | 7,796 ± 102 | 141.7 ± 1.9 |
+|  | llama.cpp | 6,469 ± 19 | 146.6 ± 2.4 |
+| 256 | vAi | 9,716 ± 65 | 141.5 ± 0.2 |
+|  | llama.cpp | 7,970 ± 15 | 140.0 ± 2.8 |
+| 512 | vAi | 13,587 ± 63 | 134.3 ± 0.2 |
+|  | llama.cpp | 9,338 ± 23 | 135.0 ± 1.1 |

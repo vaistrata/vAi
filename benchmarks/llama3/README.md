@@ -124,6 +124,25 @@ The bench warned of a large SD for llama.cpp's prefill at 256.
 | 2048 | vAi | 9,544 ± 25 | 84.72 ± 0.94 |
 |  | llama.cpp | 4,169 ± 35 | 67.48 ± 0.35 |
 
+#### AMD Strix Point (Radeon 890M, gfx1150)
+
+| OS | Vulkan driver | GPU clock | vAi | llama.cpp |
+|---|---|---|---|---|
+| Ubuntu 26.04.1 LTS | RADV, Mesa 26.3.3 | 2900 MHz | `c2aff25` | v0.8.0 |
+
+| prompt | framework | prefill (t/s) | decode (t/s) |
+|---:|---|---:|---:|
+| 128 | vAi | 1,549 ± 8 | 16.73 ± 0.02 |
+|  | llama.cpp | 1,051 ± 15 | 15.00 ± 1.26 |
+| 256 | vAi | 1,613 ± 11 | 16.68 ± 0.02 |
+|  | llama.cpp | 1,424 ± 30 | 13.50 ± 0.11 |
+| 512 | vAi | 2,043 ± 18 | 15.59 ± 0.27 |
+|  | llama.cpp | 1,571 ± 12 | 13.42 ± 0.10 |
+| 1024 | vAi | 2,258 ± 7 | 15.51 ± 0.29 |
+|  | llama.cpp | 1,567 ± 4 | 13.46 ± 0.15 |
+| 2048 | vAi | 2,278 ± 10 | 15.63 ± 0.33 |
+|  | llama.cpp | 1,547 ± 9 | 13.49 ± 0.31 |
+
 ### Llama 3.2-3B
 
 #### NVIDIA GeForce RTX 5090 (vast.ai)
