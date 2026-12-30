@@ -78,13 +78,14 @@ inline uint32_t outerSize(const std::vector<uint32_t>& shape, size_t innerAxes =
     return n;
 }
 
-// The "weight" slot rewritten once into `packed`, which comes with its shape and takes the slot. The tensor
+// The weight in `slot` rewritten once into `packed`, which comes with its shape and takes the slot. The tensor
 // that was there goes back to its pool unless something else holds it. The kernel binds 0 = packed, 1 = it.
 template <typename Constants>
 inline void rewriteWeight(
-    Node& node, Tensor packed, eva::ComputePipeline pipe, const Constants& constants, uint32_t gx, uint32_t gy = 1u)
+    NodeSlot& slot, Tensor packed, eva::ComputePipeline pipe, const Constants& constants, uint32_t gx, uint32_t gy = 1u)
 {
-    Tensor& weight = node["weight"];
+    const Node& node = slot.parent();
+    Tensor& weight = slot.getValueRef();
     // TRANSFER_DST only to match the uploaded weights: the pool reuses a buffer for the same usage alone.
     packed.bindBuffer(node.bufferPool().requestBuffer(
         eva::BUFFER_USAGE::STORAGE_BUFFER | eva::BUFFER_USAGE::TRANSFER_DST,

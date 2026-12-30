@@ -603,10 +603,13 @@ Tensor& Tensor::downloadToHost()
             bytes, cap);
 
         // The barrier after each node holds back the next shader, not this copy.
-        downloadCmd().begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT)
+        downloadCmd()
+            .begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT)
             .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / eva::SYNC_SCOPE::TRANSFER_SRC)
             .copyBuffer(data_->buffer_.buffer, readback.buffer, byteOffset(), 0, bytes)
-        .end().submit().wait();
+            .end()
+            .submit()
+            .wait();
 
         data_->hostData_.allocate(bytes);
 

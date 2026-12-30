@@ -3179,7 +3179,7 @@ public:
         vai::ResidualOrder residualOrder = vai::ResidualOrder::AfterActivation;
         vai::ActType actType = vai::ActType::None;
         vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
-        bool dynamicInShape = false;           // batch size, height or width may change between inferences
+        bool dynamicInShape = false;            // batch size, height or width may change between inferences
     };
 
     Convolution(Config config);
@@ -4822,7 +4822,8 @@ inline uint64_t convScratchBytes(const ConvPlan& convPlan, const Workload& workl
         if (convPlan.algorithm() != ConvAlgorithm::Winograd)
             return 0u;
         const uint64_t tiles = uint64_t(CEIL_DIV(workload.ho, 4u)) * CEIL_DIV(workload.wo, 4u);
-        const uint64_t channelBytes = 36u * workload.batch * (tiles + 16u);   // winV may hold a few padding tiles
+        const uint64_t channelBytes =
+            uint64_t(36u) * workload.batch * (tiles + 16u);   // winV may hold a few padding tiles
         const uint64_t transformed =
             channelBytes * std::max(workload.ci, workload.co) * (workload.wDtype == Dtype::Fp32 ? 4u : 2u);
         const uint64_t split = convPlan.k3s1.splitK > 1u ? channelBytes * workload.co * convPlan.k3s1.splitK * 4u : 0u;
@@ -6988,7 +6989,7 @@ inline void Convolution::settleWeight(const Workload& workload)
         break;
     case WeightLayout::Fragments:
         rewriteWeight(
-            *this,
+            slot("weight"),
             Tensor({ mTiles, kTiles, 256u }, Dtype::Fp16),
             cmTransformPipeline(pipelinePool(), 4u, 32u),
             constants,
@@ -6996,7 +6997,7 @@ inline void Convolution::settleWeight(const Workload& workload)
         break;
     case WeightLayout::TapFragments:
         rewriteWeight(
-            *this,
+            slot("weight"),
             Tensor({ mTiles, 9u, CEIL_DIV(Ci, 16u), 256u }, Dtype::Fp16),
             cmTransformPipeline(pipelinePool(), 2u, 32u),
             constants,
@@ -7007,14 +7008,14 @@ inline void Convolution::settleWeight(const Workload& workload)
         const bool amdCM = plan_.useCM && plan_.vendorId == eva::VENDOR_ID::AMD;
         const uint32_t sgSize = plan_.useCM ? plan_.k3s1.sgSize : plan_.requiredSubgroupSize;
         rewriteWeight(
-            *this,
+            slot("weight"),
             Tensor({ 36u, Co, Ci }, plan_.wDtype),
             winogradFilterTransformPipeline(pipelinePool(), plan_.wDtype, amdCM && plan_.k3s1.reorder, sgSize),
             constants,
             CEIL_DIV(Co * Ci, 256u));
         if (plan_.useCM && !amdCM)   // NVIDIA's shader reads fragments of the result above
             rewriteWeight(
-                *this,
+                slot("weight"),
                 Tensor({ 36u, Co, Ci }, Dtype::Fp16),
                 cmTransformPipeline(pipelinePool(), 1u, 32u),
                 constants,
@@ -7023,7 +7024,7 @@ inline void Convolution::settleWeight(const Workload& workload)
     }
     case WeightLayout::Direct:
         rewriteWeight(
-            *this,
+            slot("weight"),
             Tensor({ K, Co }, Dtype::Fp32),
             convK7S2DirectWeightPipeline(pipelinePool(), workload.wDtype),
             constants,
@@ -7368,10 +7369,8 @@ inline void Convolution::runK3S2(eva::CommandBuffer cmdBuff, const Workload& wor
     if (plan.split() && !plan_.useCM)
         VAI_ASSERT(plan.splitK == 4u || plan.splitK == 8u || plan.splitK == 16u);
 
-    PipelineBinding& dispatchPipeline = workload.wDtype == Dtype::Fp16 &&
-            !plan_.useCM && plan.split()
-        ? tiled.split
-        : tiled.main;
+    PipelineBinding& dispatchPipeline =
+        workload.wDtype == Dtype::Fp16 && !plan_.useCM && plan.split() ? tiled.split : tiled.main;
     Tensor* partialOutput = plan.split()
         ? &(*this)["split"] : nullptr;
     const eva::Descriptor dispatchOutput = partialOutput != nullptr ? partialOutput->buffer()

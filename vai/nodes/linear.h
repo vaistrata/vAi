@@ -3254,7 +3254,7 @@ inline void Linear::packWeightIntel()
     const uint32_t groups = CEIL_DIV(total, 256u), maxX = device().maxComputeWorkGroupCount()[0];
     const uint32_t gy = CEIL_DIV(groups, maxX), gx = CEIL_DIV(groups, gy);
     const uint32_t constants[] = { N, K, total };
-    rewriteWeight(*this, std::move(packed), pipe, constants, gx, gy);
+    rewriteWeight(slot("weight"), std::move(packed), pipe, constants, gx, gy);
 }
 
 // The layout the "weight" slot holds, by its shape (see WeightLayout).
@@ -3303,7 +3303,7 @@ inline void Linear::packWeightAmd(WeightLayout target)
         "linear-preshuffle",
         { eva::constant_id<0>(target), eva::constant_id<SPEC_ID_DTYPE_W>((*this)["weight"].dtype()) });
     const uint32_t constants[] = { N, K, kb };
-    rewriteWeight(*this, Tensor(shape, Dtype::Fp16), pipe, constants, gx, gy);
+    rewriteWeight(slot("weight"), Tensor(shape, Dtype::Fp16), pipe, constants, gx, gy);
 }
 
 inline bool Linear::packableAmd() const
@@ -3342,7 +3342,7 @@ inline void Linear::packWeightXe3(WeightLayout target)
     const uint32_t groups = CEIL_DIV(K * (ldn / 2u), 256u), maxX = device().maxComputeWorkGroupCount()[0];
     const uint32_t gy = CEIL_DIV(groups, maxX), gx = CEIL_DIV(groups, gy);
     const uint32_t constants[] = { N, K, ldn };
-    rewriteWeight(*this, Tensor({ 1u, K, ldn }, (*this)["weight"].dtype()), pipe, constants, gx, gy);
+    rewriteWeight(slot("weight"), Tensor({ 1u, K, ldn }, (*this)["weight"].dtype()), pipe, constants, gx, gy);
 }
 
 // The epilogue's constants (common/linear-store.h) for a kernel whose store
@@ -3385,7 +3385,7 @@ inline void Linear::permuteGluRows(uint32_t G)
     const uint32_t groups = CEIL_DIV(units, 256u), maxX = device().maxComputeWorkGroupCount()[0];
     const uint32_t gy = CEIL_DIV(groups, maxX), gx = CEIL_DIV(groups, gy);
     const uint32_t constants[] = { N, K, G };
-    rewriteWeight(*this, std::move(permuted), pipe, constants, gx, gy);
+    rewriteWeight(slot("weight"), std::move(permuted), pipe, constants, gx, gy);
 }
 
 // Puts the "weight" slot into `layout`, the one linear-cm-xe3 reads. The Rows

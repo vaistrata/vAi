@@ -387,7 +387,7 @@ class NeuralNet
     void recordCommands(const TensorRefDict& outputs);
 
     eva::CommandBuffer prepareCmds() const;
-    
+
     void submitPrepareCmds();
 
 public:

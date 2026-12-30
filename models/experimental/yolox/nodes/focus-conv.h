@@ -252,7 +252,7 @@ inline void FocusConv::prepare()
         const eva::ComputePipeline pipe =
             device().createComputePipeline({ .csStage = focusConvTransformSpv, .requiredSubgroupSize = 32u });
         vai::rewriteWeight(
-            *this,
+            slot("weight"),
             vai::Tensor({ mTiles, kTiles, 256u }, vai::Dtype::Fp16),
             pipe,
             vai::node::makePushConstants(workload),

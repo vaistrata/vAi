@@ -61,9 +61,7 @@ TensorUploader::TensorUploader(eva::Device& device, Config config)
         .reqMemProps = eva::MEMORY_PROPERTY::HOST_VISIBLE | eva::MEMORY_PROPERTY::HOST_COHERENT
     });
 
-    uploadCmds_ = device_.newCommandBuffer(
-        eva::queue_compute,
-        eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
+    uploadCmds_ = device_.newCommandBuffer(eva::queue_compute, eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
 
     // Keep the staging buffer mapped for the uploader lifetime.
     mappedPtr_ = uploadBuffer_.map();
@@ -112,9 +110,7 @@ void TensorUploader::upload(const void* hostData, size_t byteSize, vai::PooledBu
             uploadCmds_.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT)
                 .barrier(eva::PIPELINE_STAGE::COMPUTE_SHADER / eva::PIPELINE_STAGE::TRANSFER);
 
-        uploadCmds_.copyBuffer(
-            uploadBuffer_(currentOffset_, copySize),
-            dstBuffer.buffer(dstOffset, copySize));
+        uploadCmds_.copyBuffer(uploadBuffer_(currentOffset_, copySize), dstBuffer.buffer(dstOffset, copySize));
 
         currentOffset_ += detail::alignUp(copySize, config_.alignment);
         srcPtr += copySize;
@@ -170,18 +166,12 @@ NeuralNet::NeuralNet(const NeuralNetConfig& config)
     else
         pipelinePool_ = std::make_shared<vai::PipelinePool>(device_);
 
-    graphCmds_ = device_.newCommandBuffer(
-        eva::queue_compute,
-        eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
-    
-    prepareCmds_ = device_.newCommandBuffer(
-        eva::queue_compute, 
-        eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
+    graphCmds_ = device_.newCommandBuffer(eva::queue_compute, eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
+
+    prepareCmds_ = device_.newCommandBuffer(eva::queue_compute, eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
 
     for (auto& inputCmd : inputCmds_)
-        inputCmd = device_.newCommandBuffer(
-            eva::queue_compute,
-            eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
+        inputCmd = device_.newCommandBuffer(eva::queue_compute, eva::COMMAND_POOL_CREATE::RESET_COMMAND_BUFFER);
 
     timeline_ = device_.createTimelineSemaphore();
 
@@ -486,7 +476,7 @@ void NeuralNet::recordCommands(const TensorRefDict& outputs)
         if (controller_->hasNeedsFed(nodeIdx))
             node->prepare();
     }
-    
+
     submitPrepareCmds();   // the GPU starts on this while the CPU records the graph
 
     // Every wire that shares a net output's result borrows the caller's buffer with it.

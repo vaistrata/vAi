@@ -378,7 +378,7 @@ inline void Focus::prepare()
         const eva::ComputePipeline pipe = pipelinePool().request(
             EXPERIMENTAL_YOLOX_SHADER_OUTPUT_DIR, "focus-transform", {}, { .requiredSubgroupSize = 32u });
         vai::rewriteWeight(
-            *this,
+            slot("weight"),
             vai::Tensor({ mTiles, kTiles, 256u }, vai::Dtype::Fp16),
             pipe,
             vai::node::makePushConstants(workload),
