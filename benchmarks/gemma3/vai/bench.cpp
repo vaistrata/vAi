@@ -1,12 +1,11 @@
-#include "net.h"
-#include "google-weights.h"
+#include "models/production/gemma3/net.h"
+#include "models/production/gemma3/google-weights.h"
 #include "vai/utils/tokenizer.h"
 #include "eva-runtime.h"
 #include "bench-inputs.h"
 #include "bench-utils.h"
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -48,7 +47,6 @@ int main(int argc, char** argv)
     constexpr int nWarmPre = 1;   // untimed prefills per length after the decode warm-up
     constexpr int nWarmGen = 8;   // untimed decode steps per length
     constexpr int nCtx = 4096;    // = the llama.cpp bench's n_ctx
-    constexpr uint32_t seed = 42;
 
     // N takes the first N tokens of llmParagraph in bench-inputs.h.
     bool showText = false;
@@ -101,9 +99,6 @@ int main(int argc, char** argv)
     eva::Device device = getVaiDevice();
     printf("device: vendorID 0x%04x, deviceID 0x%04x\n", device.vendorID(), device.deviceID());
 
-    // TopKSampling draws via std::rand() each forward
-    srand(seed);
-
     // Load model
     auto modelCfg = *size;
     printf("model: gemma3 %s\n", modelCfg.variant);
@@ -112,6 +107,7 @@ int main(int argc, char** argv)
     gemma3::Net net({
         .device = device,
         .wDefaultDtype = Dtype::Fp16,
+        .oDefaultDtype = Dtype::Fp32,   // llama.cpp keeps its activations in F32
     }, modelCfg, {
         .maxRuntimeContext = nCtx,
         .prefillChunk = nCtx,   // the whole prompt in one forward, as llama.cpp's n_ubatch = n_ctx

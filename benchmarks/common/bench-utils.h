@@ -119,7 +119,7 @@ inline Stats stats(const std::vector<double>& v)
 }
 
 
-// A row whose SD exceeds this share of its mean is flagged: a sample ran slow, from a
+// A row whose SD exceeds this share of its mean may be unstable: a sample ran slow, from a
 // clock or power state change or another process on the GPU, so the mean is not the
 // GPU's steady rate.
 inline constexpr double spreadLimit = 0.10;
@@ -263,7 +263,7 @@ inline void printLLMRow(
     auto flag = [](const char* phase, const Stats& s) {
         if (s.sd > llmSpreadLimit * s.mean)
             printf(
-                "          warning: %s SD is %.0f%% of the mean; a sample ran slow, rerun this row\n",
+                "          warning: %s SD is %.0f%% of the mean; the result may be unstable\n",
                 phase,
                 100.0 * s.sd / s.mean);
     };
@@ -320,8 +320,7 @@ inline void printVLARow(
     }
     printf(" %12s  %-18s  %9.2f ± %-6.2f  %9.2f  %9s  %s\n", prompt, framework, s.mean, s.sd, minMs, error, outside);
     if (s.sd > spreadLimit * s.mean)
-        printf(
-            "          warning: SD is %.0f%% of the mean; a sample ran slow, rerun this row\n", 100.0 * s.sd / s.mean);
+        printf("          warning: SD is %.0f%% of the mean; the result may be unstable\n", 100.0 * s.sd / s.mean);
     fflush(stdout);
 }
 
