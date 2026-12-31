@@ -14,4 +14,10 @@ uint convImageZ(uint batch)
     return gl_WorkGroupID.z % (gl_NumWorkGroups.z / batch);
 }
 
+// The x of a dispatch whose workgroups past the device's x limit fold into z.
+uint convFoldedX(uint batch)
+{
+    return convImageZ(batch) * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+}
+
 #endif // VAI_COMMON_CONV_BATCH_H

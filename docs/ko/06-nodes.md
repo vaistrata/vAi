@@ -423,12 +423,16 @@ Off, every input is required, so a recording that cannot supply one drops this n
 | `residualOrder` | `vai::ResidualOrder` | `vai::ResidualOrder::AfterActivation` |  |
 | `actType` | `vai::ActType` | `vai::ActType::None` |  |
 | `oDtype` | `vai::Dtype` | `vai::Dtype::None` | None: the net's oDefaultDtype |
+| `dynamicInShape` | `bool` | `false` | batch size, height or width may change between inferences |
 
 **동작 및 제약**
 
 The "scale" and "bias" slots always exist; each applies only when the weight
 loader filled it. Odd kernels use symmetric same-padding, so each spatial
 output size is ceil(inputSize / stride).
+The first inference fixes the batch size, height and width used to choose
+the kernel and weight layout. Set dynamicInShape to use a general kernel
+when any of these dimensions can change. Channels stay fixed.
 The "residual" input (input dtype) applies when wired, added after the activation
 or, with ResidualOrder::BeforeActivation, before it.
 The axes ahead of Ci are a batch of images. The plan is one image's; every

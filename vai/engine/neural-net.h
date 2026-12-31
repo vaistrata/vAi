@@ -65,7 +65,7 @@ private:
 
     eva::Buffer uploadBuffer_;
     uint8_t* mappedPtr_ = nullptr;
-    eva::CommandBuffer cmdBuffer_;
+    eva::CommandBuffer uploadCmds_;
 
     size_t currentOffset_ = 0;
     bool hasPendingCopies_ = false;
@@ -213,6 +213,7 @@ public:
     vai::Dtype oDefaultDtype() const;
     PipelinePool& pipelinePool() const;
     BufferPool& bufferPool() const;
+    eva::CommandBuffer prepareCmds() const;
 
     const std::string& getProfileTag() const;
 
@@ -345,9 +346,11 @@ class NeuralNet
 
     thread_local inline static NeuralNet* currentNet_ = nullptr;
     eva::Device device_;
-    eva::CommandBuffer cmdBuffer_;
+    eva::CommandBuffer graphCmds_;
+    mutable eva::CommandBuffer prepareCmds_;   // the rewrites of one recording
+    mutable bool prepareCmdsOpen_ = false;
 
-    std::array<eva::CommandBuffer, detail::kInputUploadRing> uploadCmds_;
+    std::array<eva::CommandBuffer, detail::kInputUploadRing> inputCmds_;
     std::map<uint64_t, std::vector<PooledBuffer>> pendingStaging_;
 
     NeuralNetConfig config_;
@@ -382,6 +385,10 @@ class NeuralNet
     void prepareOutputs(const TensorRefDict& outputs);
 
     void recordCommands(const TensorRefDict& outputs);
+
+    eva::CommandBuffer prepareCmds() const;
+
+    void submitPrepareCmds();
 
 public:
     static NeuralNet* current() { return currentNet_; }
@@ -482,7 +489,7 @@ public:
             needToRerecordCommands_ = false;
         }
 
-        device_.queue() << cmdBuffer_ / timeline_(++submitCount_);
+        device_.queue() << graphCmds_ / timeline_(++submitCount_);
 
         for (auto& [name, node] : outputs_)
             if (node.cachedOutput_.validShape())
@@ -502,6 +509,11 @@ inline PipelinePool& Node::pipelinePool() const { return ownedNet_->pipelinePool
 inline BufferPool& Node::bufferPool() const
 {
     return ownedNet_->bufferPool();
+}
+
+inline eva::CommandBuffer Node::prepareCmds() const
+{
+    return ownedNet_->prepareCmds();
 }
 
 inline const std::string& Node::getProfileTag() const { return ownedNet_->profileTagOf(this); }

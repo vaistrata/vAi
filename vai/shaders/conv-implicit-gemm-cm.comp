@@ -2,7 +2,7 @@
  General FP16 cooperative-matrix implicit-GEMM convolution.
  A/B operands are FP16. dtypeAcc selects FP16 (0) or FP32 (1) accumulation.
  Bindings: O=0, I=1, W=2, BIAS=3, SCALE=4, RESIDUAL=5.
- Dispatch: x/y are plan-selected pc.n/pc.co tiles, z=pc.batch images.
+ Dispatch: x/y are plan-selected pc.n/pc.co tiles, x folded into z past its limit, z=pc.batch images.
  Push constants: PushConstants.
 =============================================================================*/
 #version 460
@@ -152,7 +152,10 @@ void main()
     const uint subgroupM = subgroup / sgCountN;
     const uint subgroupN = subgroup - subgroupM * sgCountN;
     const uint m0 = gl_WorkGroupID.y * wgM + subgroupM * sgM;
-    const uint n0 = gl_WorkGroupID.x * wgN + subgroupN * sgN;
+    const uint nBase = convFoldedX(pc.batch) * wgN;
+    if (nBase >= N)
+        return;
+    const uint n0 = nBase + subgroupN * sgN;
     const uint mTile = m0 / 16u;
 
     if (dtypeAcc == DTYPE_F32)
@@ -160,7 +163,7 @@ void main()
         acc16 acc = acc16(float16_t(0.0));
         for (uint panelBase = 0u; panelBase < paddedK; panelBase += panelK)
         {
-            fillB(panelBase, rawK, N, Hi, Wi, Wo, Ci, gl_WorkGroupID.x * wgN);
+            fillB(panelBase, rawK, N, Hi, Wi, Wo, Ci, nBase);
             barrier();
             for (uint kLocal = 0u; kLocal < panelK; kLocal += 16u)
             {
@@ -187,7 +190,7 @@ void main()
         acc32 acc = acc32(0.0);
         for (uint panelBase = 0u; panelBase < paddedK; panelBase += panelK)
         {
-            fillB(panelBase, rawK, N, Hi, Wi, Wo, Ci, gl_WorkGroupID.x * wgN);
+            fillB(panelBase, rawK, N, Hi, Wi, Wo, Ci, nBase);
             barrier();
             for (uint kLocal = 0u; kLocal < panelK; kLocal += 16u)
             {

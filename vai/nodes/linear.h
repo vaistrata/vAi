@@ -413,9 +413,8 @@ private:
     // layout off its shape.
     WeightLayout weightLayoutXe3() const;
     void repackWeightXe3(WeightLayout layout);
-    // `source` (Rows) rewritten into `target` by linear-pack-xe3, in a buffer
-    // from the net's pool.
-    Tensor packWeightXe3(const Tensor& source, WeightLayout target);
+    // The Rows in the slot rewritten into `target` by linear-pack-xe3.
+    void packWeightXe3(WeightLayout target);
 
     // The reduce pass runs when K is split and/or bias / activation / scale / shift
     // / the GLU is requested, unless the kernel's store did the epilogue
@@ -484,9 +483,8 @@ private:
     WeightLayout weightLayoutAmd() const;
     bool packableAmd() const;   // the slot is Rows that settleWeightAmd may still pack
     WeightLayout settleWeightAmd(WeightLayout wanted);
-    // `source` (fp16 Rows) rewritten into `target` by linear-preshuffle, in a
-    // buffer from the net's pool.
-    Tensor packWeightAmd(const Tensor& source, WeightLayout target);
+    // The fp16 Rows in the slot rewritten into `target` by linear-preshuffle.
+    void packWeightAmd(WeightLayout target);
 
     bool amd_ = false;     // an AMD device, set by prepare()
     bool intel_ = false;   // the Intel tile path (useIntelTile), set by prepare()
@@ -3239,42 +3237,24 @@ inline bool Linear::weightPackedIntel() const
 }
 
 // W [N, K] -> W'[n / 32, k / 2, n % 16, (k % 2) * 2 + (n % 32) / 16]
-// (linear-pack-intel), into a buffer from the net's pool that the slot then
-// holds: the [N, K] tensor goes back to the pool, where the next weight of its
-// size can take it, unless something else still holds it.
+// (linear-pack-intel).
 inline void Linear::packWeightIntel()
 {
     const uint32_t N = config_.outDim, K = config_.inDim;
     Tensor& wTen = (*this)["weight"];
     Tensor packed({ CEIL_DIV(N, 32u), CEIL_DIV(K, 2u), 64u }, wTen.dtype());
-    packed.bindBuffer(bufferPool().requestBuffer(eva::BUFFER_USAGE::STORAGE_BUFFER | eva::BUFFER_USAGE::TRANSFER_DST,
-                                                 eva::MEMORY_PROPERTY::DEVICE_LOCAL,
-                                                 packed.numBytes(),
-                                                 packed.numBytes()));
 
     // clang-format off
     eva::ComputePipeline pipe = pipelinePool().request("linear-pack-intel", {
         eva::constant_id<SPEC_ID_DTYPE_W>(wTen.dtype())   // dtypeW
     });
     // clang-format on
-    eva::DescriptorSet descSet = gVaiDestSetPool(pipe.descSetLayout(0));
-    descSet.write({ packed.buffer(), wTen.buffer() });   // 0 = W', 1 = W
 
     const uint32_t total = packed.numElements();
     const uint32_t groups = CEIL_DIV(total, 256u), maxX = device().maxComputeWorkGroupCount()[0];
     const uint32_t gy = CEIL_DIV(groups, maxX), gx = CEIL_DIV(groups, gy);
     const uint32_t constants[] = { N, K, total };
-
-    auto cmd = device().newCommandBuffer(eva::queue_compute);
-    cmd.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT)
-        .bindPipeline(pipe)
-        .bindDescSets({ descSet })
-        .setPushConstants(0, sizeof(constants), constants)
-        .dispatch(gx, gy, 1)
-        .end();
-    device().queue() << cmd << eva::waiting;
-
-    (*this)["weight"] = packed;
+    rewriteWeight(slot("weight"), std::move(packed), pipe, constants, gx, gy);
 }
 
 // The layout the "weight" slot holds, by its shape (see WeightLayout).
@@ -3294,8 +3274,7 @@ inline Linear::WeightLayout Linear::weightLayoutAmd() const
 
 // linear-preshuffle: one workgroup per 16x16 block of W (64x64 for Kn), over
 // (gx, gy) = (K blocks, N blocks); PermuteN lays 8 blocks out per 128 channels.
-// Run once and waited for, like packWeightIntel.
-inline Tensor Linear::packWeightAmd(const Tensor& source, WeightLayout target)
+inline void Linear::packWeightAmd(WeightLayout target)
 {
     const uint32_t N = config_.outDim, K = config_.inDim;
     const uint32_t kb = CEIL_DIV(K, 16u);
@@ -3320,28 +3299,11 @@ inline Tensor Linear::packWeightAmd(const Tensor& source, WeightLayout target)
         shape = { K, N, 1u };
         break;
     }
-    Tensor packed(shape, Dtype::Fp16);
-    packed.bindBuffer(bufferPool().requestBuffer(
-        eva::BUFFER_USAGE::STORAGE_BUFFER | eva::BUFFER_USAGE::TRANSFER_DST,
-        eva::MEMORY_PROPERTY::DEVICE_LOCAL,
-        packed.numBytes(),
-        packed.numBytes()));
-    const auto destination = packed.buffer();
     auto pipe = pipelinePool().request(
-        "linear-preshuffle", { eva::constant_id<0>(target), eva::constant_id<SPEC_ID_DTYPE_W>(source.dtype()) });
-    auto set = gVaiDestSetPool(pipe.descSetLayout(0));
-    set.write({ destination, source.buffer() });
+        "linear-preshuffle",
+        { eva::constant_id<0>(target), eva::constant_id<SPEC_ID_DTYPE_W>((*this)["weight"].dtype()) });
     const uint32_t constants[] = { N, K, kb };
-    auto cmd = device().newCommandBuffer(eva::queue_compute);
-    cmd.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT)
-        .bindPipeline(pipe)
-        .bindDescSets({ set })
-        .setPushConstants(0, sizeof(constants), constants)
-        .dispatch(gx, gy, 1u)
-        .barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / destination / eva::SYNC_SCOPE::COMPUTE_READ)
-        .end();
-    device().queue() << cmd << eva::waiting;
-    return packed;
+    rewriteWeight(slot("weight"), Tensor(shape, Dtype::Fp16), pipe, constants, gx, gy);
 }
 
 inline bool Linear::packableAmd() const
@@ -3354,8 +3316,7 @@ inline Linear::WeightLayout Linear::settleWeightAmd(WeightLayout wanted)
 {
     if (wanted == WeightLayout::Rows || !packableAmd())
         return weightLayoutAmd();
-    Tensor& weight = (*this)["weight"];
-    weight = packWeightAmd(weight, wanted);
+    packWeightAmd(wanted);
     return wanted;
 }
 
@@ -3371,35 +3332,17 @@ inline Linear::WeightLayout Linear::weightLayoutXe3() const
 }
 
 // linear-pack-xe3: W [N, K] -> W'[K, ldn], one invocation per fp16 pair of W'
-// (a GLU's rows come already interleaved, permuteGluRows). Run once and waited
-// for, like packWeightIntel.
-inline Tensor Linear::packWeightXe3(const Tensor& source, WeightLayout target)
+// (a GLU's rows come already interleaved, permuteGluRows).
+inline void Linear::packWeightXe3(WeightLayout target)
 {
     VAI_ASSERT(target == WeightLayout::KnPitch32);
     const uint32_t N = config_.outDim, K = config_.inDim, ldn = xe3WeightPitch(N);
-    Tensor packed({ 1u, K, ldn }, source.dtype());
-    packed.bindBuffer(bufferPool().requestBuffer(
-        eva::BUFFER_USAGE::STORAGE_BUFFER | eva::BUFFER_USAGE::TRANSFER_DST,
-        eva::MEMORY_PROPERTY::DEVICE_LOCAL,
-        packed.numBytes(),
-        packed.numBytes()));
-    const auto destination = packed.buffer();
     auto pipe = pipelinePool().request("linear-pack-xe3", {});
-    auto set = gVaiDestSetPool(pipe.descSetLayout(0));
-    set.write({ destination, source.buffer() });   // 0 = W', 1 = W
 
     const uint32_t groups = CEIL_DIV(K * (ldn / 2u), 256u), maxX = device().maxComputeWorkGroupCount()[0];
     const uint32_t gy = CEIL_DIV(groups, maxX), gx = CEIL_DIV(groups, gy);
     const uint32_t constants[] = { N, K, ldn };
-    auto cmd = device().newCommandBuffer(eva::queue_compute);
-    cmd.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT)
-        .bindPipeline(pipe)
-        .bindDescSets({ set })
-        .setPushConstants(0, sizeof(constants), constants)
-        .dispatch(gx, gy, 1u)
-        .end();
-    device().queue() << cmd << eva::waiting;
-    return packed;
+    rewriteWeight(slot("weight"), Tensor({ 1u, K, ldn }, (*this)["weight"].dtype()), pipe, constants, gx, gy);
 }
 
 // The epilogue's constants (common/linear-store.h) for a kernel whose store
@@ -3423,8 +3366,7 @@ inline void Linear::addStoreConstants(
 }
 
 // linear-glu-rows: the GLU's [gate; up] rows into blocks of gluBlockFor() gate
-// rows then as many up rows (see gluBlock_), in a buffer from the net's pool
-// that the slot then holds. Run once, before any packing, and waited for.
+// rows then as many up rows (see gluBlock_). Run once, before any packing.
 inline void Linear::permuteGluRows(uint32_t G)
 {
     Tensor& weight = (*this)["weight"];
@@ -3434,14 +3376,7 @@ inline void Linear::permuteGluRows(uint32_t G)
     // a quantized W stays [N, K].
     const bool pairShape = amd_ && !isQuantized(weight.dtype());
     Tensor permuted(pairShape ? std::vector{ N / 2u, 2u, K } : weight.shape(), weight.dtype());
-    permuted.bindBuffer(bufferPool().requestBuffer(
-        eva::BUFFER_USAGE::STORAGE_BUFFER | eva::BUFFER_USAGE::TRANSFER_DST,
-        eva::MEMORY_PROPERTY::DEVICE_LOCAL,
-        permuted.numBytes(),
-        permuted.numBytes()));
     auto pipe = pipelinePool().request("linear-glu-rows", { eva::constant_id<SPEC_ID_DTYPE_W>(weight.dtype()) });
-    auto set = gVaiDestSetPool(pipe.descSetLayout(0));
-    set.write({ permuted.buffer(), weight.buffer() });   // 0 = W', 1 = W
 
     // One invocation per element; for a quantized W, per word of quants and per scale.
     const Dtype wDtype = weight.dtype();
@@ -3450,15 +3385,7 @@ inline void Linear::permuteGluRows(uint32_t G)
     const uint32_t groups = CEIL_DIV(units, 256u), maxX = device().maxComputeWorkGroupCount()[0];
     const uint32_t gy = CEIL_DIV(groups, maxX), gx = CEIL_DIV(groups, gy);
     const uint32_t constants[] = { N, K, G };
-    auto cmd = device().newCommandBuffer(eva::queue_compute);
-    cmd.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT)
-        .bindPipeline(pipe)
-        .bindDescSets({ set })
-        .setPushConstants(0, sizeof(constants), constants)
-        .dispatch(gx, gy, 1u)
-        .end();
-    device().queue() << cmd << eva::waiting;
-    weight = std::move(permuted);
+    rewriteWeight(slot("weight"), std::move(permuted), pipe, constants, gx, gy);
 }
 
 // Puts the "weight" slot into `layout`, the one linear-cm-xe3 reads. The Rows
@@ -3468,8 +3395,7 @@ inline void Linear::repackWeightXe3(WeightLayout layout)
     VAI_ASSERT(layout == WeightLayout::KnPitch32);
     if (weightLayoutXe3() == layout)
         return;
-    Tensor& weight = (*this)["weight"];
-    weight = packWeightXe3(weight, layout);
+    packWeightXe3(layout);
 }
 
 inline void Linear::prepare()

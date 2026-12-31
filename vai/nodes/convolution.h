@@ -306,6 +306,13 @@ inline PipelineBinding makePipelineBinding(eva::ComputePipeline pipeline)
     return {pipeline, gVaiDestSetPool(pipeline.descSetLayout(0))};
 }
 
+// { x, folds }: workgroups past the device's x limit fold into another axis. The shader re-linearizes them.
+inline std::array<uint32_t, 2> foldGroupCount(const eva::Device& device, uint32_t groups)
+{
+    const uint32_t folds = std::max(1u, CEIL_DIV(groups, device.maxComputeWorkGroupCount()[0]));
+    return { CEIL_DIV(groups, folds), folds };
+}
+
 // groupCountZ is one image's; the images stack on z, outermost.
 inline void recordDispatch(
     eva::CommandBuffer cmdBuff,
@@ -349,43 +356,13 @@ inline AffineBindings convAffineBindings(Node& node, bool hasBias, bool hasScale
     return {bias, scale};
 }
 
-inline bool ensureWeightTransform(
-    eva::Device device,
-    eva::CommandBuffer cmdBuff,
-    PipelineBinding& binding,
-    const eva::BufferRange& srcWeight,
-    eva::Buffer& transformedWeight,
-    const PushConstants& constants,
-    size_t byteSize,
-    uint32_t workItems,
-    bool& transformed)
-{
-    if (transformed)
-        return false;
-
-    transformedWeight = device.createBuffer({
-        .size = byteSize,
-        .usage = eva::BUFFER_USAGE::STORAGE_BUFFER,
-        .reqMemProps = eva::MEMORY_PROPERTY::DEVICE_LOCAL,
-    });
-    binding.descriptorSet.write({transformedWeight, srcWeight});
-    cmdBuff.bindPipeline(binding.pipeline)
-        .bindDescSets({binding.descriptorSet})
-        .setPushConstants(0, sizeof(constants), &constants)
-        .dispatch2(workItems)
-        .barrier(
-            eva::SYNC_SCOPE::COMPUTE_WRITE / transformedWeight /
-            eva::SYNC_SCOPE::COMPUTE_READ);
-    transformed = true;
-    return true;
-}
-
 // Waits on the partial buffer, then reduces the split-K partials into the
 // output, workItems per image. The caller keeps its own barrier on the reduce output, whose
 // placement differs per path.
-inline void recordConvSplitKReduce(eva::CommandBuffer cmdBuff, PipelineBinding& reduce, const eva::Descriptor& output,
-                                   Tensor& partial, const AffineBindings& affine, const eva::Descriptor& residual,
-                                   const PushConstants& reduceConstants, uint32_t workItems)
+inline void recordConvSplitKReduce(
+    eva::CommandBuffer cmdBuff, const eva::Device& device, PipelineBinding& reduce, const eva::Descriptor& output,
+    Tensor& partial, const AffineBindings& affine, const eva::Descriptor& residual,
+    const PushConstants& reduceConstants, uint32_t workItems)
 {
     cmdBuff.barrier(
         eva::SYNC_SCOPE::COMPUTE_WRITE / partial.buffer() /
@@ -397,10 +374,8 @@ inline void recordConvSplitKReduce(eva::CommandBuffer cmdBuff, PipelineBinding& 
         affine.scale,
         residual,
     });
-    cmdBuff.bindPipeline(reduce.pipeline)
-        .bindDescSets({ reduce.descriptorSet })
-        .setPushConstants(0, sizeof(reduceConstants), &reduceConstants)
-        .dispatch2(workItems, 1u, reduceConstants.batch);
+    const auto [gx, gy] = foldGroupCount(device, CEIL_DIV(workItems, 256u));
+    recordDispatch(cmdBuff, reduce, reduceConstants, gx, gy);
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -3183,6 +3158,9 @@ inline const K7S2ExactRule* findK7S2ExactRule(const eva::Device& device, const W
   The "scale" and "bias" slots always exist; each applies only when the weight
   loader filled it. Odd kernels use symmetric same-padding, so each spatial
   output size is ceil(inputSize / stride).
+  The first inference fixes the batch size, height and width used to choose
+  the kernel and weight layout. Set dynamicInShape to use a general kernel
+  when any of these dimensions can change. Channels stay fixed.
   The "residual" input (input dtype) applies when wired, added after the activation
   or, with ResidualOrder::BeforeActivation, before it.
   The axes ahead of Ci are a batch of images. The plan is one image's; every
@@ -3201,6 +3179,7 @@ public:
         vai::ResidualOrder residualOrder = vai::ResidualOrder::AfterActivation;
         vai::ActType actType = vai::ActType::None;
         vai::Dtype oDtype = vai::Dtype::None;   // None: the net's oDefaultDtype
+        bool dynamicInShape = false;            // batch size, height or width may change between inferences
     };
 
     Convolution(Config config);
@@ -3223,22 +3202,21 @@ private:
     void prepareK3S2(const Workload& workload);
     void prepareImplicit(const Workload& workload);
     void prepareTensorStorage(const Workload& workload);
-    bool hasPendingWeightTransforms() const;
-    bool recordK3S1WeightTransforms(eva::CommandBuffer cmdBuff, const Workload& workload);
-    bool recordK1S1WeightTransform(eva::CommandBuffer cmdBuff, const Workload& workload);
-    bool recordK3S2WeightTransform(eva::CommandBuffer cmdBuff, const Workload& workload);
-    bool recordImplicitWeightTransform(eva::CommandBuffer cmdBuff, const Workload& workload);
-    bool recordWeightTransforms(eva::CommandBuffer cmdBuff, const Workload& workload);
-    void transformWeight(const Workload& workload);
     void runK3S1Implicit(eva::CommandBuffer cmdBuff, const Workload& workload);
     void runK3S1Winograd(eva::CommandBuffer cmdBuff, const Workload& workload);
     void runK1S1(eva::CommandBuffer cmdBuff, const Workload& workload);
     void runK3S2(eva::CommandBuffer cmdBuff, const Workload& workload);
     void runConv(eva::CommandBuffer cmdBuff, const Workload& workload);
 
+    // What the "weight" slot holds, told by its shape: the checkpoint's rows, or settleWeight()'s copy.
+    enum class WeightLayout { Rows, Fragments, TapFragments, Winograd, Direct };
+    WeightLayout weightLayout() const;
+    static WeightLayout layoutOf(const ConvPlan& plan);   // the one the plan's shader reads
+    void settleWeight(const Workload& workload);
+
     ConvPlan plan_;
     ShapeSpec preparedShape_;
-    bool planPrepared_ = false;
+    uint32_t preparedBatch_ = 0u;   // zero until the first plan is prepared
 
     // Fusion-related pipeline inputs shared by every prepare path. The
     // batch-norm rule (affine parameters carry the weight dtype and
@@ -3263,20 +3241,6 @@ private:
     struct ImplicitResources
     {
         PipelineBinding gemm;
-        PipelineBinding weightTransform;
-        eva::Buffer transformedWeight;
-        bool weightTransformed = false;
-        bool directWeight = false;   // transformedWeight is conv-k7s2-direct's layout, not cooperative-matrix fragments
-    };
-
-    // Shared by specialized K1S1, K3S1, and K3S2 paths. A node only
-    // prepares one of these paths.
-    struct CooperativeMatrixResources
-    {
-        eva::Buffer fragmentWeight;
-        PipelineBinding transform;
-        PipelineBinding reduce;
-        bool weightTransformed = false;
     };
 
     // Shared by K1S1 and the base K3S2 fallback.
@@ -3289,21 +3253,18 @@ private:
 
     struct K1S1Resources
     {
-        CooperativeMatrixResources cm;
+        PipelineBinding cmReduce;
         TiledResources tiled;
     };
 
     struct WinogradResources
     {
-        PipelineBinding filterTransform;
         PipelineBinding inputTransform;
         PipelineBinding gemm;
         PipelineBinding outputTransform;
         eva::ComputePipeline cmTailSharedDescriptorPipeline;
         PipelineBinding cmTailGemm;
-        eva::Buffer transformedWeight;
-        CooperativeMatrixResources cm;
-        bool weightTransformed = false;
+        PipelineBinding cmReduce;
     };
 
     struct K3S1Resources
@@ -3314,7 +3275,6 @@ private:
 
     struct K3S2Resources
     {
-        CooperativeMatrixResources cm;
         TiledResources tiled;
     };
 
@@ -3328,24 +3288,6 @@ private:
 
     // Shared by the fp32 and fp16 K1S1 split paths.
     void prepareK1S1Split(TiledResources& tiled, const Workload& workload);
-
-    // One-shot weight transform for kernels whose work-item count equals
-    // the fp16 element count of the transformed buffer.
-    bool recordFp16WeightTransform(
-        eva::CommandBuffer cmdBuff,
-        PipelineBinding& transform,
-        const eva::BufferRange& srcWeight,
-        eva::Buffer& transformedWeight,
-        bool& transformed,
-        const Workload& workload,
-        uint64_t elements)
-    {
-        const PushConstants constants = makePushConstants(workload);
-        return ensureWeightTransform(
-            device(), cmdBuff, transform, srcWeight, transformedWeight, constants,
-            size_t(elements) * sizeof(uint16_t), uint32_t(elements),
-            transformed);
-    }
 
 public:
     Config config_;
@@ -4391,6 +4333,7 @@ struct ConvLaunch
     uint32_t requiredSubgroupSize = 0u;
     uint8_t requiredFeatures = 0u;
     bool dispatchRepresentable = true;
+    uint32_t foldAxis = 0u;   // 1: y or 2: z takes x's excess (foldGroupCount); 0: x may not exceed its limit
 };
 
 constexpr uint8_t kConvCMFeatures = ConvLaunch::CooperativeMatrix;
@@ -4465,9 +4408,16 @@ inline bool validConvLaunch(const ConvLaunch& launch, const eva::Device& device,
     if (!launch.dispatchRepresentable)
         return false;
 
+    std::array<uint64_t, 3> groupCount{ launch.groupCount[0], launch.groupCount[1], launch.groupCount[2] };
+    if (launch.foldAxis != 0u)
+    {
+        const auto [gx, folds] = foldGroupCount(device, launch.groupCount[0]);
+        groupCount[0] = gx;
+        groupCount[launch.foldAxis] *= folds;
+    }
     for (size_t axis = 0; axis < 3; ++axis)
     {
-        if (launch.groupCount[axis] > device.maxComputeWorkGroupCount()[axis])
+        if (groupCount[axis] > device.maxComputeWorkGroupCount()[axis])
             return false;
     }
     if (launch.sharedMemoryBytes > device.maxComputeSharedMemorySize())
@@ -4555,6 +4505,7 @@ inline ConvLaunch deriveConvLaunch(const ConvPlan& convPlan, const Workload& wor
                     .sharedMemoryBytes = convSharedMemoryBytes(
                         implicitPlan, workload.wDtype),
                     .requiredSubgroupSize = requiredSubgroupSize,
+                    .foldAxis = 2u,
                 };
             }
             return launch;
@@ -4665,6 +4616,7 @@ inline ConvLaunch deriveConvLaunch(const ConvPlan& convPlan, const Workload& wor
             .sharedMemoryBytes = convSharedMemoryBytes(plan, workload.wDtype),
             .requiredSubgroupSize = convPlan.useCM ? 32u : 0u,
             .requiredFeatures = cmFeatures,
+            .foldAxis = 2u,
         };
         return launch;
     }
@@ -4674,34 +4626,29 @@ inline ConvLaunch deriveConvLaunch(const ConvPlan& convPlan, const Workload& wor
 }
 
 inline ConvLaunch convThreadLaunch(
-    uint32_t localSize,
-    uint64_t workItems,
-    uint8_t features,
-    uint32_t requiredSubgroupSize = 0u)
+    uint32_t localSize, uint64_t workItems, uint8_t features, uint32_t requiredSubgroupSize = 0u,
+    uint32_t foldAxis = 0u)
 {
     return {
-        .groupCount = {convWorkgroupCount(workItems, localSize), 1u, 1u},
+        .groupCount = { convWorkgroupCount(workItems, localSize), 1u, 1u },
         .requiredSubgroupSize = requiredSubgroupSize,
         .requiredFeatures = features,
         .dispatchRepresentable = workItems <= UINT32_MAX,
+        .foldAxis = foldAxis,
     };
 }
 
 inline void appendThreadRequirement(
-    std::vector<ConvLaunch>& requirements,
-    uint32_t localSize,
-    uint64_t workItems,
-    uint8_t features,
-    uint32_t requiredSubgroupSize = 0u)
+    std::vector<ConvLaunch>& requirements, uint32_t localSize, uint64_t workItems, uint8_t features,
+    uint32_t requiredSubgroupSize = 0u, uint32_t foldAxis = 0u)
 {
-    requirements.push_back(convThreadLaunch(
-        localSize, workItems, features, requiredSubgroupSize));
+    requirements.push_back(convThreadLaunch(localSize, workItems, features, requiredSubgroupSize, foldAxis));
 }
 
 inline void appendReductionRequirement(
     std::vector<ConvLaunch>& requirements, uint64_t workItems)
 {
-    appendThreadRequirement(requirements, 256u, workItems, 0u);
+    appendThreadRequirement(requirements, 256u, workItems, 0u, 0u, 1u);
 }
 
 inline void appendTransformRequirement(
@@ -4831,10 +4778,7 @@ inline std::vector<ConvLaunch> deriveConvLaunchRequirements(const ConvPlan& conv
             inputTiles = ((tiles + 15u) / 16u) * 16u;
     }
     const uint64_t transformedWeightElements = 36u * Co * Ci;
-    appendThreadRequirement(
-        requirements,
-        128u, Ci * inputTiles, 0u,
-        auxiliarySubgroupSize);
+    appendThreadRequirement(requirements, 128u, Ci * inputTiles, 0u, auxiliarySubgroupSize, 1u);
 
     const bool outputStoreMode = plan.outputStoreMode;
     if (convPlan.useCM)
@@ -4856,12 +4800,39 @@ inline std::vector<ConvLaunch> deriveConvLaunchRequirements(const ConvPlan& conv
         }
     }
 
-    appendThreadRequirement(
-        requirements,
-        outputStoreMode ? 128u : 256u,
-        Co * tiles, 0u,
-        auxiliarySubgroupSize);
+    appendThreadRequirement(requirements, outputStoreMode ? 128u : 256u, Co * tiles, 0u, auxiliarySubgroupSize, 1u);
     return requirements;
+}
+
+// Bytes of the largest scratch tensor Convolution::prepareTensorStorage() makes for the plan.
+inline uint64_t convScratchBytes(const ConvPlan& convPlan, const Workload& workload)
+{
+    const uint64_t outputs = uint64_t(workload.batch) * workload.co * workload.ho * workload.wo;
+    switch (convPlan.path)
+    {
+    case ConvPlan::Path::K1S1:
+        return convPlan.k1s1.splitK > 1u ? convPlan.k1s1.splitK * outputs * (convPlan.useCM ? 2u : 4u) : 0u;
+    case ConvPlan::Path::K3S2:
+    {
+        const bool fp16Partial = convPlan.k3s2.packedWeights || (convPlan.useCM && convPlan.oDtype == Dtype::Fp16);
+        return convPlan.k3s2.splitK > 1u ? convPlan.k3s2.splitK * outputs * (fp16Partial ? 2u : 4u) : 0u;
+    }
+    case ConvPlan::Path::K3S1:
+    {
+        if (convPlan.algorithm() != ConvAlgorithm::Winograd)
+            return 0u;
+        const uint64_t tiles = uint64_t(CEIL_DIV(workload.ho, 4u)) * CEIL_DIV(workload.wo, 4u);
+        const uint64_t channelBytes =
+            uint64_t(36u) * workload.batch * (tiles + 16u);   // winV may hold a few padding tiles
+        const uint64_t transformed =
+            channelBytes * std::max(workload.ci, workload.co) * (workload.wDtype == Dtype::Fp32 ? 4u : 2u);
+        const uint64_t split = convPlan.k3s1.splitK > 1u ? channelBytes * workload.co * convPlan.k3s1.splitK * 4u : 0u;
+        return std::max(transformed, split);
+    }
+    case ConvPlan::Path::General:
+        return 0u;
+    }
+    return 0u;
 }
 
 inline bool validConvLaunches(
@@ -4870,6 +4841,8 @@ inline bool validConvLaunches(
     const eva::Device& device,
     const ConvolutionCaps& caps)
 {
+    if (convScratchBytes(convPlan, workload) > device.maxStorageBufferRange())
+        return false;
     const std::vector<ConvLaunch> requirements =
         deriveConvLaunchRequirements(convPlan, workload);
     return std::all_of(requirements.begin(), requirements.end(), [&](ConvLaunch requirement) {
@@ -4937,7 +4910,8 @@ inline Workload Convolution::makeWorkload()
         .batch = batch,
         .iDtype = input.dtype(),
         .oDtype = oDtype,
-        .wDtype = (*this)["weight"].dtype(),
+        .wDtype =
+            weightLayout() == WeightLayout::Rows ? (*this)["weight"].dtype() : plan_.wDtype,   // Direct holds fp32
         .fusion = hasScale() ? ConvolutionFusion::Scale : ConvolutionFusion::Bias,
         .residual = hasResidual(),
     };
@@ -4951,7 +4925,7 @@ inline void Convolution::validateInputs(const Workload& workload)
     VAI_ASSERT(workload.wDtype == Dtype::Fp16 || workload.oDtype != Dtype::Fp16);
     VAI_ASSERT(workload.wDtype == Dtype::Fp16 || workload.iDtype != Dtype::Fp16);   // fp16 activations need fp16 weights
     VAI_ASSERT(input.shape()[input.shape().size() - 3u] == workload.ci);
-    VAI_ASSERT(weight.isShapeOf(workload.co, workload.ci, workload.kernel, workload.kernel));
+    VAI_ASSERT(preparedBatch_ != 0u || weight.isShapeOf(workload.co, workload.ci, workload.kernel, workload.kernel));
 
     if (hasBias())
     {
@@ -6129,6 +6103,45 @@ inline std::optional<ConvPlan> selectK3S2Candidate(
     return candidate;
 }
 
+// The general cooperative-matrix GEMM: any kernel, stride and image size.
+inline ImplicitGemmPlan generalCMPlan(Dtype accType)
+{
+    return {
+        .wgSize = 128u,
+        .wgM = 32u,
+        .wgN = 32u,
+        .sgM = 16u,
+        .sgN = 16u,
+        .wgK = 0u,
+        .tM = 0u,
+        .panelK = 32u,
+        .accType = accType == Dtype::Fp16 ? 0u : 1u,
+        .cooperativeMatrix = true,
+    };
+}
+
+// The largest scalar GEMM tile that launches. It reads the checkpoint's rows: any kernel, stride and image size.
+inline ConvPlan selectRowsPlan(
+    const eva::Device& device, const ConvolutionCaps& caps, const Workload& workload, ConvPlan plan)
+{
+    const bool k3s1 = workload.kernel == 3u && workload.stride == 1u;
+    plan.path = k3s1 ? ConvPlan::Path::K3S1 : ConvPlan::Path::General;
+    if (k3s1)
+        plan.k3s1.algorithm = ConvAlgorithm::Implicit;
+    plan.useCM = false;
+    plan.requiredSubgroupSize = 0u;
+    for (const ImplicitGemmPlan& tile : gConvFallbacks)
+    {
+        if (!validImplicitGemmPlan(tile, device, caps, workload.wDtype))
+            continue;
+        plan.implicit = tile;
+        plan.implicit.alignK = (workload.ci * workload.kernel * workload.kernel) % tile.wgK == 0u;
+        if (validConvLaunches(plan, workload, device, caps))
+            return plan;
+    }
+    throw std::runtime_error("No convolution path satisfies the device capabilities and launch limits");
+}
+
 inline ConvPlan selectGeneralFallbackPlan(
     const eva::Device& device,
     const ConvolutionCaps& caps,
@@ -6168,18 +6181,7 @@ inline ConvPlan selectGeneralFallbackPlan(
             const Dtype acc = selectAccType(device, caps);
             if (enableCM(device, caps))
             {
-                ImplicitGemmPlan candidate{
-                    .wgSize = 128u,
-                    .wgM = 32u,
-                    .wgN = 32u,
-                    .sgM = 16u,
-                    .sgN = 16u,
-                    .wgK = 0u,
-                    .tM = 0u,
-                    .panelK = 32u,
-                    .accType = acc == Dtype::Fp16 ? 0u : 1u,
-                    .cooperativeMatrix = true,
-                };
+                const ImplicitGemmPlan candidate = generalCMPlan(acc);
                 if (validImplicitGemmPlan(candidate, device, caps, workload.wDtype))
                 {
                     fallback.implicit = candidate;
@@ -6233,26 +6235,28 @@ inline ConvPlan selectGeneralFallbackPlan(
     // Retry every fallback tile in descending order. A larger tile can satisfy
     // its static topology yet exceed a dispatch or subgroup limit that a
     // smaller fallback tile satisfies.
-    if (workload.kernel == 3u && workload.stride == 1u)
-    {
-        fallback.path = ConvPlan::Path::K3S1;
-        fallback.k3s1.algorithm = ConvAlgorithm::Implicit;
-    }
-    for (const ImplicitGemmPlan& plan : gConvFallbacks)
-    {
-        if (!validImplicitGemmPlan(plan, device, caps, workload.wDtype)) continue;
-        fallback.implicit = plan;
-        fallback.useCM = false;
-        fallback.implicit.alignK = (implicitK % fallback.implicit.wgK) == 0u;
-        fallback.requiredSubgroupSize = 0u;
-        if (validConvLaunches(fallback, workload, device, caps)) return fallback;
-    }
-
-    throw std::runtime_error("No convolution path satisfies the device "
-                             "capabilities and launch limits");
+    return selectRowsPlan(device, caps, workload, fallback);
 }
 
-inline ConvPlan selectConvPlan(const eva::Device& device, const ConvolutionCaps& caps, const Workload& workload)
+// Kernels without scratch tensors that run any image size. The device and the weight dtype alone choose between
+// the two, so the weight's layout stays.
+inline ConvPlan selectDynamicPlan(
+    const eva::Device& device, const ConvolutionCaps& caps, const Workload& workload, ConvPlan plan)
+{
+    if (workload.wDtype == Dtype::Fp16 && enableCM(device, caps))
+    {
+        plan.path = ConvPlan::Path::General;
+        plan.implicit = generalCMPlan(selectAccType(device, caps));
+        plan.useCM = true;
+        if (validImplicitGemmPlan(plan.implicit, device, caps, workload.wDtype) &&
+            validConvLaunches(plan, workload, device, caps))
+            return plan;
+    }
+    return selectRowsPlan(device, caps, workload, plan);
+}
+
+inline ConvPlan selectConvPlan(
+    const eva::Device& device, const ConvolutionCaps& caps, const Workload& workload, bool dynamicInShape)
 {
     VAI_ASSERT(workload.ci != 0u && workload.co != 0u);
     VAI_ASSERT(workload.kernel != 0u && workload.stride != 0u);
@@ -6266,6 +6270,9 @@ inline ConvPlan selectConvPlan(const eva::Device& device, const ConvolutionCaps&
         .wDtype = workload.wDtype,
         .fusion = workload.fusion,
     };
+
+    if (dynamicInShape)
+        return selectDynamicPlan(device, caps, workload, basePlan);
 
     ConvPlan::Path preferredPath = ConvPlan::Path::General;
     if (workload.kernel == 1u && workload.stride == 1u)
@@ -6330,7 +6337,6 @@ inline void Convolution::prepareK1S1Split(TiledResources& tiled, const Workload&
 inline void Convolution::prepareK1S1(const Workload& workload)
 {
     K1S1Resources& resources = std::get<K1S1Resources>(prepared_);
-    CooperativeMatrixResources& cm = resources.cm;
     TiledResources& tiled = resources.tiled;
     VAI_ASSERT(plan_.path == ConvPlan::Path::K1S1);
     const uint32_t Ci = workload.ci;
@@ -6382,15 +6388,9 @@ inline void Convolution::prepareK1S1(const Workload& workload)
                 oDtype,
                 cmRequiredSubgroupSize));
 
-            if (plan.reorder)
-            {
-                cm.transform = makePipelineBinding(
-                    cmTransformPipeline(pipelinePool(), 0u, cmRequiredSubgroupSize));
-            }
-
             if (plan.splitK > 1u)
             {
-                cm.reduce = makePipelineBinding(bnReducePipeline(
+                resources.cmReduce = makePipelineBinding(bnReducePipeline(
                     pipelinePool(),
                     Dtype::Fp16,
                     affineDtype,
@@ -6437,7 +6437,6 @@ inline void Convolution::prepareK3S1(const Workload& workload)
     K3S1Resources& resources = std::get<K3S1Resources>(prepared_);
     ImplicitResources& implicit = resources.implicit;
     WinogradResources& winograd = resources.winograd;
-    CooperativeMatrixResources& cm = winograd.cm;
     VAI_ASSERT(plan_.path == ConvPlan::Path::K3S1);
     const uint32_t Ci = workload.ci;
     VAI_ASSERT(
@@ -6468,9 +6467,6 @@ inline void Convolution::prepareK3S1(const Workload& workload)
                     (plan_.k3s1.directOutput ||
                      (device().deviceID() == kAMDStrixHaloDeviceId && useHaloK3S1DirectOutput(workload))),
                 implicitSubgroupSize));
-            implicit.weightTransform = makePipelineBinding(
-                cmTransformPipeline(
-                    pipelinePool(), 3u, implicitSubgroupSize));
         }
         else
         {
@@ -6492,9 +6488,6 @@ inline void Convolution::prepareK3S1(const Workload& workload)
     case ConvAlgorithm::Winograd:
     {
         auto prepareWinograd = [&](Dtype wDtype) {
-            winograd.filterTransform = makePipelineBinding(winogradFilterTransformPipeline(
-                pipelinePool(), wDtype, false, requiredSubgroupSize));
-
             winograd.inputTransform = makePipelineBinding(winogradInputTransformPipeline(
                 pipelinePool(), wDtype, iDtype, requiredSubgroupSize));
 
@@ -6526,10 +6519,6 @@ inline void Convolution::prepareK3S1(const Workload& workload)
                 if (plan_.vendorId == eva::VENDOR_ID::AMD)
                 {
                     const uint32_t cmRequiredSubgroupSize = plan_.k3s1.sgSize;
-                    winograd.filterTransform = makePipelineBinding(winogradFilterTransformPipeline(
-                        pipelinePool(), Dtype::Fp16, plan_.k3s1.reorder,
-                        cmRequiredSubgroupSize));
-
                     winograd.inputTransform = makePipelineBinding(winogradInputTransformPipeline(
                         pipelinePool(), Dtype::Fp16, iDtype, cmRequiredSubgroupSize,
                         plan_.k3s1.inputReorder));
@@ -6558,9 +6547,6 @@ inline void Convolution::prepareK3S1(const Workload& workload)
                 else if (plan_.vendorId == eva::VENDOR_ID::NVIDIA)
                 {
                     constexpr uint32_t cmRequiredSubgroupSize = 32u;
-                    winograd.filterTransform = makePipelineBinding(winogradFilterTransformPipeline(
-                        pipelinePool(), Dtype::Fp16, false, cmRequiredSubgroupSize));
-
                     winograd.inputTransform = makePipelineBinding(winogradInputTransformPipeline(
                         pipelinePool(), Dtype::Fp16, iDtype, cmRequiredSubgroupSize));
 
@@ -6574,21 +6560,20 @@ inline void Convolution::prepareK3S1(const Workload& workload)
                             pipelinePool(), plan_.k3s1, kK3S1TailWgN, plan_.k3s1.tailNOffset, 0u, true));
                     }
 
-                    cm.transform = makePipelineBinding(cmTransformPipeline(pipelinePool(), 1u, cmRequiredSubgroupSize));
-
                     if (plan_.k3s1.splitK > 1u)
                     {
-                        cm.reduce = makePipelineBinding(bnReducePipeline(pipelinePool(),
-                                                                         Dtype::Fp32,
-                                                                         Dtype::Fp32,
-                                                                         1u,
-                                                                         hasBias(),
-                                                                         0u,
-                                                                         ResidualFusion{},
-                                                                         iDtype,
-                                                                         true,
-                                                                         Dtype::Fp16,
-                                                                         true));
+                        winograd.cmReduce = makePipelineBinding(bnReducePipeline(
+                            pipelinePool(),
+                            Dtype::Fp32,
+                            Dtype::Fp32,
+                            1u,
+                            hasBias(),
+                            0u,
+                            ResidualFusion{},
+                            iDtype,
+                            true,
+                            Dtype::Fp16,
+                            true));
                     }
 
                     winograd.outputTransform = makePipelineBinding(winogradOutputPipeline(
@@ -6630,7 +6615,6 @@ inline void Convolution::prepareK3S1(const Workload& workload)
 inline void Convolution::prepareK3S2(const Workload& workload)
 {
     K3S2Resources& resources = std::get<K3S2Resources>(prepared_);
-    CooperativeMatrixResources& cm = resources.cm;
     TiledResources& tiled = resources.tiled;
     VAI_ASSERT(plan_.path == ConvPlan::Path::K3S2);
     const uint32_t spatialSize = workload.spatialSize();
@@ -6688,9 +6672,6 @@ inline void Convolution::prepareK3S2(const Workload& workload)
 
         if (plan.packedWeights)
         {
-            cm.transform = makePipelineBinding(
-                cmTransformPipeline(pipelinePool(), 2u, cmRequiredSubgroupSize));
-
             if (plan.split())
             {
                 tiled.reduce = makePipelineBinding(bnReducePipeline(
@@ -6776,25 +6757,15 @@ inline void Convolution::prepareImplicit(const Workload& workload)
     const auto [iDtype, oDtype, affineDtype, hasScale, actType] = makeFusionSpec(workload);
     const ImplicitGemmPlan& plan = plan_.implicit;
 
-    // The two transforms write different layouts: switching between them transforms again.
-    if (implicit.directWeight != plan.directK7S2)
-    {
-        implicit.weightTransformed = false;
-        implicit.directWeight = plan.directK7S2;
-    }
-
     if (plan.directK7S2)
     {
         implicit.gemm = makePipelineBinding(
             convK7S2DirectPipeline(pipelinePool(), plan, workload, actType, affineDtype, hasScale, hasBias()));
-        implicit.weightTransform = makePipelineBinding(convK7S2DirectWeightPipeline(pipelinePool(), workload.wDtype));
     }
     else if (plan_.useCM)
     {
         implicit.gemm = makePipelineBinding(convCMPipeline(
             pipelinePool(), plan, workload, actType, affineDtype, hasScale, hasBias(), residualFusion()));
-        implicit.weightTransform = makePipelineBinding(
-            cmTransformPipeline(pipelinePool(), 4u, 32u));
     }
     else
     {
@@ -6813,7 +6784,7 @@ inline void Convolution::preparePlan(const Workload& workload, const ConvPlan& n
     const bool implicitShapeUnchanged =
         !shapeSpecializedImplicit || preparedShape_.matchShape(workload);
 
-    if (planPrepared_ && plan_ == nextPlan && implicitShapeUnchanged)
+    if (preparedBatch_ != 0u && plan_ == nextPlan && implicitShapeUnchanged)
         return;
 
     const bool pathChanged = std::holds_alternative<std::monostate>(prepared_) || plan_.path != nextPlan.path;
@@ -6843,7 +6814,7 @@ inline void Convolution::preparePlan(const Workload& workload, const ConvPlan& n
         break;
     }
     preparedShape_ = ShapeSpec::fromWorkload(workload);
-    planPrepared_ = true;
+    preparedBatch_ = workload.batch;
 }
 
 inline void Convolution::prepareTensorStorage(const Workload& workload)
@@ -6950,182 +6921,116 @@ inline void Convolution::prepare()
     const ConvolutionCaps caps = convolutionCaps(currentDevice);
     const Workload workload = makeWorkload();
     validateInputs(workload);
+    if (!config_.dynamicInShape && preparedBatch_ != 0u &&
+        (preparedBatch_ != workload.batch || !preparedShape_.matchSpatial(workload)))
+        throw std::runtime_error(
+            "Convolution: the batch size, height or width changed after the first inference. "
+            "Set Config::dynamicInShape to allow it");
 
-    const ConvPlan nextPlan = selectConvPlan(currentDevice, caps, workload);
+    const ConvPlan nextPlan = selectConvPlan(currentDevice, caps, workload, config_.dynamicInShape);
     preparePlan(workload, nextPlan);
     prepareTensorStorage(workload);
+    settleWeight(workload);
 }
 
-inline bool Convolution::hasPendingWeightTransforms() const
+inline Convolution::WeightLayout Convolution::weightLayout() const
 {
-    switch (plan_.path)
+    const Tensor& weight = (*this)["weight"];
+    const uint32_t Co = config_.outChannels, Ci = config_.inChannels, taps = config_.kernelSize * config_.kernelSize;
+    if (weight.isShapeOf(Co, Ci, config_.kernelSize, config_.kernelSize))
+        return WeightLayout::Rows;
+    if (weight.isShapeOf(CEIL_DIV(Co, 16u), CEIL_DIV(Ci * taps, 16u), 256u))
+        return WeightLayout::Fragments;
+    if (weight.isShapeOf(CEIL_DIV(Co, 16u), 9u, CEIL_DIV(Ci, 16u), 256u))
+        return WeightLayout::TapFragments;
+    if (weight.isShapeOf(36u, Co, Ci))
+        return WeightLayout::Winograd;
+    VAI_ASSERT(weight.isShapeOf(Ci * taps, Co));
+    return WeightLayout::Direct;
+}
+
+inline Convolution::WeightLayout Convolution::layoutOf(const ConvPlan& plan)
+{
+    switch (plan.path)
     {
     case ConvPlan::Path::K1S1:
-    {
-        const CooperativeMatrixResources& cm = std::get<K1S1Resources>(prepared_).cm;
-        return plan_.useCM && plan_.k1s1.reorder && !cm.weightTransformed;
-    }
+        return plan.useCM && plan.k1s1.reorder ? WeightLayout::Fragments : WeightLayout::Rows;
     case ConvPlan::Path::K3S1:
-    {
-        const K3S1Resources& resources = std::get<K3S1Resources>(prepared_);
-        const ImplicitResources& implicit = resources.implicit;
-        const WinogradResources& winograd = resources.winograd;
-        if (plan_.algorithm() == ConvAlgorithm::Implicit)
-        {
-            return plan_.useCM && !implicit.weightTransformed;
-        }
-        else if (plan_.algorithm() == ConvAlgorithm::Winograd)
-        {
-            return !winograd.weightTransformed ||
-                (plan_.useCM &&
-                 plan_.vendorId == eva::VENDOR_ID::NVIDIA &&
-                 !winograd.cm.weightTransformed);
-        }
-
-        VAI_ASSERT(false && "invalid K3S1 convolution algorithm");
-        return false;
-    }
+        if (plan.algorithm() == ConvAlgorithm::Winograd)
+            return WeightLayout::Winograd;
+        return plan.useCM ? WeightLayout::Fragments : WeightLayout::Rows;
     case ConvPlan::Path::K3S2:
-    {
-        const CooperativeMatrixResources& cm = std::get<K3S2Resources>(prepared_).cm;
-        return plan_.k3s2.packedWeights && !cm.weightTransformed;
-    }
+        return plan.k3s2.packedWeights ? WeightLayout::TapFragments : WeightLayout::Rows;
     case ConvPlan::Path::General:
-    {
-        const ImplicitResources& implicit = std::get<ImplicitResources>(prepared_);
-        return (plan_.useCM || plan_.implicit.directK7S2) && !implicit.weightTransformed;
-    }
+        if (plan.implicit.directK7S2)
+            return WeightLayout::Direct;
+        return plan.useCM ? WeightLayout::Fragments : WeightLayout::Rows;
     }
     VAI_ASSERT(false && "invalid convolution plan");
-    return false;
+    return WeightLayout::Rows;
 }
 
-inline bool Convolution::recordK3S1WeightTransforms(eva::CommandBuffer cmdBuff, const Workload& workload)
+// The copy the plan reads, made from the checkpoint's rows, which then go.
+inline void Convolution::settleWeight(const Workload& workload)
 {
-    K3S1Resources& resources = std::get<K3S1Resources>(prepared_);
-    ImplicitResources& implicit = resources.implicit;
-    WinogradResources& winograd = resources.winograd;
-    CooperativeMatrixResources& cm = winograd.cm;
-    const uint32_t Ci = workload.ci;
-    const uint32_t Co = workload.co;
-    const eva::BufferRange weight = (*this)["weight"].buffer();
-    const PushConstants constants = makePushConstants(workload);
-    bool recorded = false;
-
-    if (plan_.algorithm() == ConvAlgorithm::Implicit &&
-        plan_.useCM &&
-        !implicit.weightTransformed)
-    {
-        recorded |= recordFp16WeightTransform(
-            cmdBuff, implicit.weightTransform, weight,
-            implicit.transformedWeight,
-            implicit.weightTransformed, workload,
-            uint64_t(Co) * Ci * 9u);
-    }
-
-    if (plan_.algorithm() == ConvAlgorithm::Winograd)
-    {
-        if (!winograd.weightTransformed)
-        {
-            const size_t elementSize = plan_.wDtype == Dtype::Fp32 ? sizeof(float) : sizeof(uint16_t);
-            recorded |= ensureWeightTransform(
-                device(), cmdBuff, winograd.filterTransform, weight, winograd.transformedWeight, constants,
-                size_t(Co) * Ci * 36u * elementSize, Co * Ci,
-                winograd.weightTransformed);
-        }
-
-        if (plan_.useCM &&
-            plan_.vendorId == eva::VENDOR_ID::NVIDIA && !cm.weightTransformed)
-        {
-            recorded |= recordFp16WeightTransform(
-                cmdBuff, cm.transform, winograd.transformedWeight,
-                cm.fragmentWeight, cm.weightTransformed, workload,
-                uint64_t(36u) * Co * Ci);
-        }
-    }
-    return recorded;
-}
-
-inline bool Convolution::recordK1S1WeightTransform(eva::CommandBuffer cmdBuff, const Workload& workload)
-{
-    CooperativeMatrixResources& cm = std::get<K1S1Resources>(prepared_).cm;
-    if (!plan_.useCM || !plan_.k1s1.reorder || cm.weightTransformed)
-        return false;
-    return recordFp16WeightTransform(
-        cmdBuff, cm.transform, (*this)["weight"].buffer(),
-        cm.fragmentWeight, cm.weightTransformed, workload,
-        uint64_t(workload.co) * workload.ci);
-}
-
-inline bool Convolution::recordK3S2WeightTransform(eva::CommandBuffer cmdBuff, const Workload& workload)
-{
-    CooperativeMatrixResources& cm = std::get<K3S2Resources>(prepared_).cm;
-    if (!plan_.k3s2.packedWeights || cm.weightTransformed)
-        return false;
-    return recordFp16WeightTransform(
-        cmdBuff, cm.transform, (*this)["weight"].buffer(),
-        cm.fragmentWeight, cm.weightTransformed, workload,
-        uint64_t(workload.co) * workload.ci * 9u);
-}
-
-inline bool Convolution::recordImplicitWeightTransform(eva::CommandBuffer cmdBuff, const Workload& workload)
-{
-    ImplicitResources& implicit =
-        std::get<ImplicitResources>(prepared_);
-    if (plan_.implicit.directK7S2)
-    {
-        const uint32_t elements = workload.co * workload.ci * workload.kernel * workload.kernel;
-        return ensureWeightTransform(
-            device(),
-            cmdBuff,
-            implicit.weightTransform,
-            (*this)["weight"].buffer(),
-            implicit.transformedWeight,
-            makePushConstants(workload),
-            size_t(elements) * sizeof(float),
-            elements,
-            implicit.weightTransformed);
-    }
-    if (!plan_.useCM || implicit.weightTransformed)
-        return false;
-
-    const uint32_t rawK = workload.ci * workload.kernel * workload.kernel;
-    const uint32_t paddedK = ROUNDUP(rawK, 16u);
-    const uint32_t paddedM = ROUNDUP(workload.co, 16u);
-    return recordFp16WeightTransform(
-        cmdBuff, implicit.weightTransform, (*this)["weight"].buffer(),
-        implicit.transformedWeight, implicit.weightTransformed, workload,
-        uint64_t(paddedM) * paddedK);
-}
-
-inline bool Convolution::recordWeightTransforms(eva::CommandBuffer cmdBuff, const Workload& workload)
-{
-    switch (plan_.path)
-    {
-    case ConvPlan::Path::K1S1:
-        return recordK1S1WeightTransform(cmdBuff, workload);
-    case ConvPlan::Path::K3S1:
-        return recordK3S1WeightTransforms(cmdBuff, workload);
-    case ConvPlan::Path::K3S2:
-        return recordK3S2WeightTransform(cmdBuff, workload);
-    case ConvPlan::Path::General:
-        return recordImplicitWeightTransform(cmdBuff, workload);
-    }
-    VAI_ASSERT(false && "invalid convolution plan");
-    return false;
-}
-
-inline void Convolution::transformWeight(const Workload& workload)
-{
-    if (!hasPendingWeightTransforms())
+    const WeightLayout wanted = layoutOf(plan_);
+    const WeightLayout held = weightLayout();
+    if (wanted == held)
         return;
+    if (held != WeightLayout::Rows)   // e.g. in0's dtype changed the plan
+        throw std::runtime_error("Convolution: the weight is already rewritten for another kernel");
 
-    auto transformCmd = device().newCommandBuffer(eva::queue_compute);
-    transformCmd.begin(eva::COMMAND_BUFFER_USAGE::ONE_TIME_SUBMIT);
-    const bool recorded = recordWeightTransforms(transformCmd, workload);
-    VAI_ASSERT(recorded);
-    transformCmd.end();
-    device().queue() << transformCmd << eva::waiting;
+    const uint32_t Co = workload.co, Ci = workload.ci, K = Ci * workload.kernel * workload.kernel;
+    const uint32_t mTiles = CEIL_DIV(Co, 16u), kTiles = CEIL_DIV(K, 16u);
+    const PushConstants constants = makePushConstants(workload);
+    switch (wanted)
+    {
+    case WeightLayout::Rows:
+        break;
+    case WeightLayout::Fragments:
+        rewriteWeight(
+            slot("weight"),
+            Tensor({ mTiles, kTiles, 256u }, Dtype::Fp16),
+            cmTransformPipeline(pipelinePool(), 4u, 32u),
+            constants,
+            mTiles * kTiles * 2u);
+        break;
+    case WeightLayout::TapFragments:
+        rewriteWeight(
+            slot("weight"),
+            Tensor({ mTiles, 9u, CEIL_DIV(Ci, 16u), 256u }, Dtype::Fp16),
+            cmTransformPipeline(pipelinePool(), 2u, 32u),
+            constants,
+            mTiles * kTiles * 2u);
+        break;
+    case WeightLayout::Winograd:
+    {
+        const bool amdCM = plan_.useCM && plan_.vendorId == eva::VENDOR_ID::AMD;
+        const uint32_t sgSize = plan_.useCM ? plan_.k3s1.sgSize : plan_.requiredSubgroupSize;
+        rewriteWeight(
+            slot("weight"),
+            Tensor({ 36u, Co, Ci }, plan_.wDtype),
+            winogradFilterTransformPipeline(pipelinePool(), plan_.wDtype, amdCM && plan_.k3s1.reorder, sgSize),
+            constants,
+            CEIL_DIV(Co * Ci, 256u));
+        if (plan_.useCM && !amdCM)   // NVIDIA's shader reads fragments of the result above
+            rewriteWeight(
+                slot("weight"),
+                Tensor({ 36u, Co, Ci }, Dtype::Fp16),
+                cmTransformPipeline(pipelinePool(), 1u, 32u),
+                constants,
+                CEIL_DIV(36u * Co * Ci, 128u));
+        break;
+    }
+    case WeightLayout::Direct:
+        rewriteWeight(
+            slot("weight"),
+            Tensor({ K, Co }, Dtype::Fp32),
+            convK7S2DirectWeightPipeline(pipelinePool(), workload.wDtype),
+            constants,
+            CEIL_DIV(K * Co, 256u));
+        break;
+    }
 }
 
 inline void Convolution::runK3S1Implicit(eva::CommandBuffer cmdBuff, const Workload& workload)
@@ -7140,14 +7045,11 @@ inline void Convolution::runK3S1Implicit(eva::CommandBuffer cmdBuff, const Workl
     const auto weight = (*this)["weight"].buffer();
     const AffineBindings affine = convAffineBindings(*this, hasBias(), hasScale());
     const uint32_t Co = workload.co;
-    const eva::Descriptor shaderWeight = plan_.useCM
-        ? eva::Descriptor(implicit.transformedWeight)
-        : eva::Descriptor(weight);
 
     implicit.gemm.descriptorSet.write({
         outTen.buffer(),
         inTen.buffer(),
-        shaderWeight,
+        weight,
         affine.bias,
         affine.scale,
         workload.residual ? (*this)["residual"].buffer() : weight,
@@ -7169,10 +7071,8 @@ inline void Convolution::runK3S1Implicit(eva::CommandBuffer cmdBuff, const Workl
     {
         const ImplicitGemmPlan& plan = plan_.implicit;
         VAI_ASSERT(!plan_.useCM);
-        recordDispatch(
-            cmdBuff, implicit.gemm, constants,
-            CEIL_DIV(workload.spatialSize(), plan.wgN),
-            CEIL_DIV(Co, plan.wgM));
+        const auto [gx, folds] = foldGroupCount(device(), CEIL_DIV(workload.spatialSize(), plan.wgN));
+        recordDispatch(cmdBuff, implicit.gemm, constants, gx, CEIL_DIV(Co, plan.wgM), folds);
     }
     cmdBuff.barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outTen.buffer() / eva::SYNC_SCOPE::COMPUTE_READ);
 }
@@ -7181,7 +7081,6 @@ inline void Convolution::runK3S1Winograd(eva::CommandBuffer cmdBuff, const Workl
 {
     K3S1Resources& resources = std::get<K3S1Resources>(prepared_);
     WinogradResources& winograd = resources.winograd;
-    CooperativeMatrixResources& cm = winograd.cm;
     VAI_ASSERT(config_.kernelSize == 3u && config_.stride == 1u);
     const uint32_t Ci = workload.ci;
     const uint32_t Co = workload.co;
@@ -7190,6 +7089,7 @@ inline void Convolution::runK3S1Winograd(eva::CommandBuffer cmdBuff, const Workl
     Tensor& inTen = (*this)["in0"];
     Tensor& winV = (*this)["winV"];
     Tensor& winM = (*this)["winM"];
+    const eva::BufferRange weight = (*this)["weight"].buffer();
     const AffineBindings affine = convAffineBindings(*this, hasBias(), hasScale());
     const PushConstants constants = makePushConstants(workload, numTiles);
     const PushConstants transformConstants = makePushConstants(workload);
@@ -7201,7 +7101,8 @@ inline void Convolution::runK3S1Winograd(eva::CommandBuffer cmdBuff, const Workl
             winV.buffer(),
             inTen.buffer(),
         });
-        recordDispatch(cmdBuff, winograd.inputTransform, transformConstants, CEIL_DIV(Ci * tileCount, 128u));
+        const auto [gx, gy] = foldGroupCount(device(), CEIL_DIV(Ci * tileCount, 128u));
+        recordDispatch(cmdBuff, winograd.inputTransform, transformConstants, gx, gy);
         cmdBuff.barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / winV.buffer() / eva::SYNC_SCOPE::COMPUTE_READ);
     };
     auto recordOutputTransform = [&](uint32_t workgroupWidth) {
@@ -7213,7 +7114,8 @@ inline void Convolution::runK3S1Winograd(eva::CommandBuffer cmdBuff, const Workl
             workload.residual ? (*this)["residual"].buffer()
                               : winM.buffer(),
         });
-        recordDispatch(cmdBuff, winograd.outputTransform, transformConstants, CEIL_DIV(Co * numTiles, workgroupWidth));
+        const auto [gx, gy] = foldGroupCount(device(), CEIL_DIV(Co * numTiles, workgroupWidth));
+        recordDispatch(cmdBuff, winograd.outputTransform, transformConstants, gx, gy);
         cmdBuff.barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outTen.buffer() / eva::SYNC_SCOPE::COMPUTE_READ);
     };
     auto recordWinograd = [&] {
@@ -7221,7 +7123,7 @@ inline void Convolution::runK3S1Winograd(eva::CommandBuffer cmdBuff, const Workl
         winograd.gemm.descriptorSet.write({
             winM.buffer(),
             winV.buffer(),
-            winograd.transformedWeight,
+            weight,
         });
         recordDispatch(cmdBuff, winograd.gemm, constants, CEIL_DIV(numTiles, plan.wgN), CEIL_DIV(Co, plan.wgM), 36u);
         cmdBuff.barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / winM.buffer() / eva::SYNC_SCOPE::COMPUTE_READ);
@@ -7246,7 +7148,7 @@ inline void Convolution::runK3S1Winograd(eva::CommandBuffer cmdBuff, const Workl
                 winograd.gemm.descriptorSet.write({
                     winM.buffer(),
                     winV.buffer(),
-                    winograd.transformedWeight,
+                    weight,
                 });
                 const uint32_t mainTiles = plan.hasTail() ? plan.tailNOffset : numTiles;
                 recordDispatch(cmdBuff, winograd.gemm, constants, CEIL_DIV(mainTiles, plan.wgN), CEIL_DIV(Co, plan.wgM), 36u);
@@ -7270,7 +7172,7 @@ inline void Convolution::runK3S1Winograd(eva::CommandBuffer cmdBuff, const Workl
                 winograd.gemm.descriptorSet.write({
                     split ? partial->buffer() : winM.buffer(),
                     winV.buffer(),
-                    cm.fragmentWeight,
+                    weight,
                 });
 
                 const uint32_t wgN = plan.wgN;
@@ -7281,7 +7183,7 @@ inline void Convolution::runK3S1Winograd(eva::CommandBuffer cmdBuff, const Workl
                     winograd.cmTailGemm.descriptorSet.write({
                         winM.buffer(),
                         winV.buffer(),
-                        cm.fragmentWeight,
+                        weight,
                     });
                 }
 
@@ -7302,14 +7204,16 @@ inline void Convolution::runK3S1Winograd(eva::CommandBuffer cmdBuff, const Workl
 
                 if (split)
                 {
-                    recordConvSplitKReduce(cmdBuff,
-                                           cm.reduce,
-                                           winM.buffer(),
-                                           *partial,
-                                           affine,
-                                           winM.buffer(),
-                                           makePushConstants(workload, numTiles, plan.splitK),
-                                           36u * Co * numTiles / 4u);
+                    recordConvSplitKReduce(
+                        cmdBuff,
+                        device(),
+                        winograd.cmReduce,
+                        winM.buffer(),
+                        *partial,
+                        affine,
+                        winM.buffer(),
+                        makePushConstants(workload, numTiles, plan.splitK),
+                        36u * Co * numTiles / 4u);
                 }
                 cmdBuff.barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / winM.buffer() / eva::SYNC_SCOPE::COMPUTE_READ);
                 recordOutputTransform(plan.outputStoreMode ? 128u : 256u);
@@ -7333,7 +7237,6 @@ inline void Convolution::runK1S1(eva::CommandBuffer cmdBuff, const Workload& wor
 {
     VAI_ASSERT(plan_.algorithm() == ConvAlgorithm::Direct);
     K1S1Resources& resources = std::get<K1S1Resources>(prepared_);
-    CooperativeMatrixResources& cm = resources.cm;
     TiledResources& tiled = resources.tiled;
     const uint32_t Co = workload.co;
     const uint32_t N = workload.spatialSize();
@@ -7365,14 +7268,16 @@ inline void Convolution::runK1S1(eva::CommandBuffer cmdBuff, const Workload& wor
                 CEIL_DIV(N, plan_.k1s1.wgN),
                 CEIL_DIV(Co, plan_.k1s1.wgM), splitK);
 
-            recordConvSplitKReduce(cmdBuff,
-                                   tiled.reduce,
-                                   outTen.buffer(),
-                                   partial,
-                                   affine,
-                                   residual,
-                                   makePushConstants(workload, N, splitK),
-                                   CEIL_DIV(Co * N, 4u));
+            recordConvSplitKReduce(
+                cmdBuff,
+                device(),
+                tiled.reduce,
+                outTen.buffer(),
+                partial,
+                affine,
+                residual,
+                makePushConstants(workload, N, splitK),
+                CEIL_DIV(Co * N, 4u));
             cmdBuff.barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outTen.buffer() / eva::SYNC_SCOPE::COMPUTE_READ);
             return;
         }
@@ -7406,7 +7311,7 @@ inline void Convolution::runK1S1(eva::CommandBuffer cmdBuff, const Workload& wor
             tiled.main.descriptorSet.write({
                 partial ? partial->buffer() : outTen.buffer(),
                 inTen.buffer(),
-                plan.reorder ? eva::Descriptor(cm.fragmentWeight) : eva::Descriptor(weight),
+                weight,
                 affine.bias,
                 affine.scale,
                 residual,
@@ -7421,14 +7326,16 @@ inline void Convolution::runK1S1(eva::CommandBuffer cmdBuff, const Workload& wor
 
             if (partial)
             {
-                recordConvSplitKReduce(cmdBuff,
-                                       cm.reduce,
-                                       outTen.buffer(),
-                                       *partial,
-                                       affine,
-                                       residual,
-                                       makePushConstants(workload, N, plan.splitK),
-                                       Co * N / 4u);
+                recordConvSplitKReduce(
+                    cmdBuff,
+                    device(),
+                    resources.cmReduce,
+                    outTen.buffer(),
+                    *partial,
+                    affine,
+                    residual,
+                    makePushConstants(workload, N, plan.splitK),
+                    Co * N / 4u);
             }
             cmdBuff.barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outTen.buffer() / eva::SYNC_SCOPE::COMPUTE_READ);
         }
@@ -7446,7 +7353,6 @@ inline void Convolution::runK3S2(eva::CommandBuffer cmdBuff, const Workload& wor
 {
     VAI_ASSERT(plan_.algorithm() == ConvAlgorithm::Direct);
     K3S2Resources& resources = std::get<K3S2Resources>(prepared_);
-    CooperativeMatrixResources& cm = resources.cm;
     TiledResources& tiled = resources.tiled;
     const uint32_t Co = workload.co;
     const uint32_t N = workload.spatialSize();
@@ -7463,13 +7369,8 @@ inline void Convolution::runK3S2(eva::CommandBuffer cmdBuff, const Workload& wor
     if (plan.split() && !plan_.useCM)
         VAI_ASSERT(plan.splitK == 4u || plan.splitK == 8u || plan.splitK == 16u);
 
-    PipelineBinding& dispatchPipeline = workload.wDtype == Dtype::Fp16 &&
-            !plan_.useCM && plan.split()
-        ? tiled.split
-        : tiled.main;
-    const eva::Descriptor dispatchWeight = plan.packedWeights
-        ? eva::Descriptor(cm.fragmentWeight)
-        : eva::Descriptor(weight);
+    PipelineBinding& dispatchPipeline =
+        workload.wDtype == Dtype::Fp16 && !plan_.useCM && plan.split() ? tiled.split : tiled.main;
     Tensor* partialOutput = plan.split()
         ? &(*this)["split"] : nullptr;
     const eva::Descriptor dispatchOutput = partialOutput != nullptr ? partialOutput->buffer()
@@ -7480,7 +7381,7 @@ inline void Convolution::runK3S2(eva::CommandBuffer cmdBuff, const Workload& wor
     dispatchPipeline.descriptorSet.write({
         dispatchOutput,
         inTen.buffer(),
-        dispatchWeight,
+        weight,
         affine.bias,
         affine.scale,
         residual,
@@ -7496,14 +7397,16 @@ inline void Convolution::runK3S2(eva::CommandBuffer cmdBuff, const Workload& wor
         VAI_ASSERT(plan.splitK <= 16u);
         const uint32_t outputElements = Co * N;
         const uint32_t reduceWorkItems = plan.packedWeights ? outputElements / 4u : CEIL_DIV(outputElements, 4u);
-        recordConvSplitKReduce(cmdBuff,
-                               tiled.reduce,
-                               outTen.buffer(),
-                               *partialOutput,
-                               affine,
-                               residual,
-                               makePushConstants(workload, N, plan.splitK),
-                               reduceWorkItems);
+        recordConvSplitKReduce(
+            cmdBuff,
+            device(),
+            tiled.reduce,
+            outTen.buffer(),
+            *partialOutput,
+            affine,
+            residual,
+            makePushConstants(workload, N, plan.splitK),
+            reduceWorkItems);
     }
     cmdBuff.barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outTen.buffer() / eva::SYNC_SCOPE::COMPUTE_READ);
 }
@@ -7523,7 +7426,7 @@ inline void Convolution::runConv(eva::CommandBuffer cmdBuff, const Workload& wor
         implicit.gemm.descriptorSet.write({
             outTen.buffer(),
             inTen.buffer(),
-            implicit.transformedWeight,
+            weight,
             affine.bias,
             affine.scale,
         });
@@ -7539,13 +7442,10 @@ inline void Convolution::runConv(eva::CommandBuffer cmdBuff, const Workload& wor
     implicit.gemm.descriptorSet.write({
         outTen.buffer(),
         inTen.buffer(),
-        plan_.useCM
-            ? eva::Descriptor(implicit.transformedWeight)
-            : eva::Descriptor(weight),
+        weight,
         affine.bias,
         affine.scale,
-        workload.residual ? (*this)["residual"].buffer()
-                          : eva::Descriptor(weight),
+        workload.residual ? (*this)["residual"].buffer() : eva::Descriptor(weight),
     });
 
     const PushConstants constants = makePushConstants(workload);
@@ -7556,19 +7456,16 @@ inline void Convolution::runConv(eva::CommandBuffer cmdBuff, const Workload& wor
             constants,
             CEIL_DIV(CEIL_DIV(workload.co, 4u) * workload.spatialSize(), plan.wgSize));
     else
-        recordDispatch(
-            cmdBuff,
-            implicit.gemm,
-            constants,
-            CEIL_DIV(workload.spatialSize(), plan.wgN),
-            CEIL_DIV(workload.co, plan.wgM));
+    {
+        const auto [gx, folds] = foldGroupCount(device(), CEIL_DIV(workload.spatialSize(), plan.wgN));
+        recordDispatch(cmdBuff, implicit.gemm, constants, gx, CEIL_DIV(workload.co, plan.wgM), folds);
+    }
     cmdBuff.barrier(eva::SYNC_SCOPE::COMPUTE_WRITE / outTen.buffer() / eva::SYNC_SCOPE::COMPUTE_READ);
 }
 
 inline void Convolution::run(eva::CommandBuffer cmdBuff)
 {
     const Workload workload = makeWorkload();
-    transformWeight(workload);
     switch (plan_.path)
     {
         case ConvPlan::Path::K1S1:
