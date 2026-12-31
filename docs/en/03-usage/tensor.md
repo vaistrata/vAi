@@ -93,13 +93,31 @@ vai::Tensor quantized(ckpt["model.layers.0.mlp.down_proj.weight"], vai::Dtype::Q
 
 A quantized dtype has no fixed element size. `bytesPerElement()` returns 0 for it, and `numBytes()` computes the size through `tensorBytes()`, which includes the scales.
 
+A quantized dtype whose scale covers another number of elements, or that keeps an offset beside each scale, is made with `qDtype()`. The result is a `Dtype` too, so it goes wherever a `Dtype` is taken.
+
+```cpp
+const vai::Dtype wide = vai::qDtype(vai::Dtype::Qint8, 128);              // One scale per 128 elements
+const vai::Dtype withOffset = vai::qDtype(vai::Dtype::Qint4, 32, true);   // An FP16 offset beside each scale
+
+vai::Tensor weight(ckpt["model.layers.0.mlp.down_proj.weight"], wide);
+```
+
+| Argument | Meaning |
+|---|---|
+| Name | `Dtype::Qint8` or `Dtype::Qint4`. Sets the number of bits of a quant. |
+| `elemPerScale` | The number of elements of a row that one scale covers. A multiple of 8, and `K` must be a multiple of it. Equal to `K`, it gives one scale per row. |
+| `offset` | `true` keeps one FP16 offset beside each scale, and an element's value is scale × quant + offset. The default is `false`. |
+
+`Dtype::Qint8` and `Dtype::Qint4` have an `elemPerScale` of 32 and no offset.
+
 A quantized tensor is created from float data and then used as it is.
 
-- **Reading from a checkpoint**: `Tensor(SafetensorRef, Dtype)` and the `concat()` and `slice()` functions that take checkpoint entries (`SafetensorRef`) quantize a float tensor of the file as they read it. The tensor is read part by part, so the float data is never held in memory as a whole. An entry that a quantized dtype cannot hold, one that is not `[N, K]` with `K` a multiple of 32, is read as FP16 instead.
-- **Setting values**: `setFloats()` quantizes FP32 values that are already in memory.
+- **Reading from a checkpoint**: `Tensor(SafetensorRef, Dtype)` and the `concat()` and `slice()` functions that take checkpoint entries (`SafetensorRef`) quantize a float tensor of the file as they read it. The tensor is read part by part, so the float data is never held in memory as a whole. An entry that a quantized dtype cannot hold, one that is not `[N, K]` with `K` a multiple of `elemPerScale`, is read as FP16 instead.
+- **Setting values**: `<<` and `setData()` quantize float values that are already in memory.
+- **Converting a float tensor**: `convert(tensor, dtype)` returns a new tensor quantized from a float tensor that has CPU data. A shape the dtype cannot hold becomes FP16.
 - **Non-finite values**: A NaN or an infinity cannot be quantized. Reading or setting one throws `std::runtime_error`.
 
-**A quantized tensor takes the operations that keep its blocks whole.** `split()` and the member `concat()` work along the first axis as they do for a float tensor, and `reshape()` takes a shape `[N, K]` with `K` a multiple of 32. They move or share the quants and scales as they are, without quantizing again. `view()` takes whole blocks of rows: a shape `[N, K]` with `K` a multiple of 32, starting a multiple of 64 elements into the tensor. The tensor that `view()` returns reads the quants and scales of its rows in place, and a node that reads it takes both from it. `permute()` and `setData<T>()` do not accept a quantized tensor, and a quantized tensor is not converted back to a float dtype (`Fp32`, `Fp16`).
+**A quantized tensor takes the operations that leave its quants and scales as they are.** `split()` and the member `concat()` work along the first axis as they do for a float tensor, and `reshape()` takes a shape `[N, K]` with `K` a multiple of `elemPerScale`. They move or share the quants and scales as they are, without quantizing again. `view()` takes the same shapes. It starts a multiple of twice `elemPerScale` elements into the tensor (64 for `Qint8` and `Qint4`), or a multiple of `elemPerScale` for a dtype with offsets. The tensor that `view()` returns reads the quants and scales of its rows in place, and a node that reads it takes both from it. `permute()` and `setRawData()` do not accept a quantized tensor, and a quantized tensor is not converted back to a float dtype (`Fp32`, `Fp16`).
 
 The quantized dtypes are for weights. [`Linear`](../06-nodes.md#linear) and [`TokenEmbedding`](../06-nodes.md#tokenembedding) read a quantized tensor in their `weight` slot. A model's `wDefaultDtype` and `oDefaultDtype` must remain float dtypes.
 
@@ -107,24 +125,26 @@ The quantized dtypes are for weights. [`Linear`](../06-nodes.md#linear) and [`To
 
 ### 3.1 Float conversion and byte copy
 
-`setFloats()` takes FP32 values and converts them to the tensor's dtype. `setData<T>()` copies bytes without conversion.
+`setData()` works by the type of the values. `float` and FP16-bit (`uint16_t`) values are converted to the tensor's dtype, and integers (`int32_t`, `uint32_t`) keep their bytes in an `Fp32` tensor. `tensor << values` is `tensor.setData(values)`.
 
 ```cpp
 vai::Tensor values({4}, vai::Dtype::Fp16);
-values.setFloats({1.f, 2.f, 3.f, 4.f});   // Convert FP32 values to FP16
+values.setData({1.f, 2.f, 3.f, 4.f});   // Convert FP32 values to FP16
 ```
 
-Llama's token IDs are set as integer bytes. `ids` is a non-empty `std::vector<uint32_t>` returned by the tokenizer.
+Llama's token IDs are set as integers. `ids` is a non-empty `std::vector<uint32_t>` returned by the tokenizer.
 
 ```cpp
 vai::Tensor tokenIds({static_cast<uint32_t>(ids.size())});
-tokenIds.setData(ids.data());
+tokenIds << ids;
 ```
 
-This tensor has the default dtype `Fp32`, but `setData()` does not convert the IDs to floats. The integer bytes are stored in 4-byte elements, and the node that processes tokens reads them as integers.
+This tensor has the default dtype `Fp32`, but the IDs are not converted to floats. The integer bytes are stored in 4-byte elements, and the node that processes tokens reads them as integers.
 
-- For `setData<T>()`, `sizeof(T)` must equal the tensor's element size. The pointer must point to memory from which all elements can be read.
-- `setFloats()` and `setData()` are used only on tensors with an offset of 0.
+- The number of values must equal the tensor's element count.
+- `setData(std::move(values))` takes the vector over without a copy when its values need no conversion.
+- `setRawData(pointer)` keeps only the pointer, without copying the values. `sizeof(T)` must equal the tensor's element size, and the memory must stay alive until other values are set or the tensor is gone.
+- The functions that set values are used only on tensors with an offset of 0.
 
 ### 3.2 Upload timing
 
@@ -147,7 +167,7 @@ Rearrange or concatenate weights on the CPU before the first call. New values se
 | `split()` | Split along the first axis | New copy for each piece. Requires CPU data |
 | `concat()` | Concatenate along the first axis | New copy. Requires CPU data |
 
-A [quantized tensor](#23-quantized-dtypes) takes `reshape()`, `split()`, `concat()` and a `view()` over whole blocks of rows. `permute()` applies to tensors with a float dtype only.
+A [quantized tensor](#23-quantized-dtypes) takes `reshape()`, `split()`, `concat()` and a `view()` over rows in whole scales. `permute()` applies to tensors with a float dtype only.
 
 The element count of a `view()` can differ from the source.
 
@@ -186,7 +206,7 @@ When sharing part of the data is acceptable, using `view()` instead of `split()`
 
 ### 5.1 Reading GPU results on the CPU
 
-GPU computation may not be finished when a model call returns. `getData<T>()` waits for the computation and the download to complete, then returns a pointer to the CPU data. `downloadToHost()` only performs the download and returns no pointer.
+GPU computation may not be finished when a model call returns. `getData<T>()` waits for the computation and the download to complete, then returns the values copied into a `std::vector<T>`. `downloadToHost()` only performs the download and returns no values.
 
 The following example calls a Llama model `net` whose weights are prepared and reads the result token.
 
@@ -194,15 +214,15 @@ The following example calls a Llama model `net` whose weights are prepared and r
 vai::Tensor nextTokenId;
 net({{"inTokenIds", tokenIds}}, {{"nextTokenId", &nextTokenId}});
 
-const uint32_t* ids = nextTokenId.getData<uint32_t>();
+const std::vector<uint32_t> ids = nextTokenId.getData<uint32_t>();
 uint32_t token = ids[0];
 ```
 
-`T` must match the actual storage format of the result. Llama's `TopKSampling` stores token IDs as integers, so `getData<uint32_t>()` is used. A result stored as FP32 is read with the default `getData<float>()`.
+A `T` other than `float` must match the actual storage format of the result. Llama's `TopKSampling` stores token IDs as integers, so `getData<uint32_t>()` is used. A float result is read with the default `getData<float>()`, which converts an FP16 result to FP32.
 
-- `getData()` and `downloadToHost()` are used on tensors received as outputs of a model run.
+- `getData()`, `getRawData()` and `downloadToHost()` are used on tensors received as outputs of a model run.
 - Reading the same result again uses the CPU copy without downloading it again.
-- The returned pointer points to the tensor's CPU copy. It cannot be used once that copy changes or is freed.
+- `getRawData<T>()` returns a pointer to the tensor's CPU copy, without copying or converting the values. `sizeof(T)` must equal the element size, and the pointer cannot be used once that copy changes or is freed.
 
 To pass a result to another GPU operation, the tensor can be passed as an input without downloading it.
 
@@ -219,7 +239,7 @@ uint32_t savedToken = nextTokenId.getData<uint32_t>()[0];
 net.decode(&nextTokenId);
 ```
 
-For a result with multiple elements, copy the values read into a separate array or vector.
+The vector that `getData()` returns is a copy, so a result with multiple elements can be kept as it is.
 
 ### 5.3 Model and buffer lifetime
 

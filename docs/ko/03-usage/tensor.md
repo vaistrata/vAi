@@ -101,13 +101,31 @@ vai::Tensor quantized(ckpt["model.layers.0.mlp.down_proj.weight"], vai::Dtype::Q
 
 양자화 dtype에는 고정된 원소 크기가 없습니다. `bytesPerElement()`는 0을 돌려주고, `numBytes()`는 scale을 포함한 크기를 `tensorBytes()`로 계산합니다.
 
+scale 하나가 덮는 원소 수가 다르거나 scale마다 오프셋(offset)을 두는 양자화 dtype은 `qDtype()`으로 만듭니다. 돌려받은 값도 `Dtype`이므로 `Dtype`을 받는 곳에 그대로 넘깁니다.
+
+```cpp
+const vai::Dtype wide = vai::qDtype(vai::Dtype::Qint8, 128);              // scale 하나가 원소 128개
+const vai::Dtype withOffset = vai::qDtype(vai::Dtype::Qint4, 32, true);   // scale마다 FP16 오프셋
+
+vai::Tensor weight(ckpt["model.layers.0.mlp.down_proj.weight"], wide);
+```
+
+| 인자 | 의미 |
+|---|---|
+| 이름 | `Dtype::Qint8` 또는 `Dtype::Qint4`. quant의 비트 수를 정합니다. |
+| `elemPerScale` | 행에서 scale 하나가 덮는 원소 수. 8의 배수이고, `K`는 이 수의 배수여야 합니다. `K`와 같으면 행마다 scale이 하나입니다. |
+| `offset` | `true`이면 scale 옆에 FP16 오프셋을 하나씩 둡니다. 원소의 값은 scale × quant + 오프셋입니다. 기본값은 `false`입니다. |
+
+`Dtype::Qint8`과 `Dtype::Qint4`는 `elemPerScale`이 32이고 오프셋이 없는 dtype입니다.
+
 양자화 텐서는 실수 데이터에서 만들고, 만든 뒤에는 그대로 씁니다.
 
-- **체크포인트에서 읽기**: `Tensor(SafetensorRef, Dtype)`와, 체크포인트 항목(`SafetensorRef`)을 받는 `concat()`, `slice()`는 파일의 실수 텐서를 읽으면서 양자화합니다. 구간별로 읽으므로 실수 데이터 전체를 메모리에 두지 않습니다. 양자화 dtype으로 담을 수 없는 항목, 곧 `K`가 32의 배수인 `[N, K]`가 아닌 항목은 FP16으로 읽습니다.
-- **값 넣기**: `setFloats()`는 메모리에 있는 FP32 값을 양자화합니다.
+- **체크포인트에서 읽기**: `Tensor(SafetensorRef, Dtype)`와, 체크포인트 항목(`SafetensorRef`)을 받는 `concat()`, `slice()`는 파일의 실수 텐서를 읽으면서 양자화합니다. 구간별로 읽으므로 실수 데이터 전체를 메모리에 두지 않습니다. 양자화 dtype으로 담을 수 없는 항목, 곧 `K`가 `elemPerScale`의 배수인 `[N, K]`가 아닌 항목은 FP16으로 읽습니다.
+- **값 넣기**: `<<`와 `setData()`는 메모리에 있는 실수 값을 양자화합니다.
+- **실수 텐서 변환**: `convert(tensor, dtype)`는 CPU 데이터가 있는 실수 텐서를 양자화한 새 텐서를 돌려줍니다. 담을 수 없는 형상은 FP16으로 바꿉니다.
 - **유한하지 않은 값**: NaN과 무한대는 양자화할 수 없습니다. 이런 값을 읽거나 넣으면 `std::runtime_error`를 던집니다.
 
-**양자화 텐서는 블록을 그대로 두는 연산을 받습니다.** `split()`과 멤버 `concat()`은 실수 텐서처럼 첫 번째 축을 기준으로 동작하고, `reshape()`는 `K`가 32의 배수인 `[N, K]` 형상을 받습니다. 이 연산들은 quant와 scale을 그대로 옮기거나 공유하며, 다시 양자화하지 않습니다. `view()`는 블록 단위의 행을 받습니다. 형상은 `[N, K]`이고 `K`는 32의 배수이며, 시작 위치는 텐서의 처음에서 64의 배수만큼 떨어진 원소입니다. `view()`로 만든 텐서는 그 행들의 quant와 scale을 제자리에서 읽으며, 이 텐서를 읽는 노드는 두 위치를 모두 이 텐서에서 받습니다. `permute()`와 `setData<T>()`는 양자화 텐서를 받지 않으며, 양자화 텐서를 다시 실수 dtype(`Fp32`, `Fp16`)으로 바꾸지 않습니다.
+**양자화 텐서는 quant와 scale을 그대로 두는 연산을 받습니다.** `split()`과 멤버 `concat()`은 실수 텐서처럼 첫 번째 축을 기준으로 동작하고, `reshape()`는 `K`가 `elemPerScale`의 배수인 `[N, K]` 형상을 받습니다. 이 연산들은 quant와 scale을 그대로 옮기거나 공유하며, 다시 양자화하지 않습니다. `view()`도 같은 형상을 받습니다. 시작 위치는 텐서의 처음에서 `elemPerScale`의 두 배(`Qint8`과 `Qint4`는 64)의 배수만큼 떨어진 원소이고, 오프셋이 있는 dtype은 `elemPerScale`의 배수면 됩니다. `view()`로 만든 텐서는 그 행들의 quant와 scale을 제자리에서 읽으며, 이 텐서를 읽는 노드는 두 위치를 모두 이 텐서에서 받습니다. `permute()`와 `setRawData()`는 양자화 텐서를 받지 않으며, 양자화 텐서를 다시 실수 dtype(`Fp32`, `Fp16`)으로 바꾸지 않습니다.
 
 양자화 dtype은 가중치를 위한 것입니다. [`Linear`](../06-nodes.md#linear)와 [`TokenEmbedding`](../06-nodes.md#tokenembedding)은 `weight` 슬롯의 양자화 텐서를 읽습니다. 모델의 `wDefaultDtype`과 `oDefaultDtype`은 실수 dtype이어야 합니다.
 
@@ -117,24 +135,26 @@ vai::Tensor quantized(ckpt["model.layers.0.mlp.down_proj.weight"], vai::Dtype::Q
 
 ### 3.1 실수 변환과 바이트 복사
 
-`setFloats()`는 FP32 값을 받아 텐서의 dtype으로 변환합니다. `setData<T>()`는 변환 없이 바이트를 복사합니다.
+`setData()`는 값의 타입에 따라 동작합니다. `float`과 FP16 비트(`uint16_t`) 값은 텐서의 dtype으로 변환하고, 정수(`int32_t`, `uint32_t`)는 `Fp32` 텐서에 바이트 그대로 둡니다. `tensor << values`는 `tensor.setData(values)`와 같습니다.
 
 ```cpp
 vai::Tensor values({4}, vai::Dtype::Fp16);
-values.setFloats({1.f, 2.f, 3.f, 4.f});   // FP32 값을 FP16으로 변환
+values.setData({1.f, 2.f, 3.f, 4.f});   // FP32 값을 FP16으로 변환
 ```
 
-Llama의 토큰 ID는 정수 바이트로 넣습니다. `ids`는 토크나이저가 반환한 비어 있지 않은 `std::vector<uint32_t>`입니다.
+Llama의 토큰 ID는 정수로 넣습니다. `ids`는 토크나이저가 반환한 비어 있지 않은 `std::vector<uint32_t>`입니다.
 
 ```cpp
 vai::Tensor tokenIds({static_cast<uint32_t>(ids.size())});
-tokenIds.setData(ids.data());
+tokenIds << ids;
 ```
 
-이 텐서의 dtype은 기본값인 `Fp32`이지만, `setData()`는 ID를 실수로 변환하지 않습니다. 4바이트 원소 공간에 정수 바이트를 보관하고 토큰을 처리하는 노드가 정수로 읽습니다.
+이 텐서의 dtype은 기본값인 `Fp32`이지만, ID를 실수로 변환하지 않습니다. 4바이트 원소 공간에 정수 바이트를 보관하고 토큰을 처리하는 노드가 정수로 읽습니다.
 
-- `setData<T>()`의 `sizeof(T)`는 텐서의 원소 크기와 같아야 합니다. 포인터는 전체 원소를 읽을 수 있는 메모리를 가리켜야 합니다.
-- `setFloats()`와 `setData()`는 오프셋이 0인 텐서에만 사용합니다.
+- 값의 개수는 텐서의 원소 수와 같아야 합니다.
+- `setData(std::move(values))`는 변환이 필요 없으면 벡터를 복사하지 않고 넘겨받습니다.
+- `setRawData(pointer)`는 값을 복사하지 않고 포인터만 보관합니다. `sizeof(T)`가 텐서의 원소 크기와 같아야 하고, 다른 값을 넣거나 텐서가 사라질 때까지 그 메모리를 유지해야 합니다.
+- 값을 넣는 함수는 오프셋이 0인 텐서에만 사용합니다.
 
 ### 3.2 업로드 시점
 
@@ -159,7 +179,7 @@ tokenIds.setData(ids.data());
 | `split()` | 첫 번째 축을 기준으로 나눔 | 조각마다 새로 복사. CPU 데이터 필요 |
 | `concat()` | 첫 번째 축을 기준으로 결합 | 새로 복사. CPU 데이터 필요 |
 
-[양자화 텐서](#23-양자화-dtype)는 `reshape()`, `split()`, `concat()`과 블록 단위 행의 `view()`를 받습니다. `permute()`는 실수 dtype의 텐서에만 씁니다.
+[양자화 텐서](#23-양자화-dtype)는 `reshape()`, `split()`, `concat()`과 scale 단위 행의 `view()`를 받습니다. `permute()`는 실수 dtype의 텐서에만 씁니다.
 
 `view()`는 원본과 원소 수가 달라도 됩니다.
 
@@ -202,7 +222,7 @@ auto [gatePart, upPart] = gateUp.split(gate.shape()[0]);
 
 ### 5.1 GPU 결과를 CPU에서 읽기
 
-모델 호출이 반환할 때 GPU 계산이 끝나지 않았을 수 있습니다. `getData<T>()`는 계산 완료와 다운로드를 기다린 뒤 CPU 데이터의 포인터를 돌려줍니다. `downloadToHost()`는 포인터를 돌려주지 않고 다운로드만 수행합니다.
+모델 호출이 반환할 때 GPU 계산이 끝나지 않았을 수 있습니다. `getData<T>()`는 계산 완료와 다운로드를 기다린 뒤 값을 `std::vector<T>`로 복사해 돌려줍니다. `downloadToHost()`는 값을 돌려주지 않고 다운로드만 수행합니다.
 
 다음은 가중치가 준비된 Llama 모델 `net`을 호출하고 결과 토큰을 읽는 예입니다.
 
@@ -210,15 +230,15 @@ auto [gatePart, upPart] = gateUp.split(gate.shape()[0]);
 vai::Tensor nextTokenId;
 net({{"inTokenIds", tokenIds}}, {{"nextTokenId", &nextTokenId}});
 
-const uint32_t* ids = nextTokenId.getData<uint32_t>();
+const std::vector<uint32_t> ids = nextTokenId.getData<uint32_t>();
 uint32_t token = ids[0];
 ```
 
-`T`는 결과의 실제 저장 형식과 맞아야 합니다. Llama의 `TopKSampling`은 토큰 ID를 정수로 저장하므로 `getData<uint32_t>()`를 씁니다. FP32로 저장한 결과는 기본값인 `getData<float>()`로 읽습니다.
+`T`가 `float`이 아니면 결과의 실제 저장 형식과 맞아야 합니다. Llama의 `TopKSampling`은 토큰 ID를 정수로 저장하므로 `getData<uint32_t>()`를 씁니다. 실수 결과는 기본값인 `getData<float>()`로 읽으며, FP16 결과는 FP32로 변환해 돌려줍니다.
 
-- `getData()`와 `downloadToHost()`는 모델 실행의 출력으로 받은 텐서에 사용합니다.
+- `getData()`, `getRawData()`, `downloadToHost()`는 모델 실행의 출력으로 받은 텐서에 사용합니다.
 - 같은 결과를 다시 읽으면 다시 다운로드하지 않고 CPU 사본을 씁니다.
-- 반환한 포인터는 텐서의 CPU 사본을 가리킵니다. 그 사본이 바뀌거나 해제되면 사용할 수 없습니다.
+- `getRawData<T>()`는 값을 복사하거나 변환하지 않고 CPU 사본의 포인터를 돌려줍니다. `sizeof(T)`가 원소 크기와 같아야 하고, 포인터는 그 사본이 바뀌거나 해제되면 사용할 수 없습니다.
 
 결과를 다른 GPU 연산에 넘길 때는 다운로드하지 않고 해당 텐서를 입력으로 넘길 수 있습니다.
 
@@ -237,7 +257,7 @@ uint32_t savedToken = nextTokenId.getData<uint32_t>()[0];
 net.decode(&nextTokenId);
 ```
 
-원소가 여러 개인 결과는 읽은 값들을 별도 배열이나 벡터에 복사합니다.
+`getData()`가 돌려준 벡터는 사본이므로 원소가 여러 개인 결과도 그대로 보관할 수 있습니다.
 
 <a id="63-모델과-버퍼의-수명"></a>
 
