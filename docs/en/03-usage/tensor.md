@@ -76,7 +76,7 @@ const vai::Dtype wDt = net.config().wDefaultDtype;
 net.embedding["weight"] = vai::Tensor(ckpt["model.embed_tokens.weight"], wDt);
 ```
 
-A target dtype of `Dtype::Qint8` or `Dtype::Qint4` quantizes the data while it is read. An entry that is not `[N, K]` with `K` a multiple of 32 is read as FP16. [2.3 Quantized dtypes](#23-quantized-dtypes) describes the layout and the limits of a quantized tensor.
+A target dtype of `Dtype::Qint8` or `Dtype::Qint4` quantizes the data while it is read. An entry that does not have two or more axes with the last, `K`, a multiple of 32 is read as FP16. [2.3 Quantized dtypes](#23-quantized-dtypes) describes the layout and the limits of a quantized tensor.
 
 ```cpp
 vai::Tensor quantized(ckpt["model.layers.0.mlp.down_proj.weight"], vai::Dtype::Qint8);
@@ -84,7 +84,7 @@ vai::Tensor quantized(ckpt["model.layers.0.mlp.down_proj.weight"], vai::Dtype::Q
 
 ### 2.3 Quantized dtypes
 
-`Dtype::Qint8` and `Dtype::Qint4` store a weight in quantized form. A quantized tensor has the shape `[N, K]`, with `K` a multiple of 32 (`quantizeBlock`). One buffer holds the quant of every element, followed by one FP16 scale for each block of 32 elements along a row. An element's value is its quant multiplied by its block's scale.
+`Dtype::Qint8` and `Dtype::Qint4` store values in quantized form. A quantized tensor has two or more axes, and the size of the last, `K`, is a multiple of 32 (`quantizeBlock`). A weight is `[N, K]`. One buffer holds the quant of every element, followed by one FP16 scale for each block of 32 elements along a row. An element's value is its quant multiplied by its block's scale.
 
 | dtype | quant | Bytes per block of 32 elements |
 |---|---|---|
@@ -112,14 +112,14 @@ vai::Tensor weight(ckpt["model.layers.0.mlp.down_proj.weight"], wide);
 
 A quantized tensor is created from float data and then used as it is.
 
-- **Reading from a checkpoint**: `Tensor(SafetensorRef, Dtype)` and the `concat()` and `slice()` functions that take checkpoint entries (`SafetensorRef`) quantize a float tensor of the file as they read it. The tensor is read part by part, so the float data is never held in memory as a whole. An entry that a quantized dtype cannot hold, one that is not `[N, K]` with `K` a multiple of `elemPerScale`, is read as FP16 instead.
+- **Reading from a checkpoint**: `Tensor(SafetensorRef, Dtype)` and the `concat()` and `slice()` functions that take checkpoint entries (`SafetensorRef`) quantize a float tensor of the file as they read it. The tensor is read part by part, so the float data is never held in memory as a whole. An entry that a quantized dtype cannot hold, one with a single axis or with a last axis `K` that is not a multiple of `elemPerScale`, is read as FP16 instead.
 - **Setting values**: `<<` and `setData()` quantize float values that are already in memory.
 - **Converting a float tensor**: `convert(tensor, dtype)` returns a new tensor quantized from a float tensor that has CPU data. A shape the dtype cannot hold becomes FP16.
 - **Non-finite values**: A NaN or an infinity cannot be quantized. Reading or setting one throws `std::runtime_error`.
 
-**A quantized tensor takes the operations that leave its quants and scales as they are.** `split()` and the member `concat()` work along the first axis as they do for a float tensor, and `reshape()` takes a shape `[N, K]` with `K` a multiple of `elemPerScale`. They move or share the quants and scales as they are, without quantizing again. `view()` takes the same shapes. It starts a multiple of twice `elemPerScale` elements into the tensor (64 for `Qint8` and `Qint4`), or a multiple of `elemPerScale` for a dtype with offsets. The tensor that `view()` returns reads the quants and scales of its rows in place, and a node that reads it takes both from it. `permute()` and `setRawData()` do not accept a quantized tensor, and a quantized tensor is not converted back to a float dtype (`Fp32`, `Fp16`).
+**A quantized tensor takes the operations that leave its quants and scales as they are.** `split()` and the member `concat()` work along the first axis as they do for a float tensor, and `reshape()` takes a shape of two or more axes whose last is a multiple of `elemPerScale`. They move or share the quants and scales as they are, without quantizing again. `view()` takes the same shapes. It starts a multiple of twice `elemPerScale` elements into the tensor (64 for `Qint8` and `Qint4`), or a multiple of `elemPerScale` for a dtype with offsets. The tensor that `view()` returns reads the quants and scales of its rows in place, and a node that reads it takes both from it. `permute()` and `setRawData()` do not accept a quantized tensor, and a quantized tensor is not converted back to a float dtype (`Fp32`, `Fp16`).
 
-The quantized dtypes are for weights. [`Linear`](../06-nodes.md#linear) and [`TokenEmbedding`](../06-nodes.md#tokenembedding) read a quantized tensor in their `weight` slot. A model's `wDefaultDtype` and `oDefaultDtype` must remain float dtypes.
+The quantized dtypes are for weights and the KV cache. [`Linear`](../06-nodes.md#linear) and [`TokenEmbedding`](../06-nodes.md#tokenembedding) read a quantized tensor in their `weight` slot. [`CacheManager`](../06-nodes.md#cachemanager) quantizes the rows of its cache as it writes them when `kvCacheDtype` is a quantized dtype. A 4-bit cache loses more quality than an 8-bit one. A model's `wDefaultDtype` and `oDefaultDtype` must remain float dtypes.
 
 ## 3. Setting values and uploading to the GPU
 

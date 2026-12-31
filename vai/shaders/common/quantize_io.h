@@ -1,6 +1,6 @@
 // =============================================================================
-// quantize_io.h - read a quantized [R, K]: a weight, or the activation
-// quantize.comp makes for the integer kernels.
+// quantize_io.h - read a quantized [R, K]: a weight, the activation
+// quantize.comp makes for the integer kernels, or a K / V cache.
 //
 // One buffer holds every element's quant, row-major, then its fp16 scales
 // (vai/engine/quantize.h). A kernel reads it through two aliases: the quants
@@ -67,7 +67,20 @@
     (QUANT_BITS(Q) == 4u ? mat2x4(READ_4I4_LO((buf)[(e) >> 3]), READ_4I4_HI((buf)[(e) >> 3])) \
                          : mat2x4(READ_4I8((buf)[(e) >> 2]), READ_4I8((buf)[((e) >> 2) + 1u])))
 
-// Quants `q` (a float or a matrix) under one scale as their values, `s` that scale's READ_SCALE.
+// Quants `q` (a float, a vector or a matrix) under one scale as their values, `s` that scale's READ_SCALE.
 #define DEQUANTIZE(Q, q, s) (HAS_OFFSET(Q) ? (q) * (s).x + (s).y : (q) * (s).x)
+
+// Elements 4 i .. 4 i + 3 as their values: a word of int8 quants, or half a Qint4 word.
+#define DEQUANTIZE_4(Q, words, scales, R, K, i) \
+    DEQUANTIZE(Q, \
+               QUANT_BITS(Q) == 4u ? (((i) & 1u) == 0u ? READ_4I4_LO((words)[(i) >> 1]) : READ_4I4_HI((words)[(i) >> 1])) \
+                                   : READ_4I8((words)[i]), \
+               READ_SCALE(Q, words, scales, R, K, 4u * (i)))
+
+// Four int8 quants (ivec4) as one word, the lowest first: what READ_4I8 reads.
+#define PACK_4I8(q) (((q).x & 0xFF) | (((q).y & 0xFF) << 8) | (((q).z & 0xFF) << 16) | ((q).w << 24))
+
+// Eight 4-bit quants, the first four (ivec4 `lo`) and the last four (`hi`), as one Qint4 word.
+#define PACK_8I4(lo, hi) PACK_4I8(((lo) + 8) | (((hi) + 8) << 4))
 
 #endif // VAI_COMMON_QUANTIZE_IO_H

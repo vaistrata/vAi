@@ -25,10 +25,10 @@ struct QuantScheme
     // The bytes the scales of `count` elements take.
     size_t scaleBytes(size_t count) const noexcept { return count / elemPerScale * (offset ? 4 : 2); }
 
-    // Whether a tensor of `shape` can be laid out so: [N, K] with K whole scales.
+    // Whether a tensor of `shape` can be laid out so: two axes or more, the last in whole scales.
     bool fits(const std::vector<uint32_t>& shape) const noexcept
     {
-        return shape.size() == 2 && shape[1] % elemPerScale == 0;
+        return shape.size() >= 2 && shape.back() % elemPerScale == 0;
     }
 };
 

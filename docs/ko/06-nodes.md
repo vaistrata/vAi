@@ -193,7 +193,8 @@ so every count below stays per-sequence.
 
 Q, K, V arrive as three separate buffers (so callers can transform K but
 not V in between, e.g. CacheManager's RoPE). Supports GQA (numKVHeads <
-numQHeads). Q and K / V may differ in dtype (dtypeI / dtypeKV).
+numQHeads). Q and K / V may differ in dtype (dtypeI / dtypeKV). K / V of one sequence
+may be quantized: the kernels dequantize them as they read them, and compute as ever.
 
 Q is token-major, the projection's own layout. Its heads lead each token
 row, which may run on (a fused projection's K / V after them). K / V come
@@ -286,7 +287,7 @@ K turned by RoPE and K / V written into a KV cache from the start position to th
 **시그니처**
 
 - 입력: K / V [..., Tkv, H, Dh] this forward's keys and values, K unrotated; H is Hkv, or more when one sits in a fused projection's rows (kHeadOffset / vHeadOffset place them); K's and V's may differ; positions [Tkv, 3] with MRoPE, uint32 in 4-byte slots
-- 파라미터: K_cache / V_cache at Config::kvCacheDtype (a cache only)
+- 파라미터: K_cache / V_cache at Config::kvCacheDtype (a cache only): a float dtype, or a quantized one the kernel quantizes to as it writes a row
 - 출력: outK / outV, for Attention's K / V: K_cache / V_cache with a cache, else K turned and V; [Hkv, rows, Dh] each (headFirst), else [rows, Hkv, Dh], rows the cache's or Tkv
 
 **슬롯**
