@@ -81,7 +81,6 @@ inline void TokenEmbedding::prepare()
     VAI_ASSERT(wTen.isShapeOf(config_.vocabSize, config_.embedDim));
 
     const bool quant = isQuantDtype(wTen.dtype());
-    VAI_ASSERT(!quant || wTen.dtype() == Dtype::Qint8 || wTen.dtype() == Dtype::Qint4);   // the kernel reads these two
     Dtype wDtype = wTen.dtype();   // a quantized W alone leaves dtypeW unread
     if (config_.posTableSize)
     {

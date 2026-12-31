@@ -2,27 +2,37 @@
 // quantize_io.h - read a quantized [R, K]: a weight, or the activation
 // quantize.comp makes for the integer kernels.
 //
-// One buffer holds every element's quant, row-major, then an fp16 scale per
-// block of QUANTIZE_BLOCK elements along a row (vai/engine/quantize.h). A
-// kernel reads it through two aliases: the quants as int words (Q8: four per
-// word, Q4: eight) and the scales as float16_t.
+// One buffer holds every element's quant, row-major, then its fp16 scales
+// (vai/engine/quantize.h). A kernel reads it through two aliases: the quants
+// as int words (Q8: four per word, Q4: eight) and the scales as float16_t.
 // =============================================================================
 #ifndef VAI_COMMON_QUANTIZE_IO_H
 #define VAI_COMMON_QUANTIZE_IO_H
 
-// K elements a scale covers (vai::quantizeBlock).
+// K elements a scale of the activation covers (vai::quantizeBlock).
 #define QUANTIZE_BLOCK 32u
 
-// Whether dtype `t` is a quantized one: a float dtype and DTYPE_NONE are not.
-#define IS_QUANT_DTYPE(t) ((t) == DTYPE_Q8 || (t) == DTYPE_Q4)
+// Whether dtype `t` is a quantized one.
+#define IS_QUANT_DTYPE(t) ((t) != DTYPE_F32 && (t) != DTYPE_F16 && (t) != DTYPE_NONE)
 
-// The scale of element `e` of a quantized [R, K], as an index into `scales`, the float16_t
-// alias of its binding: the R * K / QUANTIZE_BLOCK scales end the bound range, which a view's
-// quants do not reach. The range is bound in whole 4-byte words, as a driver may round it up
-// to them, so an odd number of scales ends one fp16 short of it. K is whole blocks, so blocks
-// follow element order.
-#define SCALE_INDEX(scales, R, K, e) \
-    (uint((scales).length()) - (((R) * (K) / QUANTIZE_BLOCK + 1u) & ~1u) + (e) / QUANTIZE_BLOCK)
+// A quantized dtype is the value [elemPerScale][offset][bits] (vai::Dtype).
+#define QUANT_BITS(Q)     ((Q) % 10u)
+#define HAS_OFFSET(Q)     ((Q) / 10u % 10u != 0u)
+#define ELEM_PER_SCALE(Q) (IS_QUANT_DTYPE(Q) ? (Q) / 100u : 1u)   // 1 for another dtype, so that it divides
+#define SCALE_FP16S(Q)    (1u + (Q) / 10u % 10u)                  // fp16s per scale: 2 with an offset
+
+// The scale of element `e` of a quantized [R, K], as an index into `scales`, the float16_t alias of
+// its binding. The scales end the bound range, which a view's quants do not reach, and the range is
+// whole 4-byte words: an odd number of fp16s ends one short of it.
+#define SCALE_INDEX(Q, scales, R, K, e) \
+    (uint((scales).length()) - (((R) * (K) / ELEM_PER_SCALE(Q) * SCALE_FP16S(Q) + 1u) & ~1u) + \
+     (e) / ELEM_PER_SCALE(Q) * SCALE_FP16S(Q))
+
+// That scale and its offset (0 without one) as vec2. The two fill one word, read through `words`,
+// the int alias of the binding.
+#define READ_SCALE(Q, words, scales, R, K, e) \
+    (HAS_OFFSET(Q) ? unpackHalf2x16(uint((words)[SCALE_INDEX(Q, scales, R, K, e) >> 1])) \
+                   : vec2(float((scales)[SCALE_INDEX(Q, scales, R, K, e)]), 0.0))
 
 // Read quant `e` from an int[] buffer of int8 quants as float.
 #define READ_I8(buf, e) float(bitfieldExtract((buf)[(e) >> 2], int(8u * ((e) & 3u)), 8))
@@ -50,11 +60,14 @@
 #define I4_HI_BYTES(w) int(((((uint(w) >> 4) & 0x0F0F0F0Fu) | 0x80808080u) - 0x08080808u) ^ 0x80808080u)
 
 // Read quant `e` of a W of format Q as the float its scale multiplies.
-#define READ_QUANT(Q, buf, e) ((Q) == DTYPE_Q4 ? READ_I4(buf, e) : READ_I8(buf, e))
+#define READ_QUANT(Q, buf, e) (QUANT_BITS(Q) == 4u ? READ_I4(buf, e) : READ_I8(buf, e))
 
 // The same for the eight quants at `e` (a multiple of 8): the first four and the last four.
 #define READ_8QUANTS(Q, buf, e) \
-    ((Q) == DTYPE_Q4 ? mat2x4(READ_4I4_LO((buf)[(e) >> 3]), READ_4I4_HI((buf)[(e) >> 3])) \
-                     : mat2x4(READ_4I8((buf)[(e) >> 2]), READ_4I8((buf)[((e) >> 2) + 1u])))
+    (QUANT_BITS(Q) == 4u ? mat2x4(READ_4I4_LO((buf)[(e) >> 3]), READ_4I4_HI((buf)[(e) >> 3])) \
+                         : mat2x4(READ_4I8((buf)[(e) >> 2]), READ_4I8((buf)[((e) >> 2) + 1u])))
+
+// Quants `q` (a float or a matrix) under one scale as their values, `s` that scale's READ_SCALE.
+#define DEQUANTIZE(Q, q, s) (HAS_OFFSET(Q) ? (q) * (s).x + (s).y : (q) * (s).x)
 
 #endif // VAI_COMMON_QUANTIZE_IO_H

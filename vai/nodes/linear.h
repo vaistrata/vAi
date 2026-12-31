@@ -2806,7 +2806,8 @@ inline bool intelBlock2dDriver()
 // A quantized W needs K in whole 128s (4 scales a load).
 inline bool useXe3Cm(eva::Device device, Dtype iDtype, Dtype wDtype, uint32_t K)
 {
-    const bool weightOk = isQuantDtype(wDtype) ? K % 128u == 0u : wDtype == Dtype::Fp16 && K % 16u == 0u;
+    const bool blockScales = wDtype == Dtype::Qint8 || wDtype == Dtype::Qint4;
+    const bool weightOk = isQuantDtype(wDtype) ? blockScales && K % 128u == 0u : wDtype == Dtype::Fp16 && K % 16u == 0u;
     return device.vendorID() == eva::VENDOR_ID::INTEL && device.architectureID() == eva::Architecture::INTEL_XE3 &&
            ggmlCoopmatShape(device).valid() && intelBlock2dDriver() &&
            (iDtype == Dtype::Fp16 || iDtype == Dtype::Fp32) && weightOk;
@@ -3112,6 +3113,9 @@ inline bool useIntegerDot(eva::Device device, Dtype quantDtype, uint32_t M, uint
 {
     VAI_ASSERT(isQuantDtype(quantDtype));
 
+    if (K % quantizeBlock != 0u)   // they quantize the activation a block at a time
+        return false;
+
     if (!device.supportsDot4x8PackedSignedAccelerated() || device.subgroupSize() < 8u)
         return false;
 
@@ -3378,10 +3382,11 @@ inline void Linear::permuteGluRows(uint32_t G)
     Tensor permuted(pairShape ? std::vector{ N / 2u, 2u, K } : weight.shape(), weight.dtype());
     auto pipe = pipelinePool().request("linear-glu-rows", { eva::constant_id<SPEC_ID_DTYPE_W>(weight.dtype()) });
 
-    // One invocation per element; for a quantized W, per word of quants and per scale.
+    // One invocation per element; for a quantized W, per word of quants and per fp16 of its scales.
     const Dtype wDtype = weight.dtype();
-    const uint32_t units =
-        isQuantDtype(wDtype) ? N * K / (quantBits(wDtype) == 8 ? 4u : 8u) + N * K / quantizeBlock : N * K;
+    uint32_t units = N * K;
+    if (isQuantDtype(wDtype))
+        units = uint32_t(quantScheme(wDtype).quantBytes(units) / 4 + quantScheme(wDtype).scaleBytes(units) / 2);
     const uint32_t groups = CEIL_DIV(units, 256u), maxX = device().maxComputeWorkGroupCount()[0];
     const uint32_t gy = CEIL_DIV(groups, maxX), gx = CEIL_DIV(groups, gy);
     const uint32_t constants[] = { N, K, G };
@@ -3417,7 +3422,6 @@ inline void Linear::prepare()
     const Dtype accDtype = accDtype_;
 
     const bool quant = isQuantDtype(wDtype);
-    VAI_ASSERT(!quant || wDtype == Dtype::Qint8 || wDtype == Dtype::Qint4);   // the kernels read these two
     quantDtype_ = quant ? wDtype : Dtype::None;
     intDot_ = false;
 
@@ -3670,7 +3674,7 @@ inline void Linear::prepare()
                 accDtype == Dtype::Fp16 && !ggmlCoopmatShape(device()).accF16 ? Dtype::Fp32 : accDtype;
             const bool fuseGlu = config_.glu && plainOutput() && storeAllowed_;
             const bool fp16Io = iDtype == Dtype::Fp16 && wDtype == Dtype::Fp16 && oDtype == Dtype::Fp16;
-            // A quantized W splits on its scale blocks: the size given is rounded up to them.
+            // A quantized W splits on whole blocks: the size given is rounded up to them.
             splitSize = quant ? ROUNDUP_POW2(config_.splitSize, quantizeBlock) : config_.splitSize;
 
             // A quantized W leaves the epilogue to the reduce pass.
@@ -3690,9 +3694,9 @@ inline void Linear::prepare()
                 pickedSplits = amdLinearSplitCount(M, N, K, t, device());
             }
 
-            // The integer GEMM runs on the scalar warptile, whose k-block equals one
+            // The integer GEMM runs on the scalar warptile, whose k-block lies in one
             // scale block. A coopmat tile keeps the float kernel, which is faster there.
-            intDot_ = useIntDot && t.tK == 0;
+            intDot_ = useIntDot && t.tK == 0 && quantScheme(wDtype).elemPerScale % quantizeBlock == 0;
 
             if (splitSize > 0)
             {
@@ -3706,7 +3710,7 @@ inline void Linear::prepare()
                 if (t.kTailMasked)
                     splitSize = nvSplitSpan(K, splitCount, t);
             }
-            VAI_ASSERT(!quant || splitSize % quantizeBlock == 0);   // a split starts on a scale block
+            VAI_ASSERT(!quant || splitCount == 1 || splitSize % quantizeBlock == 0);   // a split starts on a block
 
             std::optional<RadvPick> radv;   // a lane tile or a linear-cm geometry to lay over t
 
