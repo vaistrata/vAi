@@ -1,6 +1,5 @@
 /*=============================================================================
- attention-fa-intel.comp: flash attention for Intel GPUs without a coopmat
-     path (Xe-LPG, Xe-HPG), separate Q/K/V, GQA
+ attention-fa-intel.comp: flash attention for Intel GPUs, separate Q/K/V, GQA
 
      O[nq, h, dh] = sum_j softmax(Q[h, nq] · K(h/groupSize, j) * scale)[j] * V(h/groupSize, j, dh)
 

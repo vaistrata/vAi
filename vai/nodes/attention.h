@@ -94,9 +94,9 @@ namespace vai::node {
     and the only FA tile past Dh 256 (384 / 512 on NVIDIA / AMD).
   - scalar FA (attention-fa): flash attention with per-(shape,
     vendor) tuned tiles, Dh <= 256; everything the cm gates reject.
-  - Intel FA (attention-fa-intel): Intel parts without a coopmat path, and
-    Xe3 where its three-pass path does not apply; a 16-row tile packs one KV
-    group's heads, subgroup-broadcast products.
+  - Intel FA (attention-fa-intel): Intel parts before Xe2, and Xe3 where its
+    three-pass path does not apply; a 16-row tile packs one KV group's heads,
+    subgroup-broadcast products.
   - naive (attention): the unconditional fallback — unfamiliar
     devices degrade instead of crashing. See supportsFlashAttention().
   - Xe3 on the fork's 2D block loads (ANV_CMAT_BLOCK2D=1), fp16 throughout.
@@ -108,11 +108,6 @@ namespace vai::node {
     attention-prep-xe3 lays V out. With a key count: one sequence and one KV
     head, no ring. Without one: any. Under 64 rows a KV head, and everything
     else on Xe3, keep the kernels below. See prepare().
-
-  Intel's coopmat tiles (Xe2, and Xe3 for the grids the Intel kernel leaves)
-  run attention-fa-cm-intel, the kernel Intel was verified with, under the
-  tuning it was verified with; the other vendors' tuning moved
-  attention-fa-cm on.
 
   The path and tuning are selected per (shape, device) in prepare(); a tuning
   change re-requests the pipeline from the pool.
@@ -178,7 +173,7 @@ public:
         uint32_t tileTokens = 0;   // tokens one workgroup covers ...
         uint32_t tileHeads = 0;    // ... x query heads it covers (> 1: one KV group's, packed)
         // Kernel
-        bool coopmat = false;   // the coopmat kernel instead of the scalar one (on Intel, attention-fa-cm-intel)
+        bool coopmat = false;   // the coopmat kernel instead of the scalar one
         bool intel = false;     // attention-fa-intel (packs its KV group itself)
         // Precision
         bool stagingF16 = false;   // scalar: the shared Q and K / V tiles are f16 (= ggml FLOAT_TYPE)
@@ -296,8 +291,7 @@ private:
     // one sequence with the query heads that share it; a chunk is some heads of the only group, or
     // whole groups run as one batched dispatch.
     bool xe3_ = false;
-    uint32_t xe3Keys_ = 0;       // key columns of S: K / V's rows
-    uint32_t xe3KeyRows_ = 0;    // xe3Keys_ up to whole 16s: key rows of P and V
+    uint32_t xe3KeyRows_ = 0;    // K / V's rows up to whole 16s: key rows of P and V
     uint32_t xe3Dh16_ = 0;       // headDim up to whole 16s (Q is padded to it when they differ)
     uint32_t xe3PerChunk_ = 0;   // tokens (one group) or groups a chunk of S / P holds
     bool xe3CopyQ_ = false;      // the products read Q's packed, padded copy (xe3Q)
@@ -374,27 +368,10 @@ inline size_t tileSharedMemoryBytes(const Attention::PipeParamsFA& t, uint32_t D
     return bytes;
 }
 
-// The same for Intel's coopmat kernel (attention-fa-cm-intel), the fixed 16x64 tile: the budget it was
-// verified with.
-inline size_t intelCoopmatTileSharedMemoryBytes(const Attention::PipeParamsFA& t, uint32_t Dh)
-{
-    constexpr size_t vec4 = 16, f16vec4 = 8;   // bytes
-    const size_t dh4Pad = ((Dh + 15) & ~15u) / 4;
-    const bool smallKv = !t.shmemStaging && dh4Pad == Dh / 4;
-    const size_t parts = (t.shmemStaging && Dh == 256) ? 2 : 1;   // KV_PARTS
-    size_t bytes = 16 * (dh4Pad + 2) * f16vec4;                   // s_q
-    bytes += 64 * (smallKv ? 16 : dh4Pad / parts + 2) * f16vec4;   // s_kv
-    bytes += (vec4 + f16vec4) * 64 * (16 / 4);                     // s_s / s_p
-    bytes += 16 * (dh4Pad + 2) * f16vec4;                          // s_pv
-    return bytes;
-}
-
-// Whether the tile fits the device's shared memory, laid out as the kernel the device runs.
+// Whether the tile fits the device's shared memory.
 inline bool tileFitsSharedMemory(const Attention::PipeParamsFA& t, uint32_t Dh, eva::Device device)
 {
-    const bool intelCoopmat = device.vendorID() == eva::VENDOR_ID::INTEL && t.coopmat;
-    const size_t bytes = intelCoopmat ? intelCoopmatTileSharedMemoryBytes(t, Dh) : tileSharedMemoryBytes(t, Dh);
-    return bytes <= device.maxComputeSharedMemorySize();
+    return tileSharedMemoryBytes(t, Dh) <= device.maxComputeSharedMemorySize();
 }
 
 // 16x16x16 f16 x f16 at subgroup scope with both f32 and f16 accumulators, as upstream requires
@@ -764,23 +741,19 @@ inline void amdFlashAttentionOptions(Attention::PipeParamsFA& t, uint32_t Dh, ui
 // Intel
 /////////////////////////////////////////////////////////////////////////////////////////
 
-// Intel kernel (attention-fa-intel) for Intel parts the coopmat path leaves
-// out: a 16-row tile of tileTokens tokens x the KV group's heads, subgroups of
-// 16 taking 8 keys each, at most 22 KB of shared memory. The KV group has to
-// fit the tile and its rows to fill it (Tq x groupSize >= 16). Otherwise the
-// ggml kernels: cm on Xe2 / Xe3, else the scalar tile.
-// Xe3 takes the Intel kernel too: its matrix engine serves the three-pass path
-// (prepare()'s xe3_), and where that does not apply this kernel runs pi0.5's
-// attention in half the time of the coopmat one (121 ms against 240 ms an
-// inference on an Arc B390), with 128 threads up to Dh 127.
+// Intel kernel (attention-fa-intel), on every part but Xe2: a 16-row tile of
+// tileTokens tokens x the KV group's heads, subgroups of 16 taking 8 keys each,
+// at most 22 KB of shared memory. The KV group has to fit the tile and its rows
+// to fill it (Tq x groupSize >= 16). Otherwise, and on Xe2, the scalar tile.
+// On Xe3 its matrix engine serves the three-pass path (prepare()'s xe3_), and
+// where that does not apply this kernel runs, with 128 threads up to Dh 127.
 inline Attention::PipeParamsFA intelFlashAttentionTile(uint32_t Dh, uint32_t nRows, uint32_t nKv, uint32_t groupSize,
                                                        uint32_t Tq, eva::Device device)
 {
-    const bool xe2Plus = device.architectureID() == eva::Architecture::INTEL_XE2 ||
-                         device.architectureID() == eva::Architecture::INTEL_XE3;
-
-    const bool xe3 = device.architectureID() == eva::Architecture::INTEL_XE3;
-    if ((!xe2Plus || xe3) && device.supportsSubgroupExtendedTypes() && groupSize <= 16u && Tq * groupSize >= 16u)
+    const eva::Architecture arch = device.architectureID();
+    const bool xe3 = arch == eva::Architecture::INTEL_XE3;
+    if (arch != eva::Architecture::INTEL_XE2 && device.supportsSubgroupExtendedTypes() && groupSize <= 16u &&
+        Tq * groupSize >= 16u)
     {
         const uint32_t wgSize = Dh <= (xe3 ? 127u : 64u) ? 128u : 256u;
         Attention::PipeParamsFA t = {
@@ -792,15 +765,6 @@ inline Attention::PipeParamsFA intelFlashAttentionTile(uint32_t Dh, uint32_t nRo
         t.qkAccF16 = true;   // Q K^T: 32 head dims in fp16, the rest in fp32
         t.oAccF16 = true;    // O in fp16
         return t;
-    }
-
-    // Vendor screen for the cm kernel (ggml_vk_khr_cooperative_matrix_support
-    // port): Intel runs it on Xe2 / Xe3 only. No K/V staging.
-    if (xe2Plus)
-    {
-        Attention::PipeParamsFA t = coopmatFlashAttentionTile(Dh, nRows, /*staging*/ false, device);
-        if (t.valid())
-            return t;
     }
 
     // Intel: don't force a subgroup size (upstream disable_subgroups); sg=32
@@ -820,7 +784,7 @@ inline Attention::PipeParamsFA intelFlashAttentionTile(uint32_t Dh, uint32_t nRo
 // Xe core, which holds 128 hardware threads (16 EUs x 8) = 128 / (wgSize / 16)
 // workgroups, but no more spans than the keys a recording can reach have
 // blocks: the rows a key count reaches, or without one this dispatch's own keys.
-// The ggml kernels take the occupancy count, with pre-Xe2 cores counted double
+// The scalar kernel takes the occupancy count, with pre-Xe2 cores counted double
 // (ggml's Alchemist multiplier; not applied to the placeholder).
 inline uint32_t intelFlashAttentionSplitK(
     uint32_t totalWgs, uint32_t nKv, uint32_t countedRows, const Attention::PipeParamsFA& t, eva::Device device)
@@ -1052,8 +1016,6 @@ inline void Attention::prepare()
 
     const Dtype iDtype = Q.dtype();
     const Dtype kvDtype = K.dtype();
-    // Intel keeps the tuning it was verified with, and its coopmat tiles the kernel too (attention-fa-cm-intel).
-    const bool intelKernels = device().vendorID() == eva::VENDOR_ID::INTEL;
 
     B = outerSize(qShape, 3);
     VAI_ASSERT(outerSize(kvShape, 3) == B);
@@ -1085,7 +1047,8 @@ inline void Attention::prepare()
     // the dispatch holds, for the tuning alone: a ring keeps the last rows positions
     // (Intel's tuning counts them as it did).
     const uint32_t Dh = config_.headDim;
-    const uint32_t nKv = config_.ringKeys && !intelKernels ? std::min(keys, kvRows) : keys;
+    const uint32_t nKv =
+        config_.ringKeys && device().vendorID() != eva::VENDOR_ID::INTEL ? std::min(keys, kvRows) : keys;
     // Xe3 on the fork's 2D block loads: Q K^T and P V run on the Linear kernel (linear-cm-xe3) with a
     // softmax pass between them, fp16 throughout. Every size is K / V's rows, so the recording holds while
     // a key count moves. With one: one sequence, one KV head, no ring. Without one: any sequences and heads,
@@ -1142,8 +1105,7 @@ inline void Attention::prepare()
             if (!descSetXe3OnePass_)
                 descSetXe3OnePass_ = gVaiDestSetPool(pipeXe3OnePass_.descSetLayout(0));
         }
-        xe3Keys_ = kvRows;
-        xe3KeyRows_ = ROUNDUP(xe3Keys_, 16u);
+        xe3KeyRows_ = ROUNDUP(kvRows, 16u);
         xe3Dh16_ = ROUNDUP(Dh, 16u);
         const bool padQ = xe3Dh16_ != Dh;
         // The products read Q's rows in place where one group's lie packed, (token, head), and Dh is whole
@@ -1288,26 +1250,6 @@ inline void Attention::prepare()
                     eva::constant_id<1>(t.tileTokens),
                     eva::constant_id<3>(Dh),
                     eva::constant_id<4>(uint32_t(t.qkAccF16)),
-                    eva::constant_id<10>(uint32_t(t.oAccF16)),
-                    eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),       // kvHeadFirst
-                    eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
-                    eva::constant_id<13>(iDtype),                              // dtypeI (Q)
-                    eva::constant_id<14>(kvDtype),                             // dtypeKV (K / V)
-                    eva::constant_id<15>(uint32_t(t.hasKeyCount)),             // hasKeyCount
-                    eva::constant_id<SPEC_ID_ROPE_POS_TYPE>(ropePosType),      // Q's RoPE
-                    eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
-                    eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
-                    eva::constant_id<SPEC_ID_ROPE_TILE_SIZE>(ropeTileSize),
-                    eva::constant_id<SPEC_ID_DTYPE_O>(oDtype)
-                }, { .requiredSubgroupSize = t.sgSize });
-            else if (intelKernels && t.coopmat)   // Intel's coopmat kernel, as verified there
-                pipeFA = pipelinePool().request("attention-fa-cm-intel", {
-                    eva::constant_id<0>(t.wgSize),
-                    eva::constant_id<1>(t.wgRows),
-                    eva::constant_id<2>(t.wgKv),
-                    eva::constant_id<3>(Dh),
-                    eva::constant_id<6>(t.sgSize),
-                    eva::constant_id<7>(uint32_t(t.shmemStaging)),
                     eva::constant_id<10>(uint32_t(t.oAccF16)),
                     eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),       // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys

@@ -9,7 +9,7 @@
 | [Activation](#activation) | Applies an element-wise activation. | `activation.comp` |
 | [Add](#add) | element-wise addition for residual connections | `add.comp` |
 | [Argmax](#argmax) | Row-wise argmax / greedy sampling | `argmax.comp` |
-| [Attention](#attention) | causal attention (GQA) over K / V rows, split between five paths | `attention-cm-xe3.comp`, `linear-cm-xe3.comp`, `attention-prep-xe3.comp`, `attention-softmax-xe3.comp`, `attention-fa-intel.comp`, `attention-fa-cm-intel.comp`, `attention-fa-cm.comp`, `attention-fa.comp`, `attention-fa-reduce-intel.comp`, `attention-fa-reduce.comp`, `attention.comp`, `rope.comp` |
+| [Attention](#attention) | causal attention (GQA) over K / V rows, split between five paths | `attention-cm-xe3.comp`, `linear-cm-xe3.comp`, `attention-prep-xe3.comp`, `attention-softmax-xe3.comp`, `attention-fa-intel.comp`, `attention-fa-cm.comp`, `attention-fa.comp`, `attention-fa-reduce-intel.comp`, `attention-fa-reduce.comp`, `attention.comp`, `rope.comp` |
 | [CacheManager](#cachemanager) | K turned by RoPE and K / V written into a KV cache from the start position to the end position, which the node then writes, in one dispatch; without a cache, K turned and K / V laid out for the attention | `cache-manager.comp` |
 | [Concat](#concat) | join inputs along one axis | `concat.comp` |
 | [Convolution](#convolution) | 2D convolution with device-selected direct, implicit, or Winograd plans | `conv-k1s1-gemm-cm.comp`, `conv-k1s1-gemm.comp`, `conv-k3s2-gemm-cm.comp`, `conv-k3s1-implicit-gemm-cm.comp`, `conv-k3s2-implicit-gemm-cm.comp`, `conv-k3s1-implicit-gemm.comp`, `conv-implicit-gemm.comp`, `conv-k7s2-direct.comp`, `conv-k7s2-direct-weight.comp`, `conv-implicit-gemm-cm.comp`, `conv-k3s2-gemm.comp`, `cm-transform.comp`, `conv-k3s1-winograd-filter-transform.comp`, `conv-k3s1-winograd-input.comp`, `conv-k3s1-winograd-output.comp`, `bn-reduce.comp`, `conv-k3s1-winograd-gemm.comp`, `conv-k3s1-winograd-gemm-cm.comp` |
@@ -212,9 +212,9 @@ fixed 16x64 tile; prefill and GQA-packed decode on cm-capable devices,
 and the only FA tile past Dh 256 (384 / 512 on NVIDIA / AMD).
 - scalar FA (attention-fa): flash attention with per-(shape,
 vendor) tuned tiles, Dh <= 256; everything the cm gates reject.
-- Intel FA (attention-fa-intel): Intel parts without a coopmat path, and
-Xe3 where its three-pass path does not apply; a 16-row tile packs one KV
-group's heads, subgroup-broadcast products.
+- Intel FA (attention-fa-intel): Intel parts before Xe2, and Xe3 where its
+three-pass path does not apply; a 16-row tile packs one KV group's heads,
+subgroup-broadcast products.
 - naive (attention): the unconditional fallback — unfamiliar
 devices degrade instead of crashing. See supportsFlashAttention().
 - Xe3 on the fork's 2D block loads (ANV_CMAT_BLOCK2D=1), fp16 throughout.
@@ -226,11 +226,6 @@ kernel (linear-cm-xe3) with attention-softmax-xe3 between them, after
 attention-prep-xe3 lays V out. With a key count: one sequence and one KV
 head, no ring. Without one: any. Under 64 rows a KV head, and everything
 else on Xe3, keep the kernels below. See prepare().
-
-Intel's coopmat tiles (Xe2, and Xe3 for the grids the Intel kernel leaves)
-run attention-fa-cm-intel, the kernel Intel was verified with, under the
-tuning it was verified with; the other vendors' tuning moved
-attention-fa-cm on.
 
 The path and tuning are selected per (shape, device) in prepare(); a tuning
 change re-requests the pipeline from the pool.
@@ -267,7 +262,6 @@ count, which grows under a recording, so the kernel derives that per forward.
 - `vai/shaders/attention-prep-xe3.comp`
 - `vai/shaders/attention-softmax-xe3.comp`
 - `vai/shaders/attention-fa-intel.comp`
-- `vai/shaders/attention-fa-cm-intel.comp`
 - `vai/shaders/attention-fa-cm.comp`
 - `vai/shaders/attention-fa.comp`
 - `vai/shaders/attention-fa-reduce-intel.comp`
