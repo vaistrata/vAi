@@ -17,6 +17,7 @@
            (pvDrainParts: unstaged, one head-dim part at a time).
            persistentOAcc keeps O in the coopmat accumulators across tiles
            instead, rescaled only when a row max jumps.
+ qkAccF16 / oAccF16 sum S / P * V in f16.
 
  K/V staging (shmemStaging): staged pipelines copy every tile in KV_PARTS
  head-dim parts of 128 dims or stagedPartDims (16-byte loads with kvWideLoads; prefetchV issues the V loads
@@ -68,9 +69,11 @@ layout(constant_id = 2) const uint wgKv         = 64;   // KV columns per tile (
 layout(constant_id = 3) const uint Dh           = 64;   // head dim
 layout(constant_id = 6) const uint sgSize       = 32;   // device subgroup size (forced on the pipeline)
 layout(constant_id = 7) const uint shmemStaging = 0;    // stage K/V tiles through shared f16 (the vendor's choice; = upstream SHMEM_STAGING)
+layout(constant_id = 10) const uint oAccF16     = 0;         // O sums in f16: a tile's P.V, its drain and the acc registers (no persistentOAcc)
 layout(constant_id = 11) const uint kvHeadFirst = 1;         // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys    = 0;         // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint dtypeI      = 0;         // Q dtype
+layout(constant_id = 14) const uint qkAccF16    = 0;         // S sums in f16 and goes to the softmax through s_p
 layout(constant_id = 15) const uint hasKeyCount = 0;         // 1: the keys are the first keyCount rows
 layout(constant_id = 16) const uint dtypeKV     = 0;         // K / V dtype
 layout(constant_id = 17) const uint skipEmptySplits = 0;     // a split with no keys marks its partial empty and returns
@@ -184,12 +187,15 @@ const uint P_STRIDE = wgRows / 4u;   // f16vec4, row-packed
 const uint DRAIN_PARTS  = (shmemStaging != 0u) ? KV_PARTS : ((pvDrainParts > 1u) ? pvDrainParts : 1u);
 const uint DH4_DRAIN    = DH4_PAD / DRAIN_PARTS;
 const uint CHUNKS_DRAIN = DH_CHUNKS / DRAIN_PARTS;
-const uint PV_STRIDE = DH4_DRAIN + 2u;   // vec4 (f32)
-const uint SS_DRAIN  = (wgKv * S_STRIDE > wgRows * PV_STRIDE) ? wgKv * S_STRIDE : wgRows * PV_STRIDE;
-const bool PERSISTENT_O = (persistentOAcc != 0u) && (shmemStaging != 0u);
+const uint PV_STRIDE = DH4_DRAIN + 2u;   // vec4 (f32), or f16vec4 in s_pv (oAccF16)
+// s_s holds S^T, then the P.V drain. An f16 S goes through s_p instead, an f16 O through s_pv.
+const uint S_PART    = (qkAccF16 != 0u) ? 0u : wgKv * S_STRIDE;
+const uint PV_PART   = (oAccF16 != 0u) ? 0u : wgRows * PV_STRIDE;
+const uint SS_DRAIN  = (S_PART > PV_PART) ? S_PART : PV_PART;
+const bool PERSISTENT_O = (persistentOAcc != 0u) ? ((shmemStaging != 0u) ? (oAccF16 == 0u) : false) : false;
 const uint OC_PER_SG = (DH_CHUNKS + NUM_SG - 1u) / NUM_SG;    // PERSISTENT_O: O chunks a subgroup owns
 const uint CORR_BASE = SS_DRAIN;                              // PERSISTENT_O: per-row corr, one vec4 per four rows
-const uint SS_SIZE   = PERSISTENT_O ? SS_DRAIN + wgRows / 4u : SS_DRAIN;
+const uint SS_SIZE   = PERSISTENT_O ? SS_DRAIN + wgRows / 4u : ((SS_DRAIN > 0u) ? SS_DRAIN : 1u);
 const float RESCALE_LOG2 = 8.0;   // PERSISTENT_O: P stays <= 2^(8 - 3) = 32 in f16
 
 // Small unstaged staging (= ggml SHMEM_STAGING=0 kvsh): when full tiles
@@ -211,9 +217,10 @@ const float QK_MAX_OFFSET = 3.0;   // log2(8) (= ggml FATTN_KQ_MAX_OFFSET)
 
 shared f16vec4 s_q[wgRows * Q_STRIDE];      // Q tile, unscaled (scale applied to S)
 shared f16vec4 s_kv[SMALL_KV ? wgKv * VS_STRIDE : wgKv * KV_STRIDE];   // one head-dim part of the K, then V tile (SMALL_KV: tail-only chunks), zero-filled
-// S is fp32 fixed (= llama.cpp production, PREC_F32 always)
+// S is fp32 by default (= llama.cpp production, PREC_F32 always)
 shared vec4 s_s[SS_SIZE];                   // S^T, then the P.V drain (f32)
-shared f16vec4 s_p[wgKv * P_STRIDE];        // P^T = exp2(S * log2(e) - m) exchange
+shared f16vec4 s_p[wgKv * P_STRIDE];        // P^T = exp2(S * log2(e) - m) exchange; qkAccF16: S^T (f16) ahead of it
+shared f16vec4 s_pv[(oAccF16 != 0u) ? wgRows * PV_STRIDE : 1u];   // oAccF16: the P.V drain (f16)
 
 // Direct global coopMatLoad for unstaged full f16 tiles; f32-source tiles
 // stage instead (an f32 A/B coopmat is a shape no device reports). kvStep (here and
@@ -278,18 +285,22 @@ void stageVPassSmall(uint jBase, uint pass, uint keys, uint tileBase, uint kvSte
 #define ROW_TOK(row)   (packed ? qTile : qTile * wgRows + (row))
 #define ROW_VALID(row) (packed ? (row) < gqaRatio : qTile * wgRows + (row) < Tq)
 
-// One head-dim part of P.V from s_s into acc, rescaled by corr.
-#define PULL_PV(part)                                                                              \
+// One head-dim part of P.V from its drain into the acc registers, rescaled by corr: s_s into acc32, or with
+// oAccF16 s_pv into acc16. The constant picks the sweep whole, so the one left is the plain loop.
+#define PULL_PV_AS(part, acc, drain, T)                                                            \
     [[unroll]] for (uint r = 0u; r < ROWS_PER_SG; ++r)                                             \
         [[unroll]] for (uint k = 0u; k < PV4_PER_LANE; ++k)                                        \
         {                                                                                          \
             uint d = k * sgSize + lane;                                                            \
             if (d < DH4 && d >= (part) * DH4_DRAIN && d < (part) * DH4_DRAIN + DH4_DRAIN)          \
             {                                                                                      \
-                acc32[r * PV4_PER_LANE + k] = acc32[r * PV4_PER_LANE + k] * corr[r]                \
-                    + s_s[(rowBase + r) * PV_STRIDE + d - (part) * DH4_DRAIN];                     \
+                acc[r * PV4_PER_LANE + k] = acc[r * PV4_PER_LANE + k] * T(corr[r])                 \
+                    + drain[(rowBase + r) * PV_STRIDE + d - (part) * DH4_DRAIN];                   \
             }                                                                                      \
         }
+#define PULL_PV(part)                                                                              \
+    if (oAccF16 != 0u) { PULL_PV_AS(part, acc16, s_pv, float16_t) }                                \
+    else { PULL_PV_AS(part, acc32, s_s, float) }
 
 f16vec4 halfLo(uvec4 u) { return f16vec4(unpackFloat2x16(u.x), unpackFloat2x16(u.y)); }
 f16vec4 halfHi(uvec4 u) { return f16vec4(unpackFloat2x16(u.z), unpackFloat2x16(u.w)); }
@@ -407,14 +418,18 @@ void main()
     }
     barrier();   // s_q ready
 
-    // Per-thread state: my subgroup's rows x my head-dim lane stripe, all fp32.
+    // Per-thread state: my subgroup's rows x my head-dim lane stripe; m / l fp32, the running O follows oAccF16.
     float m[ROWS_PER_SG];
     float l[ROWS_PER_SG];
-    vec4  acc32[ROWS_PER_SG * PV4_PER_LANE];
+    vec4    acc32[(oAccF16 == 0u) ? ROWS_PER_SG * PV4_PER_LANE : 1u];
+    f16vec4 acc16[(oAccF16 != 0u) ? ROWS_PER_SG * PV4_PER_LANE : 1u];
     float corr[ROWS_PER_SG];
     [[unroll]] for (uint r = 0u; r < ROWS_PER_SG; ++r) { m[r] = -1e30; l[r] = 0.0; }
     [[unroll]] for (uint x = 0u; x < ROWS_PER_SG * PV4_PER_LANE; ++x)
-        acc32[x] = vec4(0.0);
+    {
+        if (oAccF16 != 0u) acc16[x] = f16vec4(0.0);
+        else acc32[x] = vec4(0.0);
+    }
     // PERSISTENT_O: my head-dim chunks {sg, sg + 4, ...} of O for every tile row.
     coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> oacc[PERSISTENT_O ? OC_PER_SG : 1u];
     if (PERSISTENT_O)
@@ -500,10 +515,15 @@ void main()
 
             // (b) GEMM1: my subgroup's 16 KV rows of S^T = K * Q^T; unstaged
             // full tiles load K straight from global. fp32 accumulator (see
-            // the s_s declaration).
+            // the s_s declaration), or with qkAccF16 the f16 one: both are
+            // declared and the constant picks one.
             {
-                coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> S =
-                    coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
+                coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> S;
+                coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> Sh;
+                if (qkAccF16 != 0u)
+                    Sh = coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(float16_t(ACC_ZERO));
+                else
+                    S = coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
                 [[unroll]] for (uint dc = 0u; dc < DH_CHUNKS; ++dc)
                 {
                     coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> A;
@@ -537,12 +557,19 @@ void main()
                         A = loadKDirect(kTile + (jBase + sg * MAT) * kvStep + dc * (MAT / 4u), kvStep);
                     coopMatLoad(B, s_q, dc * (MAT / 4u), Q_STRIDE,
                                 gl_CooperativeMatrixLayoutColumnMajor);
-                    S = coopMatMulAdd(A, B, S);
+                    if (qkAccF16 != 0u) Sh = coopMatMulAdd(A, B, Sh);
+                    else S = coopMatMulAdd(A, B, S);
                 }
-                coopMatStore(S, s_s, (sg * MAT) * S_STRIDE, S_STRIDE,
-                             gl_CooperativeMatrixLayoutRowMajor);
+                // The f16 S^T takes s_p, which the last tile's GEMM2 is done reading (the barriers above):
+                // the softmax lanes read their columns there before they write P^T over them.
+                if (qkAccF16 != 0u)
+                    coopMatStore(Sh, s_p, (sg * MAT) * P_STRIDE, P_STRIDE,
+                                 gl_CooperativeMatrixLayoutRowMajor);
+                else
+                    coopMatStore(S, s_s, (sg * MAT) * S_STRIDE, S_STRIDE,
+                                 gl_CooperativeMatrixLayoutRowMajor);
             }
-            barrier();   // s_s ready; K reads done (s_kv reusable for V)
+            barrier();   // S^T ready; K reads done (s_kv reusable for V)
 
             // (c) Exclusion + exact-row-max online softmax on my rows; P -> s_p.
             // One barrier after covers both this and the V staging below.
@@ -559,7 +586,8 @@ void main()
                     uint c = cl * sgSize + lane;
                     uint j = jBase + c;
                     // scale (with log2(e)) lands here, on the f32 S values.
-                    vec4 v = s_s[c * S_STRIDE + rowVec] * (scale * LOG2E);
+                    vec4 v = ((qkAccF16 != 0u) ? vec4(s_p[c * P_STRIDE + rowVec]) : s_s[c * S_STRIDE + rowVec])
+                           * (scale * LOG2E);
                     // Causality, span and range exclusion in one compare pair
                     // per row, on the tiles that cut a row's range: the sweepEnd
                     // term binds where the tile runs past my split's span.
@@ -633,8 +661,12 @@ void main()
                     uint dc = pass * VP_CHUNKS + sg;
                     if (sg < VP_CHUNKS && dc < DH_CHUNKS)
                     {
-                        coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> PV =
-                            coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
+                        coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> PV;
+                        coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> PVh;
+                        if (oAccF16 != 0u)
+                            PVh = coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(float16_t(ACC_ZERO));
+                        else
+                            PV = coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
                         [[unroll]] for (uint kc = 0u; kc < KV_CHUNKS; ++kc)
                         {
                             coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> A;
@@ -643,9 +675,13 @@ void main()
                                         gl_CooperativeMatrixLayoutColumnMajor);
                             coopMatLoad(B, s_kv, (kc * MAT) * VS_STRIDE + sg * (MAT / 4u), VS_STRIDE,
                                         gl_CooperativeMatrixLayoutRowMajor);
-                            PV = coopMatMulAdd(A, B, PV);
+                            if (oAccF16 != 0u) PVh = coopMatMulAdd(A, B, PVh);
+                            else PV = coopMatMulAdd(A, B, PV);
                         }
-                        coopMatStore(PV, s_s, (dc % CHUNKS_DRAIN) * (MAT / 4u), PV_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+                        if (oAccF16 != 0u)
+                            coopMatStore(PVh, s_pv, (dc % CHUNKS_DRAIN) * (MAT / 4u), PV_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+                        else
+                            coopMatStore(PV, s_s, (dc % CHUNKS_DRAIN) * (MAT / 4u), PV_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
                     }
                 }
             }
@@ -718,8 +754,12 @@ void main()
                         stageKvPart(true, jBase, dc / CHUNKS_PART, tileRows, vTile, kvStep, tid);
                     barrier();
                 }
-                coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> PV =
-                    coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
+                coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> PV;
+                coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator> PVh;
+                if (oAccF16 != 0u)
+                    PVh = coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(float16_t(ACC_ZERO));
+                else
+                    PV = coopmat<float, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseAccumulator>(ACC_ZERO);
                 [[unroll]] for (uint kc = 0u; kc < KV_CHUNKS; ++kc)
                 {
                     coopmat<float16_t, gl_ScopeSubgroup, MAT, MAT, gl_MatrixUseA> A;
@@ -731,13 +771,17 @@ void main()
                                     KV_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
                     else
                         B = loadVDirect(vTile + (jBase + kc * MAT) * kvStep + dc * (MAT / 4u), kvStep);
-                    PV = coopMatMulAdd(A, B, PV);
+                    if (oAccF16 != 0u) PVh = coopMatMulAdd(A, B, PVh);
+                    else PV = coopMatMulAdd(A, B, PV);
                 }
-                coopMatStore(PV, s_s, (dc % CHUNKS_DRAIN) * (MAT / 4u), PV_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+                if (oAccF16 != 0u)
+                    coopMatStore(PVh, s_pv, (dc % CHUNKS_DRAIN) * (MAT / 4u), PV_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+                else
+                    coopMatStore(PV, s_s, (dc % CHUNKS_DRAIN) * (MAT / 4u), PV_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
             }
             if (!PERSISTENT_O)
             {
-                barrier();   // P.V (last part) in s_s ready
+                barrier();   // P.V (last part) in its drain ready
 
                 // (e) Pull the last part's P.V into acc.
                 PULL_PV(DRAIN_PARTS - 1u);
@@ -785,7 +829,8 @@ void main()
             {
                 uint d = k * sgSize + lane;
                 if (d < DH4)
-                    partialO[(rowIdx * kCount + split) * DH4 + d] = acc32[r * PV4_PER_LANE + k];
+                    partialO[(rowIdx * kCount + split) * DH4 + d] =
+                        (oAccF16 != 0u) ? vec4(acc16[r * PV4_PER_LANE + k]) : acc32[r * PV4_PER_LANE + k];
             }
             if (lane == 0u)
             {
@@ -806,7 +851,8 @@ void main()
         {
             uint d = k * sgSize + lane;
             if (d < DH4)
-                writeO4(outRow(ROW_TOK(row), ROW_HEAD(row)) * DH4 + d, acc32[r * PV4_PER_LANE + k] * lInv);
+                writeO4(outRow(ROW_TOK(row), ROW_HEAD(row)) * DH4 + d,
+                        ((oAccF16 != 0u) ? vec4(acc16[r * PV4_PER_LANE + k]) : acc32[r * PV4_PER_LANE + k]) * lInv);
         }
     }
 }

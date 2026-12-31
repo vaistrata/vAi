@@ -15,8 +15,8 @@
  of BK = 8 * NSG keys:
    - S = Q K^T: subgroup s takes keys 8s .. 8s + 7 for all 16 rows; lane l
      owns row l. Each key row loads once (lane = a head-dim pair) and every
-     lane takes it pair by pair through subgroupBroadcast. qkAccF32 = 0 sums
-     32 head dims in fp16 and the chunks in fp32; 1 keeps Q in fp32 and sums
+     lane takes it pair by pair through subgroupBroadcast. qkAccF16 = 1 sums
+     32 head dims in fp16 and the chunks in fp32; 0 keeps Q in fp32 and sums
      in fp32.
    - softmax: a lane owns its row, so no subgroup reduction; the subgroups
      exchange their block maxima through shared memory and keep their own
@@ -24,7 +24,7 @@
    - O += P V: the subgroups split 16 rows x Dh as PRB row blocks x DS head-
      dim slices of 64; lane l owns head dims 4l .. 4l + 3 of its slice. P loads
      16 keys at a time (lane = key) and is broadcast key by key; V loads from
-     global memory (lane = 4 head dims). accF16 = 1 accumulates in fp16.
+     global memory (lane = 4 head dims). oAccF16 = 1 accumulates in fp16.
  The f16 broadcasts need shaderSubgroupExtendedTypes (host-gated).
 
  Split-K (push kCount > 1): the keys the tile reaches are cut into kCount
@@ -50,8 +50,8 @@ layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;   // = wgSiz
 layout(constant_id = 0) const uint wgSize     = 256;  // threads per workgroup (= local_size_x)
 layout(constant_id = 1) const uint tileTokens = 2;    // query tokens per workgroup
 layout(constant_id = 3) const uint Dh         = 256;  // head dim
-layout(constant_id = 4) const uint qkAccF32   = 0;    // Q K^T: 0 = fp16 within 32 dims, fp32 across; 1 = fp32
-layout(constant_id = 10) const uint accF16    = 0;    // O accumulator: 0 = fp32, 1 = fp16
+layout(constant_id = 4) const uint qkAccF16   = 0;    // Q K^T: 0 = fp32, 1 = fp16 within 32 dims, fp32 across
+layout(constant_id = 10) const uint oAccF16   = 0;    // O accumulator: 0 = fp32, 1 = fp16
 layout(constant_id = 11) const uint kvHeadFirst = 1;  // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys    = 0;  // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint dtypeI      = 0;  // Q dtype
@@ -116,8 +116,8 @@ const uint TMP  = SG / PRB;                   // PV rows per subgroup
 const uint PST  = BK + 4u;                    // sP row stride, off the bank of the next row
 const float NEG_BIG = -1e30;                  // masked score / empty row max (exp() of the gap is 0)
 
-shared f16vec2   sQh[(qkAccF32 == 0u) ? DH2 * SG : 1u];   // [dim pair][row], fp16, pre-scaled
-shared vec2      sQf[(qkAccF32 != 0u) ? DH2 * SG : 1u];   // [dim pair][row], fp32, pre-scaled
+shared f16vec2   sQh[(qkAccF16 != 0u) ? DH2 * SG : 1u];   // [dim pair][row], fp16, pre-scaled
+shared vec2      sQf[(qkAccF16 == 0u) ? DH2 * SG : 1u];   // [dim pair][row], fp32, pre-scaled
 shared float16_t sP[SG * PST];                            // [row][key]
 shared float     sMax[NSG * SG];                          // block maxima per key group, then the partial sums
 shared float     sAlpha[SG];                              // rescale factor of this block, then the row max
@@ -133,8 +133,8 @@ uint keys;          // keyCount()
 uint sRow, sKey0;   // S: my row, my key group's first key in a block
 uint pRow0, vSlot;  // PV: my first row, my head-dim vec4
 float s[KG];        // S: my row's scores for my KG keys
-vec4    acc32[(accF16 == 0u) ? TMP : 1u];   // PV: my rows' O for my vec4
-f16vec4 acc16[(accF16 != 0u) ? TMP : 1u];
+vec4    acc32[(oAccF16 == 0u) ? TMP : 1u];   // PV: my rows' O for my vec4
+f16vec4 acc16[(oAccF16 != 0u) ? TMP : 1u];
 
 // Keys past the last read its row, which the mask drops. A block never wraps
 // a ring, so one shift maps its positions to rows.
@@ -156,7 +156,7 @@ void scoreBlock(uint jBase)
     {
         const uint p = min(dp + lane, DH2 - 1u);
         const bool pLive = dp + lane < DH2;
-        if (qkAccF32 != 0u)
+        if (qkAccF16 == 0u)
         {
             vec2 q[SG];
             [[unroll]] for (uint i = 0u; i < SG; ++i) q[i] = sQf[min(dp + i, DH2 - 1u) * SG + sRow];
@@ -201,7 +201,7 @@ void valueBlock(uint jBase, uint kEnd)
         [[unroll]] for (uint i = 0u; i < SG; ++i)
         {
             const uint j = jBase + kc + i;
-            if (accF16 != 0u)
+            if (oAccF16 != 0u)
             {
                 const f16vec4 v = v4H(j, vSlot);
                 [[unroll]] for (uint m = 0u; m < TMP; ++m) acc16[m] += subgroupBroadcast(p[m], i) * v;
@@ -243,7 +243,7 @@ void main()
         if (live)
             q = scale * ((ropePosType != ROPE_NONE)
                 ? ropeQ4(readQ4(qRow + d), readQ4(qRow + ropePartner4(d)), t, d) : readQ4(qRow + d));
-        if (qkAccF32 != 0u) { sQf[(2u * d) * SG + r] = q.xy; sQf[(2u * d + 1u) * SG + r] = q.zw; }
+        if (qkAccF16 == 0u) { sQf[(2u * d) * SG + r] = q.xy; sQf[(2u * d + 1u) * SG + r] = q.zw; }
         else                { sQh[(2u * d) * SG + r] = f16vec2(q.xy); sQh[(2u * d + 1u) * SG + r] = f16vec2(q.zw); }
     }
     barrier();   // sQ ready
@@ -274,7 +274,7 @@ void main()
     vSlot = min(pSlot, DH4 - 1u);
     [[unroll]] for (uint m = 0u; m < TMP; ++m)
     {
-        if (accF16 != 0u) acc16[m] = f16vec4(0.0);
+        if (oAccF16 != 0u) acc16[m] = f16vec4(0.0);
         else acc32[m] = vec4(0.0);
     }
 
@@ -314,7 +314,7 @@ void main()
 
         [[unroll]] for (uint m = 0u; m < TMP; ++m)
         {
-            if (accF16 != 0u) acc16[m] *= float16_t(sAlpha[pRow0 + m]);
+            if (oAccF16 != 0u) acc16[m] *= float16_t(sAlpha[pRow0 + m]);
             else acc32[m] *= sAlpha[pRow0 + m];
         }
         const uint kEnd = min(BK, sweepEnd - jBase);
@@ -334,7 +334,7 @@ void main()
         float l = 0.0;
         [[unroll]] for (uint g = 0u; g < NSG; ++g) l += sMax[g * SG + r];
         const uint row = (b * Tq + t) * Hq + kvh * groupSize + r % groupSize;
-        const vec4 o = (accF16 != 0u) ? vec4(acc16[m]) : acc32[m];
+        const vec4 o = (oAccF16 != 0u) ? vec4(acc16[m]) : acc32[m];
         if (kCount > 1u)
         {
             // Split partials: unnormalized acc + per-row (m, l) for the reduce.

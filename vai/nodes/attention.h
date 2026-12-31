@@ -182,8 +182,8 @@ public:
         bool intel = false;     // attention-fa-intel (packs its KV group itself)
         // Precision
         bool stagingF16 = false;   // scalar: the shared Q and K / V tiles are f16 (= ggml FLOAT_TYPE)
-        bool accF16 = false;       // scalar / intel: f16 O accumulator (intel: oAccDtype())
-        bool qkAccF32 = false;     // intel: Q K^T summed in fp32, else fp16 within 32 dims (qkAccDtype())
+        bool qkAccF16 = false;     // f16 Q K^T accumulator (qkAccDtype())
+        bool oAccF16 = false;      // f16 O accumulator (oAccDtype())
         // Per-kernel flags
         bool shmemStaging = false;          // stage K / V tiles through shared memory (Q always is)
         uint32_t limitShmem = 0;            // scalar (AMD): unused shared memory, in vec4s, capping occupancy (spec 9)
@@ -278,9 +278,9 @@ private:
 
     vai::DtypeKnob oDtype_{ config_.oDtype };
 
-    // Accumulators of the Intel kernel; the ggml kernels choose their own.
-    vai::DtypeKnob qkAccDtype_{ vai::Dtype::Fp16 };   // Q K^T: Fp16 sums 32 head dims in fp16, the rest in fp32
-    vai::DtypeKnob oAccDtype_{ vai::Dtype::Fp16 };    // O (P V)
+    // Accumulators of the FA kernels. None: the vendor's tuner chooses (selectFlashAttentionTile).
+    vai::DtypeKnob qkAccDtype_{ vai::Dtype::None };   // Q K^T
+    vai::DtypeKnob oAccDtype_{ vai::Dtype::None };    // O (P V)
 
     PipeParamsFA pipeParamsFA;
     PipeParamsReduce pipeParamsReduce;
@@ -346,7 +346,9 @@ inline size_t tileSharedMemoryBytes(const Attention::PipeParamsFA& t, uint32_t D
         const size_t sStride = t.wgRows / 4;                                                  // S_STRIDE = P_STRIDE
         const size_t drainParts = t.shmemStaging ? kvParts : std::max(t.pvDrainParts, 1u);    // DRAIN_PARTS
         const size_t pvStride = dh4Pad / drainParts + 2;                                      // PV_STRIDE
-        const size_t ssDrain = std::max(t.wgKv * sStride, t.wgRows * pvStride);               // SS_DRAIN
+        const size_t sPart = t.qkAccF16 ? 0 : t.wgKv * sStride;                               // S_PART (f16 S: s_p)
+        const size_t pvPart = t.oAccF16 ? 0 : t.wgRows * pvStride;                            // PV_PART (f16 O: s_pv)
+        const size_t ssDrain = std::max(sPart, pvPart);                                       // SS_DRAIN
         const bool smallKv = !t.shmemStaging && dh4Pad == Dh / 4;                             // SMALL_KV
         const size_t numSg = t.wgSize / t.sgSize;                                             // NUM_SG
         const size_t vpChunks = t.smallKvVChunks ? t.smallKvVChunks : numSg;                  // VP_CHUNKS
@@ -355,6 +357,7 @@ inline size_t tileSharedMemoryBytes(const Attention::PipeParamsFA& t, uint32_t D
         bytes += t.wgKv * (smallKv ? vpChunks * 4 : dh4Part + 2) * f16vec4;   // s_kv [wgKv][VS_STRIDE | KV_STRIDE]
         bytes += (ssDrain + (t.persistentOAcc ? t.wgRows / 4 : 0)) * vec4;    // s_s  [SS_SIZE]: S^T / P.V drain + corr
         bytes += t.wgKv * sStride * f16vec4;                                  // s_p  [wgKv][P_STRIDE]
+        bytes += t.oAccF16 ? t.wgRows * pvStride * f16vec4 : 0;               // s_pv [wgRows][PV_STRIDE]
     }
     else
     {
@@ -364,9 +367,9 @@ inline size_t tileSharedMemoryBytes(const Attention::PipeParamsFA& t, uint32_t D
         const size_t element = t.stagingF16 ? f16vec4 : vec4;
         bytes += t.wgRows * stride * element;   // s_q16 | s_q32
         if (t.shmemStaging)
-            bytes += t.wgKv * stride * element;                                // s_kv16 | s_kv32
-        bytes += redEntries * (sizeof(float) + (t.accF16 ? f16vec4 : vec4));   // s_red + s_redv4h | s_redv4
-        bytes += t.limitShmem * vec4;                                          // s_occupancy
+            bytes += t.wgKv * stride * element;                                 // s_kv16 | s_kv32
+        bytes += redEntries * (sizeof(float) + (t.oAccF16 ? f16vec4 : vec4));   // s_red + s_redv4h | s_redv4
+        bytes += t.limitShmem * vec4;                                           // s_occupancy
     }
     return bytes;
 }
@@ -395,7 +398,7 @@ inline bool tileFitsSharedMemory(const Attention::PipeParamsFA& t, uint32_t Dh, 
 }
 
 // 16x16x16 f16 x f16 at subgroup scope with both f32 and f16 accumulators, as upstream requires
-// (coopmat_support_16x16x16_f16acc); the kernel accumulates S and P.V in f32.
+// (coopmat_support_16x16x16_f16acc); the kernel accumulates S and P.V in f32, or in f16 with qkAccF16 / oAccF16.
 inline bool supportsCoopmat16Shapes(eva::Device device)
 {
     if (!device.supportsCooperativeMatrix())
@@ -440,15 +443,16 @@ inline Attention::PipeParamsFA coopmatFlashAttentionTile(uint32_t Dh, uint32_t n
     if (sg < 16u || (sg & (sg - 1u)) != 0u || 64u % sg != 0u)
         return {};
 
-    Attention::PipeParamsFA t = { .wgSize = 4u * sg,
-                                  .sgSize = sg,
-                                  .wgRows = 16u,
-                                  .wgKv = 64u,
-                                  .dhSplit = 1u,
-                                  .rowGroups = 4u,
-                                  .coopmat = true,
-                                  .shmemStaging = staging };
-    t.accF16 = false;   // O in f32 (llama.cpp cm1: f16)
+    Attention::PipeParamsFA t = {
+        .wgSize = 4u * sg,
+        .sgSize = sg,
+        .wgRows = 16u,
+        .wgKv = 64u,
+        .dhSplit = 1u,
+        .rowGroups = 4u,
+        .coopmat = true,
+        .shmemStaging = staging
+    };
 
     if (!tileFitsSharedMemory(t, Dh, device))
         return {};
@@ -587,11 +591,10 @@ inline Attention::PipeParamsFA nvFlashAttentionTile(uint32_t Dh, uint32_t nRows,
     const uint32_t sg = device.subgroupSize();
     Attention::PipeParamsFA t = scalarFlashAttentionDefaultTile(Dh, nRows, nKv, sg, 64u, false);
     // = ggml (every Dh < 256) minus Dh < 128: unstaged full-tile loads measured faster at Dh = 64.
-    t.shmemStaging = Dh >= 128u && Dh < 256u;
+    t.shmemStaging = Dh >= 128u && Dh < 256u;   // only NVIDIA stages the scalar tile's K / V
     // f16 staging needs shaderFloat16 (= ggml device->fp16), which eva does not
     // expose: assumed on NVIDIA. TODO (eva): the feature query.
     t.stagingF16 = true;
-    t.accF16 = false;   // O in f32: more accurate, and measured faster than ggml's f16 here
 
     return scalarFlashAttentionTile(t, Dh, device);
 }
@@ -606,8 +609,8 @@ inline uint32_t nvFlashAttentionSplitK(
         reachableSplitK(nKv, Tq, countedRows, span, t.wgKv));
 }
 
-// skipEmptySplits (skipEmptySplitsFor). Staged cm: persistentOAcc for unpacked Dh 64 / 128 / 256 while its
-// corr vector fits; kvWideLoads but for packed decode past Dh 128; prefetchV up to Dh 128.
+// skipEmptySplits (skipEmptySplitsFor). Staged cm: persistentOAcc for unpacked Dh 64 / 128 / 256 with an f32 O,
+// while its corr vector fits; kvWideLoads but for packed decode past Dh 128; prefetchV up to Dh 128.
 inline void nvFlashAttentionOptions(Attention::PipeParamsFA& t, uint32_t Dh, uint32_t Tq, uint32_t nKv, uint32_t kSplit,
                                     uint32_t rows, eva::Device device)
 {
@@ -615,7 +618,7 @@ inline void nvFlashAttentionOptions(Attention::PipeParamsFA& t, uint32_t Dh, uin
     if (t.coopmat && t.shmemStaging)
     {
         const bool persistentDh = Dh <= 128u ? Dh % 16u == 0u : Dh == 256u;
-        t.persistentOAcc = t.tileHeads == 1u && persistentDh;
+        t.persistentOAcc = t.tileHeads == 1u && persistentDh && !t.oAccF16;
         if (t.persistentOAcc)
             t.persistentOAcc = tileFitsSharedMemory(t, Dh, device);
         t.kvWideLoads = t.tileHeads == 1u || Dh <= 128u;
@@ -685,7 +688,6 @@ inline Attention::PipeParamsFA amdFlashAttentionTile(uint32_t Dh, uint32_t nRows
         rowSplitMaxDh = (nRows <= 8u) ? 64u : 128u;
 
     Attention::PipeParamsFA t = scalarFlashAttentionDefaultTile(Dh, nRows, nKv, sg, rowSplitMaxDh, false);
-    t.shmemStaging = false;   // = ggml: staging is NVIDIA-only
 
     // Occupancy limiter (= ggml's RDNA2 / GCN values). ggml applies the RDNA
     // branch to all of RDNA; vai keeps RDNA3+ out: measured harmful there.
@@ -699,7 +701,7 @@ inline Attention::PipeParamsFA amdFlashAttentionTile(uint32_t Dh, uint32_t nRows
     t.stagingF16 = true;   // shaderFloat16 assumed, as on NVIDIA
     // O in f32 except where ggml's f16 measured faster (RDNA3+ small-batch, big-head decode); the f16
     // exchange is uvec2-packed, so no subgroup-extended-types gate.
-    t.accF16 = arch == eva::Architecture::AMD_POST_RDNA2 && nRows <= 8u && Dh >= 128u;
+    t.oAccF16 = arch == eva::Architecture::AMD_POST_RDNA2 && nRows <= 8u && Dh >= 128u;
 
     return scalarFlashAttentionTile(t, Dh, device);
 }
@@ -785,8 +787,10 @@ inline Attention::PipeParamsFA intelFlashAttentionTile(uint32_t Dh, uint32_t nRo
             .wgSize = wgSize, .sgSize = 16u, .wgRows = 16u, .wgKv = wgSize / 2u, .dhSplit = 1u, .rowGroups = 1u
         };
         t.intel = true;
-        t.tileTokens = 16u / groupSize;   // accumulators: qkAccDtype() / oAccDtype(), applied by prepare()
+        t.tileTokens = 16u / groupSize;
         t.tileHeads = groupSize;
+        t.qkAccF16 = true;   // Q K^T: 32 head dims in fp16, the rest in fp32
+        t.oAccF16 = true;    // O in fp16
         return t;
     }
 
@@ -803,13 +807,11 @@ inline Attention::PipeParamsFA intelFlashAttentionTile(uint32_t Dh, uint32_t nRo
     // feeds the wgSize/dhSplit formulas, the pipeline gets sgSize = 0 and the
     // kernel's shared-tree epilogue flavor.
     Attention::PipeParamsFA t = scalarFlashAttentionDefaultTile(Dh, nRows, nKv, /*sg*/ 32u, 64u, /*noSubgroups*/ true);
-    t.shmemStaging = false;   // = ggml: staging is NVIDIA-only
     // f16 staging needs the shaderFloat16 feature (= ggml device->fp16); eva
     // doesn't expose it, so Intel is taken as having it.
     // TODO (eva): shaderFloat16 + storageBuffer16BitAccess feature queries
     //             (= ggml fp16_compute / fp16_storage)
     t.stagingF16 = true;
-    t.accF16 = false;   // O accumulates in fp32
 
     return scalarFlashAttentionTile(t, Dh, device);
 }
@@ -843,7 +845,7 @@ inline uint32_t intelFlashAttentionSplitK(
 // Other vendors (Qualcomm, software, unknown): ggml's default branches
 /////////////////////////////////////////////////////////////////////////////////////////
 
-// cm as reported, then ggml's default scalar branches with fp32 staging.
+// cm as reported, then ggml's default scalar branches with fp32 staging (shaderFloat16 unknown).
 inline Attention::PipeParamsFA otherFlashAttentionTile(uint32_t Dh, uint32_t nRows, uint32_t nKv, eva::Device device)
 {
     Attention::PipeParamsFA t = coopmatFlashAttentionTile(Dh, nRows, /*staging*/ false, device);
@@ -852,9 +854,6 @@ inline Attention::PipeParamsFA otherFlashAttentionTile(uint32_t Dh, uint32_t nRo
 
     const uint32_t sg = device.subgroupSize();
     t = scalarFlashAttentionDefaultTile(Dh, nRows, nKv, sg, 64u, false);
-    t.shmemStaging = false;
-    t.stagingF16 = false;   // shaderFloat16 unknown: fp32 staging
-    t.accF16 = false;
 
     return scalarFlashAttentionTile(t, Dh, device);
 }
@@ -1249,17 +1248,20 @@ inline void Attention::prepare()
 
         // What one workgroup covers: the ggml kernels take wgRows tokens of one
         // head, or one token of a KV group's heads when packed; the Intel kernel
-        // set its own, and its accumulators are the node's setting.
+        // set its own.
         if (!t.intel)
         {
             t.tileTokens = packed ? 1u : t.wgRows;
             t.tileHeads = packed ? groupSize_ : 1u;
         }
-        else
-        {
-            t.qkAccF32 = qkAccDtype_ == Dtype::Fp32;
-            t.accF16 = oAccDtype_ == Dtype::Fp16;
-        }
+        // The accumulators are the tuner's, or the node's setting where the tile still fits with it.
+        const PipeParamsFA tuned = t;
+        if (qkAccDtype_ != Dtype::None)
+            t.qkAccF16 = qkAccDtype_ == Dtype::Fp16;
+        if (oAccDtype_ != Dtype::None)
+            t.oAccF16 = oAccDtype_ == Dtype::Fp16;
+        if (!tileFitsSharedMemory(t, Dh, device()))
+            t = tuned;
         t.iDtype = iDtype;
         t.kvDtype = kvDtype;
         t.hasKeyCount = bool(keyCount_);
@@ -1285,9 +1287,9 @@ inline void Attention::prepare()
                     eva::constant_id<0>(t.wgSize),
                     eva::constant_id<1>(t.tileTokens),
                     eva::constant_id<3>(Dh),
-                    eva::constant_id<4>(uint32_t(t.qkAccF32)),
-                    eva::constant_id<10>(uint32_t(t.accF16)),
-                    eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),         // kvHeadFirst
+                    eva::constant_id<4>(uint32_t(t.qkAccF16)),
+                    eva::constant_id<10>(uint32_t(t.oAccF16)),
+                    eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),       // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
                     eva::constant_id<13>(iDtype),                              // dtypeI (Q)
                     eva::constant_id<14>(kvDtype),                             // dtypeKV (K / V)
@@ -1306,8 +1308,8 @@ inline void Attention::prepare()
                     eva::constant_id<3>(Dh),
                     eva::constant_id<6>(t.sgSize),
                     eva::constant_id<7>(uint32_t(t.shmemStaging)),
-                    eva::constant_id<10>(uint32_t(t.accF16)),
-                    eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),         // kvHeadFirst
+                    eva::constant_id<10>(uint32_t(t.oAccF16)),
+                    eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),       // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
                     eva::constant_id<13>(iDtype),                              // dtypeI (Q)
                     eva::constant_id<14>(kvDtype),                             // dtypeKV (K / V)
@@ -1330,10 +1332,11 @@ inline void Attention::prepare()
                     eva::constant_id<7>(uint32_t(t.shmemStaging)),
                     eva::constant_id<8>(uint32_t(t.stagingF16)),               // scalar only
                     eva::constant_id<9>(t.limitShmem),                         // scalar only
-                    eva::constant_id<10>(uint32_t(t.accF16)),
-                    eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),         // kvHeadFirst
+                    eva::constant_id<10>(uint32_t(t.oAccF16)),
+                    eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),       // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
                     eva::constant_id<13>(iDtype),                              // dtypeI (Q)
+                    eva::constant_id<14>(uint32_t(t.qkAccF16)),                // qkAccF16
                     eva::constant_id<15>(uint32_t(t.hasKeyCount)),             // hasKeyCount
                     eva::constant_id<16>(kvDtype),                             // dtypeKV (K / V)
                     eva::constant_id<17>(uint32_t(t.skipEmptySplits)),         // skipEmptySplits

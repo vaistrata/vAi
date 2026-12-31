@@ -6,7 +6,7 @@
 
      O is token-major [B, Tq, Hq, Dh]; O (dtypeO), Q (dtypeI) and K / V (dtypeKV)
      are fp32 or fp16 through same-binding vec4 aliases. Softmax state is fp32;
-     the O accumulator follows accF16.
+     the O accumulator follows oAccF16, the Q.K sum qkAccF16.
 
  Q is token-major, its token rows qStride apart (Hq * Dh, or more when Q sits
  in a wider tensor). K / V are [B, Hkv, kvRows, Dh] (kvHeadFirst), else token
@@ -60,7 +60,7 @@
 #extension GL_EXT_control_flow_attributes : enable
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
-// No subgroup_extended_types_float16: the accF16 exchange shuffles uvec2-
+// No subgroup_extended_types_float16: the oAccF16 exchange shuffles uvec2-
 // packed halves — a f16 group op would demand shaderSubgroupExtendedTypes
 // (eva doesn't enable it) even as a spec-folded dead branch.
 #include "common/spec_constants.h"
@@ -80,10 +80,11 @@ layout(constant_id = 9) const uint limitShmem   = 0;    // unused shared memory,
 // f16 O accumulator registers + epilogue exchange; softmax state stays fp32.
 // The packed exchange also sidesteps the broken f16vec4 shuffle upstream
 // works around on old AMD Windows drivers (OLD_AMD_WINDOWS).
-layout(constant_id = 10) const uint accF16            = 0;
+layout(constant_id = 10) const uint oAccF16           = 0;
 layout(constant_id = 11) const uint kvHeadFirst     = 1;      // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys        = 0;      // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint dtypeI          = 0;      // Q dtype
+layout(constant_id = 14) const uint qkAccF16        = 0;      // my head-dim slice of a Q.K dot sums in f16; the slices add up in fp32
 layout(constant_id = 15) const uint hasKeyCount     = 0;      // 1: the keys are the first keyCount rows
 layout(constant_id = 16) const uint dtypeKV         = 0;      // K / V dtype
 layout(constant_id = 17) const uint skipEmptySplits = 0;      // a split with no keys marks its partial empty and returns
@@ -170,7 +171,7 @@ const uint SHMEM_STRIDE     = DH4 + 1u;   // +1 vec4 avoids shared-memory bank c
 const float QK_MAX_OFFSET = 3.0 * 0.6931;   // ~ln(8): keeps p <= 1/8 (ggml FATTN_KQ_MAX_OFFSET)
 
 // Staging in fp32 or f16 (stagingF16); loads widen to vec4 so every fma
-// stays fp32.
+// stays fp32, but for the f16 Q.K sum (qkAccF16), which takes the *H loads.
 shared vec4 s_q32[(stagingF16 == 0u) ? wgRows * SHMEM_STRIDE : 1u];   // Q tile, pre-scaled
 shared f16vec4 s_q16[(stagingF16 != 0u) ? wgRows * SHMEM_STRIDE : 1u];
 shared vec4 s_kv32[(stagingF16 == 0u && shmemStaging != 0u) ? wgKv * SHMEM_STRIDE : 1u]; // K then V
@@ -178,13 +179,15 @@ shared f16vec4 s_kv16[(stagingF16 != 0u && shmemStaging != 0u) ? wgKv * SHMEM_ST
 
 vec4 loadQs(uint i)  { return (stagingF16 != 0u) ? vec4(s_q16[i])  : s_q32[i]; }
 vec4 loadKVs(uint i) { return (stagingF16 != 0u) ? vec4(s_kv16[i]) : s_kv32[i]; }
+f16vec4 loadQsH(uint i)  { return (stagingF16 != 0u) ? s_q16[i]  : f16vec4(s_q32[i]); }
+f16vec4 loadKVsH(uint i) { return (stagingF16 != 0u) ? s_kv16[i] : f16vec4(s_kv32[i]); }
 
 // Cross-subgroup epilogue scratch (= ggml tmpsh/tmpshv4): scalars (m, l) in
 // s_red, acc vec4s in s_redv4.
 const uint RED_ENTRIES = (sgSize == 0u) ? wgSize : ((rowGroups == 1u) ? NUM_SG * dhSplit : NUM_SG);
 shared float s_red[RED_ENTRIES];
-shared vec4 s_redv4[(accF16 == 0u) ? RED_ENTRIES : 1u];         // acc exchange (fp32)
-shared f16vec4 s_redv4h[(accF16 != 0u) ? RED_ENTRIES : 1u];     // acc exchange (accF16, = upstream tmpshv4)
+shared vec4 s_redv4[(oAccF16 == 0u) ? RED_ENTRIES : 1u];        // acc exchange (fp32)
+shared f16vec4 s_redv4h[(oAccF16 != 0u) ? RED_ENTRIES : 1u];    // acc exchange (oAccF16, = upstream tmpshv4)
 shared vec4 s_occupancy[(limitShmem > 0u) ? limitShmem : 1u];   // = ggml occupancy_limiter
 
 // The K or V (isV) source of the staging below; isV is a constant at every call.
@@ -273,15 +276,15 @@ void main()
     barrier();   // s_q ready
 
     // Per-thread online softmax state, private to my column stripe; m/l fp32,
-    // the running numerator follows accF16.
+    // the running numerator follows oAccF16.
     float m[ROWS_PER_THREAD];                     // running max
     float l[ROWS_PER_THREAD];                     // running denominator
-    vec4 acc32[(accF16 == 0u) ? ROWS_PER_THREAD * DH4_PER_THREAD : 1u];
-    f16vec4 acc16[(accF16 != 0u) ? ROWS_PER_THREAD * DH4_PER_THREAD : 1u];
+    vec4 acc32[(oAccF16 == 0u) ? ROWS_PER_THREAD * DH4_PER_THREAD : 1u];
+    f16vec4 acc16[(oAccF16 != 0u) ? ROWS_PER_THREAD * DH4_PER_THREAD : 1u];
     [[unroll]] for (uint r = 0u; r < ROWS_PER_THREAD; ++r) { m[r] = -1e30; l[r] = 0.0; }
     [[unroll]] for (uint x = 0u; x < ROWS_PER_THREAD * DH4_PER_THREAD; ++x)
     {
-        if (accF16 != 0u) acc16[x] = f16vec4(0.0);
+        if (oAccF16 != 0u) acc16[x] = f16vec4(0.0);
         else acc32[x] = vec4(0.0);
     }
 
@@ -359,9 +362,31 @@ void main()
             // into the column loop serializes the critical path).
             float qk[ROWS_PER_THREAD * COLS_PER_THREAD];
             [[unroll]] for (uint x = 0u; x < ROWS_PER_THREAD * COLS_PER_THREAD; ++x) qk[x] = 0.0;
+            // qkAccF16: my slice sums in f16, and widens for the shuffle pass.
+            if (qkAccF16 != 0u)
+            {
+                float16_t qkh[ROWS_PER_THREAD * COLS_PER_THREAD];
+                [[unroll]] for (uint x = 0u; x < ROWS_PER_THREAD * COLS_PER_THREAD; ++x) qkh[x] = float16_t(0.0);
+                [[unroll]] for (uint c = 0u; c < COLS_PER_THREAD; ++c)
+                {
+                    uint j = jBase + c * COLS_PER_STEP + colLane;
+                    uint kOff = kTile + (fullTile ? j : min(j, keys - 1u)) * kvStep + dhLane;
+                    uint sOff = (c * COLS_PER_STEP + colLane) * SHMEM_STRIDE + dhLane;
+                    [[unroll]] for (uint d = 0u; d < DH4_PER_THREAD; ++d)
+                    {
+                        f16vec4 kv;
+                        if (shmemStaging != 0u) kv = loadKVsH(sOff + d * dhSplit);
+                        else kv = readK4h(kOff + d * dhSplit);
+                        [[unroll]] for (uint r = 0u; r < ROWS_PER_THREAD; ++r)
+                            qkh[r * COLS_PER_THREAD + c] += dot(
+                                loadQsH((rowBase + r) * SHMEM_STRIDE + dhLane + d * dhSplit), kv);
+                    }
+                }
+                [[unroll]] for (uint x = 0u; x < ROWS_PER_THREAD * COLS_PER_THREAD; ++x) qk[x] = float(qkh[x]);
+            }
             // Unstaged full-tile fast path: bounds provably hold, the source
             // hoists to a uniform branch; staged pipelines fold this away.
-            if (shmemStaging == 0u)
+            else if (shmemStaging == 0u)
             {
                 [[unroll]] for (uint c = 0u; c < COLS_PER_THREAD; ++c)
                 {
@@ -425,7 +450,7 @@ void main()
                 l[r] *= corr;
                 [[unroll]] for (uint d = 0u; d < DH4_PER_THREAD; ++d)
                 {
-                    if (accF16 != 0u) acc16[r * DH4_PER_THREAD + d] *= float16_t(corr);
+                    if (oAccF16 != 0u) acc16[r * DH4_PER_THREAD + d] *= float16_t(corr);
                     else acc32[r * DH4_PER_THREAD + d] *= corr;
                 }
             }
@@ -455,10 +480,10 @@ void main()
                     vec4 v = (shmemStaging != 0u)
                         ? loadKVs((c * COLS_PER_STEP + colLane) * SHMEM_STRIDE + d * dhSplit + dhLane)
                         : readV4(vOff + d * dhSplit);
-                    // accF16: product in fp32, accumulate in f16.
+                    // oAccF16: product in fp32, accumulate in f16.
                     [[unroll]] for (uint r = 0u; r < ROWS_PER_THREAD; ++r)
                     {
-                        if (accF16 != 0u) acc16[r * DH4_PER_THREAD + d] += f16vec4(p[r] * v);
+                        if (oAccF16 != 0u) acc16[r * DH4_PER_THREAD + d] += f16vec4(p[r] * v);
                         else acc32[r * DH4_PER_THREAD + d] += p[r] * v;
                     }
                 }
@@ -540,11 +565,11 @@ void main()
             barrier();
         }
 
-        // acc sum, whole vec4 per head-dim slot; accF16 runs the whole
+        // acc sum, whole vec4 per head-dim slot; oAccF16 runs the whole
         // exchange on f16vec4 — half the shuffle/shared traffic.
         [[unroll]] for (uint d = 0u; d < DH4_PER_THREAD; ++d)
         {
-            if (accF16 != 0u)
+            if (oAccF16 != 0u)
             {
                 f16vec4 o4 = acc16[r * DH4_PER_THREAD + d] * float16_t(corr);
                 if (sgSize > 0u)
@@ -636,8 +661,8 @@ void main()
             uint rowIdx = outRow(ROW_TOK(row), ROW_HEAD(row));
             [[unroll]] for (uint d = 0u; d < DH4_PER_THREAD; ++d)
                 partialO[(rowIdx * kCount + split) * DH4 + d * dhSplit + dhLane]
-                    = (accF16 != 0u) ? vec4(acc16[r * DH4_PER_THREAD + d])
-                                     : acc32[r * DH4_PER_THREAD + d];
+                    = (oAccF16 != 0u) ? vec4(acc16[r * DH4_PER_THREAD + d])
+                                      : acc32[r * DH4_PER_THREAD + d];
             if (dhLane == 0u && colLane == 0u)
             {
                 partialML[(rowIdx * kCount + split) * 2u]      = m[r];
@@ -656,7 +681,7 @@ void main()
         float lInv = (l[r] == 0.0) ? 0.0 : (1.0 / l[r]);
         [[unroll]] for (uint d = 0u; d < DH4_PER_THREAD; ++d)
             writeO4(outRow(ROW_TOK(row), ROW_HEAD(row)) * DH4 + d * dhSplit + dhLane,
-                    ((accF16 != 0u) ? vec4(acc16[r * DH4_PER_THREAD + d])
-                                    : acc32[r * DH4_PER_THREAD + d]) * lInv);
+                    ((oAccF16 != 0u) ? vec4(acc16[r * DH4_PER_THREAD + d])
+                                     : acc32[r * DH4_PER_THREAD + d]) * lInv);
     }
 }

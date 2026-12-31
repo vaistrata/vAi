@@ -21,7 +21,7 @@
            (subgroupMax), online rescale, P staged to shared as f16.
    GEMM2   subgroup sg owns head-dim chunks {sg, sg+4, ...}: PV = P * V,
            f16 accumulate/exchange (= upstream O_TYPE pvsh), pulled into
-           acc registers with the row rescale (accF16).
+           acc registers with the row rescale (oAccF16).
 
  K/V staging follows the host vendor policy (shmemStaging). Staged pipelines
  copy full tiles, in KV_PARTS head-dim parts; only the tail tile (past the
@@ -72,7 +72,7 @@ layout(constant_id = 2) const uint wgKv         = 64;   // KV columns per tile (
 layout(constant_id = 3) const uint Dh           = 64;   // head dim
 layout(constant_id = 6) const uint sgSize       = 32;   // device subgroup size (forced on the pipeline)
 layout(constant_id = 7) const uint shmemStaging = 0;    // stage K/V tiles through shared f16 (NVIDIA; = upstream SHMEM_STAGING)
-layout(constant_id = 10) const uint accF16      = 0;    // tile-to-tile O accumulator registers in f16 (= upstream O_TYPE Of[]; the rescale+drain runs f16 too)
+layout(constant_id = 10) const uint oAccF16     = 0;    // tile-to-tile O accumulator registers in f16 (= upstream O_TYPE Of[]; the rescale+drain runs f16 too)
 layout(constant_id = 11) const uint kvHeadFirst = 1;   // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys    = 0;   // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint dtypeI      = 0;   // Q dtype
@@ -322,16 +322,16 @@ void main()
     barrier();   // s_q ready
 
     // Per-thread state: my subgroup's rows x my head-dim lane stripe; m/l
-    // fp32, the tile-to-tile O accumulator follows accF16.
+    // fp32, the tile-to-tile O accumulator follows oAccF16.
     float m[ROWS_PER_SG];
     float l[ROWS_PER_SG];
-    vec4    acc32[(accF16 == 0u) ? ROWS_PER_SG * PV4_PER_LANE : 1u];
-    f16vec4 acc16[(accF16 != 0u) ? ROWS_PER_SG * PV4_PER_LANE : 1u];
+    vec4    acc32[(oAccF16 == 0u) ? ROWS_PER_SG * PV4_PER_LANE : 1u];
+    f16vec4 acc16[(oAccF16 != 0u) ? ROWS_PER_SG * PV4_PER_LANE : 1u];
     float corr[ROWS_PER_SG];
     [[unroll]] for (uint r = 0u; r < ROWS_PER_SG; ++r) { m[r] = -1e30; l[r] = 0.0; }
     [[unroll]] for (uint x = 0u; x < ROWS_PER_SG * PV4_PER_LANE; ++x)
     {
-        if (accF16 != 0u) acc16[x] = f16vec4(0.0);
+        if (oAccF16 != 0u) acc16[x] = f16vec4(0.0);
         else acc32[x] = vec4(0.0);
     }
 
@@ -570,7 +570,7 @@ void main()
                     uint d = k * sgSize + lane;
                     if (d < DH4)
                     {
-                        if (accF16 != 0u)
+                        if (oAccF16 != 0u)
                             acc16[r * PV4_PER_LANE + k] = acc16[r * PV4_PER_LANE + k] * float16_t(corr[r])
                                 + s_pv[(rowBase + r) * PV_STRIDE + d];
                         else
@@ -600,8 +600,8 @@ void main()
                 uint d = k * sgSize + lane;
                 if (d < DH4)
                     partialO[(rowIdx * kCount + split) * DH4 + d] =
-                        (accF16 != 0u) ? vec4(acc16[r * PV4_PER_LANE + k])
-                                       : acc32[r * PV4_PER_LANE + k];
+                        (oAccF16 != 0u) ? vec4(acc16[r * PV4_PER_LANE + k])
+                                        : acc32[r * PV4_PER_LANE + k];
             }
             if (lane == 0u)
             {
@@ -623,8 +623,8 @@ void main()
             uint d = k * sgSize + lane;
             if (d < DH4)
                 writeO4(outRow(ROW_TOK(row), ROW_HEAD(row)) * DH4 + d,
-                        ((accF16 != 0u) ? vec4(acc16[r * PV4_PER_LANE + k])
-                                        : acc32[r * PV4_PER_LANE + k]) * lInv);
+                        ((oAccF16 != 0u) ? vec4(acc16[r * PV4_PER_LANE + k])
+                                         : acc32[r * PV4_PER_LANE + k]) * lInv);
         }
     }
 }
