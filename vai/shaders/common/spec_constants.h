@@ -6,8 +6,8 @@
 #define DTYPE_F32 0u
 #define DTYPE_F16 1u
 #define DTYPE_NONE 2u
-#define DTYPE_Q8 3u   // Dtype::Qint8
-#define DTYPE_Q4 4u   // Dtype::Qint4
+#define DTYPE_Q8 3208u   // Dtype::Qint8
+#define DTYPE_Q4 3204u   // Dtype::Qint4
 
 // Convolution shape specialization constants: 30-36.
 #define SPEC_ID_CONV_CI 30

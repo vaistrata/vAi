@@ -1,6 +1,5 @@
 #include "tensor.h"
 #include "neural-net.h"   // getVaiDevice(), getVaiPool()
-#include "quantize.h"     // quantizeBlocks(), quantizeBlock
 #include <atomic>
 #include <bit>
 #include <algorithm>
@@ -195,31 +194,32 @@ void transpose2d(const void* src, void* dst, size_t rows, size_t cols, size_t el
 template <typename T>
 static void quantizeFloats(const T* src, void* dst, Dtype dstDtype, size_t count)
 {
-    VAI_ASSERT(count % quantizeBlock == 0);
+    const QuantScheme scheme = quantScheme(dstDtype);
+    const size_t per = scheme.elemPerScale;
+    VAI_ASSERT(count % per == 0);
 
-    const uint32_t bits = quantBits(dstDtype);
     std::atomic<bool> finite{ true };
-    auto quantize = [&](size_t begin, size_t end) {
-        const size_t first = begin * quantizeBlock, last = end * quantizeBlock;
+    auto quantizeChunk = [&](size_t begin, size_t end) {
+        const size_t first = begin * per, last = end * per;
         if constexpr (std::is_same_v<T, float>)
         {
-            if (!quantizeBlocks(bits, src + first, last - first, dst, count, first))
+            if (!quantize(scheme, src + first, last - first, dst, count, first))
                 finite = false;
         }
         else
         {
-            constexpr size_t piece = 8192;
-            float wide[piece];
+            const size_t piece = std::max<size_t>(8192 / per, 1) * per;   // whole scales, about 8192 values
+            std::vector<float> wide(piece);
             for (size_t e = first; e < last; e += piece)
             {
                 const size_t m = std::min(piece, last - e);
-                std::transform(src + e, src + e + m, wide, halfToFloat);
-                if (!quantizeBlocks(bits, wide, m, dst, count, e))
+                std::transform(src + e, src + e + m, wide.data(), halfToFloat);
+                if (!quantize(scheme, wide.data(), m, dst, count, e))
                     finite = false;
             }
         }
     };
-    parallelChunks(count / quantizeBlock, quantize, (size_t(1) << 20) / quantizeBlock);
+    parallelChunks(count / per, quantizeChunk, std::max<size_t>((size_t(1) << 20) / per, 1));
 
     if (!finite)
         throw std::runtime_error("convertDtype: a value to quantize is not finite");
@@ -286,18 +286,19 @@ static void convertStored(const char* src, const std::string& storedType, char* 
 static bool quantizeStored(
     const char* src, const std::string& storedType, char* dst, Dtype dstDtype, size_t total, size_t first, size_t count)
 {
-    const uint32_t bits = quantBits(dstDtype);
+    const QuantScheme scheme = quantScheme(dstDtype);
     if (storedType == "F32")
-        return quantizeBlocks(bits, reinterpret_cast<const float*>(src), count, dst, total, first);
+        return quantize(scheme, reinterpret_cast<const float*>(src), count, dst, total, first);
 
-    constexpr size_t piece = 8192;
-    float wide[piece];
+    const size_t per = scheme.elemPerScale;
+    const size_t piece = std::max<size_t>(8192 / per, 1) * per;   // whole scales, about 8192 values
+    std::vector<float> wide(piece);
     bool finite = true;
     for (size_t e = 0; e < count; e += piece)
     {
         const size_t m = std::min(piece, count - e);
-        convertStored(src + e * sizeof(uint16_t), storedType, reinterpret_cast<char*>(wide), Dtype::Fp32, m);
-        finite &= quantizeBlocks(bits, wide, m, dst, total, first + e);
+        convertStored(src + e * sizeof(uint16_t), storedType, reinterpret_cast<char*>(wide.data()), Dtype::Fp32, m);
+        finite &= quantize(scheme, wide.data(), m, dst, total, first + e);
     }
     return finite;
 }
@@ -324,15 +325,18 @@ static void loadInto(
         total = srcBytes / srcElem;
     if (!quant)
         dst += first * dstElem;   // a float load starts here; a quantized one is placed by `first`
-    const size_t parts = (srcBytes + kPartBytes - 1) / kPartBytes;
+    // A part that is quantized as it is read is cut where a scale's elements end.
+    const size_t cut = quant ? quantScheme(dstDtype).elemPerScale * srcElem : 1;
+    const size_t partBytes = std::max<size_t>(kPartBytes / cut, 1) * cut;
+    const size_t parts = (srcBytes + partBytes - 1) / partBytes;
     const unsigned workers = unsigned(std::min<size_t>(kWorkers, parts));
 
     thread_local HostBuffer staging[kWorkers];
     char* buf[kWorkers];
     for (unsigned w = 0; w < workers; ++w)
     {
-        if (!same && staging[w].size() < kPartBytes)
-            staging[w].allocate(kPartBytes);
+        if (!same && staging[w].size() < partBytes)
+            staging[w].allocate(partBytes);
         buf[w] = staging[w].data();
     }
 
@@ -342,8 +346,8 @@ static void loadInto(
     {
         for (size_t i; (i = next++) < parts;)
         {
-            const size_t pos = i * kPartBytes;
-            const size_t n = std::min(kPartBytes, srcBytes - pos);
+            const size_t pos = i * partBytes;
+            const size_t n = std::min(partBytes, srcBytes - pos);
             if (same)
                 ref.readInto(dst + pos, byteOffset + pos, n);
             else
@@ -376,7 +380,7 @@ Tensor::Tensor(const SafetensorRef& ref, Dtype targetDtype)
 : data_(std::make_shared<TensorData>(targetDtype==Dtype::None ? dtypeFromString(ref.getDataType()) : targetDtype))
 {
     shape_ = ref.getShape();
-    if (isQuantDtype(dtype()) && (shape_.size() != 2 || shape_[1] % quantizeBlock != 0))
+    if (isQuantDtype(dtype()) && !quantScheme(dtype()).fits(shape_))
         data_ = std::make_shared<TensorData>(Dtype::Fp16);   // what a quantized dtype cannot hold
 
     const std::string storedType = ref.getDataType();
@@ -425,7 +429,7 @@ Tensor concat(const std::vector<SafetensorRef>& refs, Dtype targetDtype)
         sizes.push_back(ref.byteSize());
     }
 
-    if (isQuantDtype(targetDtype) && (shape.size() != 2 || shape[1] % quantizeBlock != 0))
+    if (isQuantDtype(targetDtype) && !quantScheme(targetDtype).fits(shape))
         targetDtype = Dtype::Fp16;   // what a quantized dtype cannot hold
 
     Tensor out(shape, targetDtype);
@@ -462,7 +466,7 @@ Tensor slice(const SafetensorRef& ref, uint32_t begin, uint32_t end, Dtype targe
     const size_t srcBytes  = size_t(end - begin) * rowBytes;
 
     shape[0] = end - begin;
-    if (isQuantDtype(targetDtype) && (shape.size() != 2 || shape[1] % quantizeBlock != 0))
+    if (isQuantDtype(targetDtype) && !quantScheme(targetDtype).fits(shape))
         targetDtype = Dtype::Fp16;   // what a quantized dtype cannot hold
 
     Tensor out(shape, targetDtype);
@@ -545,7 +549,7 @@ Tensor sum(const SafetensorRef& a, const SafetensorRef& b, Dtype targetDtype)
     if (out == pa && targetDtype == Dtype::Fp32)
         return ta.reshape(shape);
 
-    if (isQuantDtype(targetDtype) && (shape.size() != 2 || shape[1] % quantizeBlock != 0))
+    if (isQuantDtype(targetDtype) && !quantScheme(targetDtype).fits(shape))
         targetDtype = Dtype::Fp16;   // what a quantized dtype cannot hold
 
     Tensor result(shape, targetDtype);
@@ -559,7 +563,7 @@ Tensor convert(const Tensor& src, Dtype dtype)
 {
     VAI_ASSERT(src.hasHostData());   // an uploaded tensor's host data is gone
     VAI_ASSERT(src.baseOffset_ == 0 && src.scaleOffset_ == 0 && !isQuantDtype(src.dtype()));
-    if (isQuantDtype(dtype) && (src.shape_.size() != 2 || src.shape_[1] % quantizeBlock != 0))
+    if (isQuantDtype(dtype) && !quantScheme(dtype).fits(src.shape_))
         dtype = Dtype::Fp16;   // what a quantized dtype cannot hold
     if (src.dtype() == dtype)
         return src;

@@ -19,12 +19,12 @@ namespace vai {
 
 class NeuralNet;
 
-// The quantized dtypes are last so that the others keep the values the shaders use (DTYPE_*).
-enum class Dtype { Fp32, Fp16, None, Qint8, Qint4 };
+// A quantized dtype is the value [elemPerScale][offset][bits].
+enum class Dtype { Fp32, Fp16, None, Qint8 = 3208, Qint4 = 3204 };
 
 constexpr bool isQuantDtype(Dtype dt) noexcept
 {
-    return dt == Dtype::Qint8 || dt == Dtype::Qint4;
+    return dt != Dtype::Fp32 && dt != Dtype::Fp16 && dt != Dtype::None;
 }
 
 constexpr size_t bytesPerElement(Dtype dt) noexcept
@@ -36,22 +36,38 @@ constexpr size_t bytesPerElement(Dtype dt) noexcept
     case Dtype::Fp32:
         return 4;
     case Dtype::None:
-    case Dtype::Qint8:   // the quantized dtypes have no element size: use tensorBytes()
-    case Dtype::Qint4:   // the quantized dtypes have no element size: use tensorBytes()
+    case Dtype::Qint8:
+    case Dtype::Qint4:
         return 0;
     }
-    return 4;
+    return 0;   // a quantized dtype has no element size: use tensorBytes()
 }
 
 // The bits a quant of dtype `dt` takes: 0 for a float dtype.
 constexpr uint32_t quantBits(Dtype dt) noexcept
 {
-    return dt == Dtype::Qint8 ? 8 : dt == Dtype::Qint4 ? 4 : 0;
+    return isQuantDtype(dt) ? uint32_t(dt) % 10 : 0;
+}
+
+// The quantized dtype of `name`'s bits with a scale every `elemPerScale` elements, and an offset or not.
+inline Dtype qDtype(Dtype name, uint32_t elemPerScale, bool offset = false)
+{
+    VAI_ASSERT(isQuantDtype(name));
+    VAI_ASSERT(elemPerScale != 0 && elemPerScale % 8 == 0 && elemPerScale <= uint32_t(INT32_MAX) / 100);
+    return Dtype((elemPerScale * 10 + uint32_t(offset)) * 10 + quantBits(name));
+}
+
+// The scheme of a quantized dtype's scales, read from its value.
+constexpr QuantScheme quantScheme(Dtype dt) noexcept
+{
+    return { uint32_t(dt) / 100, uint32_t(dt) / 10 % 10 != 0, uint32_t(dt) % 10 };
 }
 
 inline size_t tensorBytes(Dtype dt, size_t count) noexcept
 {
-    return isQuantDtype(dt) ? quantizedBytes(quantBits(dt), count) : count * bytesPerElement(dt);
+    return isQuantDtype(dt)
+               ? quantScheme(dt).quantBytes(count) + quantScheme(dt).scaleBytes(count)
+               : count * bytesPerElement(dt);
 }
 
 // Tensor dtype a safetensors dtype string loads as. BF16 is a file format
@@ -211,7 +227,7 @@ class Tensor
 
     std::shared_ptr<TensorData> data_;
     std::vector<uint32_t> shape_;
-    uint32_t baseOffset_ = 0;   // in elements, not bytes; != 0 means this is a slice()
+    uint32_t baseOffset_ = 0;    // in elements, not bytes; != 0 means this is a slice()
     uint32_t scaleOffset_ = 0;   // quantized: bytes its scales start past its quants; != 0 means part of a tensor
 
     void markHostUploaded() { VAI_ASSERT(data_); data_->hostUploaded_ = true; }
@@ -226,7 +242,7 @@ class Tensor
     void beginHostWrite()
     {
         VAI_ASSERT(validShape() && baseOffset_ == 0 && scaleOffset_ == 0);
-        VAI_ASSERT(!isQuantDtype(dtype()) || (shape_.size() == 2 && shape_[1] % quantizeBlock == 0));
+        VAI_ASSERT(!isQuantDtype(dtype()) || quantScheme(dtype()).fits(shape_));
         data_->lastSubmission_ = { nullptr, 0 };
         data_->hostUploaded_ = false;
     }
@@ -268,8 +284,6 @@ class Tensor
         return *this;
     }
 
-    uint64_t scaleByteOffset() const { return byteOffset() + numElements() * quantBits(dtype()) / 8 + scaleOffset_; }
-
 public:
     Tensor(const std::vector<uint32_t>& shape, Dtype dtype = Dtype::Fp32)
     : data_(std::make_shared<TensorData>(dtype)), shape_(shape) {}
@@ -285,7 +299,7 @@ public:
     void bindBuffer(vai::PooledBuffer buf, uint32_t baseOffset = 0)
     {
         VAI_ASSERT(data_ && baseOffset_ == 0 && scaleOffset_ == 0);
-        VAI_ASSERT(!isQuantDtype(dtype()) || baseOffset % quantizeBlock == 0);
+        VAI_ASSERT(!isQuantDtype(dtype()) || baseOffset * quantBits(dtype()) % 32 == 0);
         data_->buffer_.release();
         data_->buffer_ = std::move(buf);
         baseOffset_ = baseOffset;
@@ -345,7 +359,7 @@ public:
         size_t total = 1;
         for (auto d : dims) total *= d;
         VAI_ASSERT(numElements() == total);
-        VAI_ASSERT(!isQuantDtype(dtype()) || (dims.size() == 2 && dims[1] % quantizeBlock == 0));
+        VAI_ASSERT(!isQuantDtype(dtype()) || quantScheme(dtype()).fits(dims));
         Tensor out = *this;
         out.shape_ = dims;
         return out;
@@ -395,11 +409,13 @@ public:
         out.baseOffset_ = baseOffset;
         if (isQuantDtype(dtype()))
         {
-            VAI_ASSERT(dims.size() == 2 && dims[1] % quantizeBlock == 0 && baseOffset >= baseOffset_);
-            const size_t first = baseOffset - baseOffset_, count = out.numElements(), bits = quantBits(dtype());
-            VAI_ASSERT(first % (2 * quantizeBlock) == 0 && first + count <= numElements());   // an even block
-            const size_t quantsBehind = (numElements() - first - count) * bits / 8;
-            const size_t scalesAhead = first / quantizeBlock * 2;
+            const QuantScheme scheme = quantScheme(dtype());
+            VAI_ASSERT(scheme.fits(dims) && baseOffset >= baseOffset_);
+            const size_t first = baseOffset - baseOffset_, count = out.numElements();
+            VAI_ASSERT(first % scheme.elemPerScale == 0 && first + count <= numElements());
+            const size_t quantsBehind = scheme.quantBytes(numElements() - first - count);
+            const size_t scalesAhead = scheme.scaleBytes(first);
+            VAI_ASSERT(scalesAhead % 4 == 0);   // the range is bound in 4-byte words
             VAI_ASSERT(scaleOffset_ + quantsBehind + scalesAhead <= UINT32_MAX);
             out.scaleOffset_ = uint32_t(scaleOffset_ + quantsBehind + scalesAhead);
         }
@@ -410,7 +426,7 @@ public:
     uint64_t byteOffset() const
     {
         if (isQuantDtype(dtype()))
-            return uint64_t(baseOffset_) * quantBits(dtype()) / 8;
+            return quantScheme(dtype()).quantBytes(baseOffset_);
         return uint64_t(baseOffset_) * bytesPerElement(dtype());
     }
 
@@ -651,10 +667,7 @@ inline auto Tensor::split(Ts... offsets) const
         if (isQuantDtype(dtype()))
         {
             const size_t n = parts[i].numElements(), first = begin * (numElements() / shape_[0]);
-            const uint32_t bits = quantBits(dtype());
-            const char* quants = data_->hostData_.data() + first * bits / 8;
-            const char* scales = data_->hostData_.data() + numElements() * bits / 8 + first / quantizeBlock * 2;
-            copyQuantized(bits, quants, scales, piece.data(), piece.data() + parts[i].scaleByteOffset(), n);
+            copyQuantized(quantScheme(dtype()), data_->hostData_.data(), numElements(), first, n, piece.data(), n, 0);
         }
         else
             std::memcpy(piece.data(), data_->hostData_.data() + begin * stride, piece.size());
@@ -692,16 +705,12 @@ inline Tensor Tensor::concat(const Ts&... others) const
     char* dstData = out.data_->hostData_.data();
     if (isQuantDtype(dtype()))
     {
-        const uint32_t bits = quantBits(dtype());
-        char* quants = dstData;
-        char* scales = dstData + out.scaleByteOffset();
+        size_t first = 0;
         for (const Tensor* p : parts)
         {
             const size_t n = p->numElements();
-            const char* host = p->data_->hostData_.data();
-            copyQuantized(bits, host, host + n * bits / 8, quants, scales, n);
-            quants += n * bits / 8;
-            scales += n / quantizeBlock * 2;
+            copyQuantized(quantScheme(dtype()), p->data_->hostData_.data(), n, 0, n, dstData, out.numElements(), first);
+            first += n;
         }
     }
     else

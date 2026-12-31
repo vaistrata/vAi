@@ -3118,7 +3118,7 @@ inline bool useIntegerDot(eva::Device device, Dtype quantDtype, uint32_t M, uint
     if (M > 1)
         return true;
 
-    const bool qint8 = quantDtype == Dtype::Qint8;
+    const bool qint8 = quantBits(quantDtype) == 8;
     switch (device.vendorID())
     {
     case eva::VENDOR_ID::NVIDIA:
@@ -3137,7 +3137,7 @@ inline uint32_t quantSlabWgN(eva::Device device, Dtype quantDtype)
 {
     VAI_ASSERT(isQuantDtype(quantDtype));
 
-    const uint32_t rows = quantDtype == Dtype::Qint8 ? 1u : 2u;
+    const uint32_t rows = quantBits(quantDtype) == 8 ? 1u : 2u;
     if (device.vendorID() == eva::VENDOR_ID::INTEL)
         return 2u * rows;
     if (device.architectureID() == eva::Architecture::AMD_GCN)
@@ -3381,7 +3381,7 @@ inline void Linear::permuteGluRows(uint32_t G)
     // One invocation per element; for a quantized W, per word of quants and per scale.
     const Dtype wDtype = weight.dtype();
     const uint32_t units =
-        isQuantDtype(wDtype) ? N * K / (wDtype == Dtype::Qint8 ? 4u : 8u) + N * K / quantizeBlock : N * K;
+        isQuantDtype(wDtype) ? N * K / (quantBits(wDtype) == 8 ? 4u : 8u) + N * K / quantizeBlock : N * K;
     const uint32_t groups = CEIL_DIV(units, 256u), maxX = device().maxComputeWorkGroupCount()[0];
     const uint32_t gy = CEIL_DIV(groups, maxX), gx = CEIL_DIV(groups, gy);
     const uint32_t constants[] = { N, K, G };
@@ -3417,6 +3417,7 @@ inline void Linear::prepare()
     const Dtype accDtype = accDtype_;
 
     const bool quant = isQuantDtype(wDtype);
+    VAI_ASSERT(!quant || wDtype == Dtype::Qint8 || wDtype == Dtype::Qint4);   // the kernels read these two
     quantDtype_ = quant ? wDtype : Dtype::None;
     intDot_ = false;
 

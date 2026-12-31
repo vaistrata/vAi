@@ -3,26 +3,47 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace vai {
 
-// Number of elements along a row that share one scale. K is a multiple of it.
+// The block of vAi's own quantization, as ggml's: the elements a scale covers
+// in a weight or an activation it quantizes.
 inline constexpr uint32_t quantizeBlock = 32;
 
-// A quantized buffer holds every element's quant, row-major, then an fp16 scale per block.
-// In the functions below `bits` is the width of a quant, 8 or 4, and every number of
-// elements is a multiple of quantizeBlock.
+// How a quantized buffer is laid out: every element's quant, row-major, then
+// the fp16 scales in the same order.
+struct QuantScheme
+{
+    uint32_t elemPerScale;   // the elements of a row one scale covers
+    bool offset;             // value = scale * quant + offset, an fp16 beside each scale
+    uint32_t bits;           // the width of a quant: 8 or 4
 
-// The bytes a buffer laid out for `count` elements takes.
-size_t quantizedBytes(uint32_t bits, size_t count) noexcept;
+    // The bytes `count` quants take.
+    size_t quantBytes(size_t count) const noexcept { return count * bits / 8; }
 
-// Fills elements [first, first + count) of a buffer laid out for `total` with the
-// quantized `count` fp32 values. Returns false if a value is not finite.
-bool quantizeBlocks(uint32_t bits, const float* src, size_t count, void* buffer, size_t total, size_t first);
+    // The bytes the scales of `count` elements take.
+    size_t scaleBytes(size_t count) const noexcept { return count / elemPerScale * (offset ? 4 : 2); }
 
-// Copies `count` elements' quants and scales from where they lie to where they go.
+    // Whether a tensor of `shape` can be laid out so: [N, K] with K whole scales.
+    bool fits(const std::vector<uint32_t>& shape) const noexcept
+    {
+        return shape.size() == 2 && shape[1] % elemPerScale == 0;
+    }
+};
+
+
+// Below, every number of elements is whole scales.
+
+// Quantizes `count` fp32 values into elements [first, first + count) of a buffer
+// laid out for `total`. Returns false if a value is not finite.
+bool quantize(QuantScheme scheme, const float* src, size_t count, void* dst, size_t total, size_t first);
+
+// Copies the quants and scales of `count` elements from element `srcFirst` of
+// `src`, laid out for `srcTotal`, to element `first` of `dst`, laid out for `total`.
 void copyQuantized(
-    uint32_t bits, const void* srcQuants, const void* srcScales, void* dstQuants, void* dstScales, size_t count);
+    QuantScheme scheme, const void* src, size_t srcTotal, size_t srcFirst, size_t count, void* dst, size_t total,
+    size_t first);
 
 }   // namespace vai
 
