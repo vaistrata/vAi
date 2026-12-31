@@ -32,10 +32,10 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(constant_id = 0) const uint ringKeys    = 0;   // 1: position p at row p % kvRows
-layout(constant_id = 1) const uint dtypeI      = 0;   // Q dtype
-layout(constant_id = 3) const uint hasKeyCount = 0;   // 1: the keys are the first keyCount rows
-layout(constant_id = 4) const uint dtypeKV     = 0;   // K / V dtype
+layout(constant_id = 10) const uint hasKeyCount = 0;  // 1: the keys are the first keyCount rows
 layout(constant_id = 11) const uint kvHeadFirst = 1;  // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
+layout(constant_id = 13) const uint dtypeI      = 0;  // Q dtype
+layout(constant_id = 14) const uint dtypeKV     = 0;  // K / V dtype
 layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
 
 layout(set = 0, binding = 0) buffer O_BUF_F32 { float bO_f32[]; };   // attention O [B, Tq, Hq, Dh]

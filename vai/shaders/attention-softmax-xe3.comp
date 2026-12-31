@@ -26,9 +26,9 @@
 
 layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
 
-layout(constant_id = 0) const uint hasKeyCount = 0; // 1: the keys are the first keyCount rows
-layout(constant_id = 1) const uint held = 0;        // > 0: ceil(ld / 64), a lane keeps its row's quads in registers
-                                                    // between the two sweeps instead of reading S twice
+layout(constant_id = 0) const uint held = 0;         // > 0: ceil(ld / 64), a lane keeps its row's quads in registers
+                                                     // between the two sweeps instead of reading S twice
+layout(constant_id = 10) const uint hasKeyCount = 0; // 1: the keys are the first keyCount rows
 
 layout(set = 0, binding = 0) writeonly buffer P_BUF { f16vec4 bP[]; };
 layout(set = 0, binding = 1) readonly buffer S_BUF { vec4 bS[]; };

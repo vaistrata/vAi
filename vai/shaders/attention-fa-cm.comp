@@ -69,13 +69,13 @@ layout(constant_id = 2) const uint wgKv         = 64;   // KV columns per tile (
 layout(constant_id = 3) const uint Dh           = 64;   // head dim
 layout(constant_id = 6) const uint sgSize       = 32;   // device subgroup size (forced on the pipeline)
 layout(constant_id = 7) const uint shmemStaging = 0;    // stage K/V tiles through shared f16 (the vendor's choice; = upstream SHMEM_STAGING)
-layout(constant_id = 10) const uint oAccF16     = 0;         // O sums in f16: a tile's P.V, its drain and the acc registers (no persistentOAcc)
+layout(constant_id = 10) const uint hasKeyCount = 0;         // 1: the keys are the first keyCount rows
 layout(constant_id = 11) const uint kvHeadFirst = 1;         // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys    = 0;         // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint dtypeI      = 0;         // Q dtype
-layout(constant_id = 14) const uint qkAccF16    = 0;         // S sums in f16 and goes to the softmax through s_p
-layout(constant_id = 15) const uint hasKeyCount = 0;         // 1: the keys are the first keyCount rows
-layout(constant_id = 16) const uint dtypeKV     = 0;         // K / V dtype
+layout(constant_id = 14) const uint dtypeKV     = 0;         // K / V dtype
+layout(constant_id = 15) const uint qkAccF16    = 0;         // S sums in f16 and goes to the softmax through s_p
+layout(constant_id = 16) const uint oAccF16     = 0;         // O sums in f16: a tile's P.V, its drain and the acc registers (no persistentOAcc)
 layout(constant_id = 17) const uint skipEmptySplits = 0;     // a split with no keys marks its partial empty and returns
 layout(constant_id = 18) const uint persistentOAcc = 0;      // staged, f32 O: O stays in the coopmat accumulators across key tiles
 layout(constant_id = 19) const uint kvWideLoads = 0;         // staged: f16 K/V tiles go to shared 16 bytes per load (a uvec4), not 8

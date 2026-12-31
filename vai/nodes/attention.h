@@ -193,7 +193,7 @@ public:
         // Inputs
         vai::Dtype iDtype = vai::Dtype::None;    // Q
         vai::Dtype kvDtype = vai::Dtype::None;   // K / V
-        bool hasKeyCount = false;                // the keys are K / V's first keyCount rows (spec 15)
+        bool hasKeyCount = false;                // the keys are K / V's first keyCount rows (spec 10)
 
         bool valid() const { return wgSize != 0; }
         bool operator==(const PipeParamsFA&) const = default;
@@ -273,7 +273,8 @@ private:
 
     vai::DtypeKnob oDtype_{ config_.oDtype };
 
-    // Accumulators of the FA kernels. None: the vendor's tuner chooses (selectFlashAttentionTile).
+    // Accumulators of the FA kernels and the Xe3 paths. None: the vendor's tuner chooses
+    // (selectFlashAttentionTile), fp32 on the Xe3 paths.
     vai::DtypeKnob qkAccDtype_{ vai::Dtype::None };   // Q K^T
     vai::DtypeKnob oAccDtype_{ vai::Dtype::None };    // O (P V)
 
@@ -1063,6 +1064,10 @@ inline void Attention::prepare()
         const uint32_t Hq = config_.numQHeads, groups = B * Hkv, groupRows = groupSize_ * Tq;
         // Q's rows hold its heads alone: the projection's own, or turned (turnedQ is packed).
         const bool qPacked = rope || qHeads == Hq;
+        // The accumulators are fp32, or the node's setting where the device has fp16 ones.
+        const bool accF16Ok = ggmlCoopmatShape(device()).accF16;
+        const uint32_t qkAccF16 = uint32_t(qkAccDtype_ == Dtype::Fp16 && accF16Ok);
+        const uint32_t oAccF16 = uint32_t(oAccDtype_ == Dtype::Fp16 && accF16Ok);
 
         // One pass (attention-cm-xe3): a subgroup sweeps the keys of its 8 rows in registers. From 256
         // tiles on they fill the GPU by themselves. Below that the kernel can split a tile's keys over
@@ -1091,12 +1096,14 @@ inline void Attention::prepare()
             xe3Subgroups_ = xe3Spans_ > 1u ? xe3Spans_ : 8u;
             // clang-format off
             pipeXe3OnePass_ = pipelinePool().request("attention-cm-xe3", {
-                eva::constant_id<0>(16u * xe3Subgroups_),      // wgSize
-                eva::constant_id<1>(CEIL_DIV(Dh, 16u)),        // dh steps and O tiles
-                eva::constant_id<2>(xe3KeyTiles_),             // 16-key tiles a block
-                eva::constant_id<3>(uint32_t(bool(keyCount_))), // hasKeyCount
-                eva::constant_id<4>(xe3Spans_),                // key spans a tile
+                eva::constant_id<0>(16u * xe3Subgroups_),        // wgSize
+                eva::constant_id<1>(CEIL_DIV(Dh, 16u)),          // dh steps and O tiles
+                eva::constant_id<2>(xe3KeyTiles_),               // 16-key tiles a block
+                eva::constant_id<3>(xe3Spans_),                  // key spans a tile
+                eva::constant_id<10>(uint32_t(bool(keyCount_))), // hasKeyCount
                 eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),
+                eva::constant_id<15>(qkAccF16),                  // qkAccF16
+                eva::constant_id<16>(oAccF16),                   // oAccF16
                 eva::constant_id<SPEC_ID_DTYPE_O>(oDtype)
             }, {
                 .requiredSubgroupSize = 16,
@@ -1125,7 +1132,7 @@ inline void Attention::prepare()
         xe3QkPick_ = xe3LinearPick(gemmRows, xe3Dh16_, xe3KeyRows_, false);
         xe3PvPick_ = xe3LinearPick(gemmRows, xe3KeyRows_, Dh, false);
 
-        auto gemm = [&](const Xe3Pick& k, Dtype out, uint32_t oPerm) {   // oPerm: the P V product, else Q K^T
+        auto gemm = [&](const Xe3Pick& k, Dtype out, uint32_t oPerm, uint32_t accF16) {   // oPerm: P V, else Q K^T
             // clang-format off
             return pipelinePool().request("linear-cm-xe3", {
                 eva::constant_id<0>(16u * k.sgM * k.sgN),   // wgSize
@@ -1143,26 +1150,27 @@ inline void Attention::prepare()
                 eva::constant_id<12>(1u),                   // z = a product
                 eva::constant_id<13>(oPerm),                // rows scaled by the softmax pass's 1 / sum
                 eva::constant_id<14>(1u - oPerm),           // Q K^T: K as it lies, [key, Dh], loaded transposed
+                eva::constant_id<16>(accF16),               // the product's accumulators in fp16
                 eva::constant_id<SPEC_ID_DTYPE_O>(out)
             }, {
                 .requiredSubgroupSize = 16,
             });
             // clang-format on
         };
-        pipeXe3Qk_ = gemm(xe3QkPick_, Dtype::Fp32, 0u);
-        pipeXe3Pv_ = gemm(xe3PvPick_, oDtype, 1u);
+        pipeXe3Qk_ = gemm(xe3QkPick_, Dtype::Fp32, 0u, qkAccF16);
+        pipeXe3Pv_ = gemm(xe3PvPick_, oDtype, 1u, oAccF16);
         pipeXe3Prep_ = pipelinePool().request(
             "attention-prep-xe3",
-            { eva::constant_id<0>(uint32_t(bool(keyCount_))),
-              eva::constant_id<1>(uint32_t(xe3CopyQ_)),
-              eva::constant_id<2>(uint32_t(xe3CopyK_)),
+            { eva::constant_id<0>(uint32_t(xe3CopyQ_)),
+              eva::constant_id<1>(uint32_t(xe3CopyK_)),
+              eva::constant_id<10>(uint32_t(bool(keyCount_))),
               eva::constant_id<11>(uint32_t(config_.kvHeadFirst)) });
         // A lane keeps its quads of a row in registers between the softmax's two sweeps, up to 32 of them
         // (2048 keys): one read of S a row in place of two.
         const uint32_t held = CEIL_DIV(xe3KeyRows_, 64u) <= 32u ? CEIL_DIV(xe3KeyRows_, 64u) : 0u;
         pipeXe3Softmax_ = pipelinePool().request(
             "attention-softmax-xe3",
-            { eva::constant_id<0>(uint32_t(bool(keyCount_))), eva::constant_id<1>(held) },
+            { eva::constant_id<0>(held), eva::constant_id<10>(uint32_t(bool(keyCount_))) },
             { .requiredSubgroupSize = 16 });
         if (!descSetXe3Prep_)
         {
@@ -1249,13 +1257,13 @@ inline void Attention::prepare()
                     eva::constant_id<0>(t.wgSize),
                     eva::constant_id<1>(t.tileTokens),
                     eva::constant_id<3>(Dh),
-                    eva::constant_id<4>(uint32_t(t.qkAccF16)),
-                    eva::constant_id<10>(uint32_t(t.oAccF16)),
+                    eva::constant_id<10>(uint32_t(t.hasKeyCount)),             // hasKeyCount
                     eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),       // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
                     eva::constant_id<13>(iDtype),                              // dtypeI (Q)
                     eva::constant_id<14>(kvDtype),                             // dtypeKV (K / V)
-                    eva::constant_id<15>(uint32_t(t.hasKeyCount)),             // hasKeyCount
+                    eva::constant_id<15>(uint32_t(t.qkAccF16)),                // qkAccF16
+                    eva::constant_id<16>(uint32_t(t.oAccF16)),                 // oAccF16
                     eva::constant_id<SPEC_ID_ROPE_POS_TYPE>(ropePosType),      // Q's RoPE
                     eva::constant_id<SPEC_ID_ROPE_SECTION_H>(ropeSection[1]),
                     eva::constant_id<SPEC_ID_ROPE_SECTION_W>(ropeSection[2]),
@@ -1274,13 +1282,13 @@ inline void Attention::prepare()
                     eva::constant_id<7>(uint32_t(t.shmemStaging)),
                     eva::constant_id<8>(uint32_t(t.stagingF16)),               // scalar only
                     eva::constant_id<9>(t.limitShmem),                         // scalar only
-                    eva::constant_id<10>(uint32_t(t.oAccF16)),
+                    eva::constant_id<10>(uint32_t(t.hasKeyCount)),             // hasKeyCount
                     eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),       // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
                     eva::constant_id<13>(iDtype),                              // dtypeI (Q)
-                    eva::constant_id<14>(uint32_t(t.qkAccF16)),                // qkAccF16
-                    eva::constant_id<15>(uint32_t(t.hasKeyCount)),             // hasKeyCount
-                    eva::constant_id<16>(kvDtype),                             // dtypeKV (K / V)
+                    eva::constant_id<14>(kvDtype),                             // dtypeKV (K / V)
+                    eva::constant_id<15>(uint32_t(t.qkAccF16)),                // qkAccF16
+                    eva::constant_id<16>(uint32_t(t.oAccF16)),                 // oAccF16
                     eva::constant_id<17>(uint32_t(t.skipEmptySplits)),         // skipEmptySplits
                     eva::constant_id<18>(uint32_t(t.persistentOAcc)),          // persistentOAcc (cm only)
                     eva::constant_id<19>(uint32_t(t.kvWideLoads)),             // kvWideLoads (cm only)
@@ -1341,10 +1349,10 @@ inline void Attention::prepare()
         // clang-format off
         pipeNaive = pipelinePool().request("attention", {
             eva::constant_id<0>(uint32_t(config_.ringKeys)),   // ringKeys
-            eva::constant_id<1>(iDtype),                       // dtypeI (Q)
-            eva::constant_id<3>(uint32_t(bool(keyCount_))),     // hasKeyCount
-            eva::constant_id<4>(K.dtype()),                    // dtypeKV
+            eva::constant_id<10>(uint32_t(bool(keyCount_))),    // hasKeyCount
             eva::constant_id<11>(uint32_t(config_.kvHeadFirst)), // kvHeadFirst
+            eva::constant_id<13>(iDtype),                      // dtypeI (Q)
+            eva::constant_id<14>(K.dtype()),                   // dtypeKV
             eva::constant_id<SPEC_ID_DTYPE_O>(oDtype)
         });
         // clang-format on

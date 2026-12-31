@@ -77,16 +77,16 @@ layout(constant_id = 6) const uint sgSize       = 32;   // forced subgroup size 
 layout(constant_id = 7) const uint shmemStaging = 0;    // stage K/V tiles through shared memory (Q always is)
 layout(constant_id = 8) const uint stagingF16   = 0;    // the shared Q and K/V tiles are f16 (= upstream FLOAT_TYPE on fp16 devices; acc stays fp32)
 layout(constant_id = 9) const uint limitShmem   = 0;    // unused shared memory, in vec4s, that caps occupancy (AMD; = ggml LIMIT_OCCUPANCY_SHMEM)
-// f16 O accumulator registers + epilogue exchange; softmax state stays fp32.
-// The packed exchange also sidesteps the broken f16vec4 shuffle upstream
-// works around on old AMD Windows drivers (OLD_AMD_WINDOWS).
-layout(constant_id = 10) const uint oAccF16           = 0;
+layout(constant_id = 10) const uint hasKeyCount     = 0;      // 1: the keys are the first keyCount rows
 layout(constant_id = 11) const uint kvHeadFirst     = 1;      // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys        = 0;      // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint dtypeI          = 0;      // Q dtype
-layout(constant_id = 14) const uint qkAccF16        = 0;      // my head-dim slice of a Q.K dot sums in f16; the slices add up in fp32
-layout(constant_id = 15) const uint hasKeyCount     = 0;      // 1: the keys are the first keyCount rows
-layout(constant_id = 16) const uint dtypeKV         = 0;      // K / V dtype
+layout(constant_id = 14) const uint dtypeKV         = 0;      // K / V dtype
+layout(constant_id = 15) const uint qkAccF16        = 0;      // my head-dim slice of a Q.K dot sums in f16; the slices add up in fp32
+// f16 O accumulator registers + epilogue exchange; softmax state stays fp32.
+// The packed exchange also sidesteps the broken f16vec4 shuffle upstream
+// works around on old AMD Windows drivers (OLD_AMD_WINDOWS).
+layout(constant_id = 16) const uint oAccF16         = 0;
 layout(constant_id = 17) const uint skipEmptySplits = 0;      // a split with no keys marks its partial empty and returns
 layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
 

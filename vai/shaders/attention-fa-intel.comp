@@ -49,13 +49,13 @@ layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;   // = wgSiz
 layout(constant_id = 0) const uint wgSize     = 256;  // threads per workgroup (= local_size_x)
 layout(constant_id = 1) const uint tileTokens = 2;    // query tokens per workgroup
 layout(constant_id = 3) const uint Dh         = 256;  // head dim
-layout(constant_id = 4) const uint qkAccF16   = 0;    // Q K^T: 0 = fp32, 1 = fp16 within 32 dims, fp32 across
-layout(constant_id = 10) const uint oAccF16   = 0;    // O accumulator: 0 = fp32, 1 = fp16
+layout(constant_id = 10) const uint hasKeyCount = 0;  // 1: the keys are the first keyCount rows
 layout(constant_id = 11) const uint kvHeadFirst = 1;  // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
 layout(constant_id = 12) const uint ringKeys    = 0;  // 1: position p at row p % kvRows
 layout(constant_id = 13) const uint dtypeI      = 0;  // Q dtype
 layout(constant_id = 14) const uint dtypeKV     = 0;  // K / V dtype
-layout(constant_id = 15) const uint hasKeyCount = 0;  // 1: the keys are the first keyCount rows
+layout(constant_id = 15) const uint qkAccF16    = 0;  // Q K^T: 0 = fp32, 1 = fp16 within 32 dims, fp32 across
+layout(constant_id = 16) const uint oAccF16     = 0;  // O accumulator: 0 = fp32, 1 = fp16
 layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;  // O (output) dtype
 
 // The S pass reads K in head-dim pairs, the PV pass reads V in vec4s.

@@ -13,6 +13,10 @@
      A row of O is rescaled when its running maximum moves and divided by its
      running sum at the store. Nothing leaves the registers in between.
 
+     S and the O tiles accumulate in fp32, or in fp16 with qkAccF16 / oAccF16.
+     The softmax then reads S, and the rescale and the stores read O, through
+     fp32; an fp16 O keeps P <= 1 (no slack on the row maximum).
+
  Q [B, Tq, Hq, Dh] fp16, token rows qStride apart; a group is one KV head of
  one sequence with the groupSize query heads that share it, its row m is
  (token m / groupSize, head m % groupSize), and its rows go 8 to a subgroup.
@@ -56,9 +60,11 @@ layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
 layout(constant_id = 0) const uint wgSize = 64;      // 16 x the subgroups of a workgroup
 layout(constant_id = 1) const uint DT = 16;          // Dh / 16 up: dh steps of S, and O tiles
 layout(constant_id = 2) const uint BKT = 3;          // 16-key tiles a block
-layout(constant_id = 3) const uint hasKeyCount = 0;  // 1: the keys are the first keyCount rows
-layout(constant_id = 4) const uint kSpans = 1;       // > 1: the workgroup's subgroups split one tile's keys (wgSize = 16 * kSpans)
+layout(constant_id = 3) const uint kSpans = 1;       // > 1: the workgroup's subgroups split one tile's keys (wgSize = 16 * kSpans)
+layout(constant_id = 10) const uint hasKeyCount = 0; // 1: the keys are the first keyCount rows
 layout(constant_id = 11) const uint kvHeadFirst = 1; // K / V [B, Hkv, kvRows, Dh]; 0: token rows kvStride apart
+layout(constant_id = 15) const uint qkAccF16 = 0;    // 1: Q K^T accumulates in fp16
+layout(constant_id = 16) const uint oAccF16 = 0;     // 1: O accumulates in fp16
 layout(constant_id = SPEC_ID_DTYPE_O) const uint dtypeO = 0;
 
 layout(set = 0, binding = 0) writeonly buffer O_BUF_F32 { float bO_f32[]; };
@@ -91,7 +97,8 @@ void writeO(uint i, float v) { if (dtypeO == DTYPE_F32) bO_f32[i] = v; else bO_f
 uint keyCount() { return (hasKeyCount != 0u) ? keyCountValue : kvRows; }
 
 const uint TM = 8, TN = 16, TK = 16;
-const float SLACK = 8.0;   // exp(8) = 2981, well inside fp16
+// exp(8) = 2981, well inside fp16. An fp16 O holds its sums only with P <= 1: no slack.
+const float SLACK = (oAccF16 != 0u) ? 0.0 : 8.0;
 
 // Key spans: every span's (m rows 0-3 | m rows 4-7 | l rows 0-3 | l rows 4-7), and its rows of O in fp16
 // as [span][O tile][lane][rows 0-3 | rows 4-7].
@@ -101,6 +108,7 @@ shared f16vec4 sO[kSpans > 1u ? kSpans * DT * 32u : 1u];
 #define MAT_A coopmat<float16_t, gl_ScopeSubgroup, TM, TK, gl_MatrixUseA>
 #define MAT_B coopmat<float16_t, gl_ScopeSubgroup, TK, TN, gl_MatrixUseB>
 #define MAT_C coopmat<float, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator>
+#define MAT_C16 coopmat<float16_t, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator>
 
 void main()
 {
@@ -144,9 +152,14 @@ void main()
         kEnd = min(kBegin + span, kEnd);
     }
 
+    // Both accumulator dtypes are declared and the options pick one; the dead arrays vanish at ISA compilation.
     MAT_C acc[DT];
+    MAT_C16 acc16[DT];
     [[unroll]] for (uint t = 0; t < DT; t++)
-        acc[t] = MAT_C(0.0);
+    {
+        if (oAccF16 == 0u) acc[t] = MAT_C(0.0);
+        else               acc16[t] = MAT_C16(0.0);
+    }
     float mRun[TM], lRun[TM];
     [[unroll]] for (uint r = 0; r < TM; r++) { mRun[r] = -1.0e30; lRun[r] = 0.0; }
 
@@ -157,8 +170,12 @@ void main()
     {
         // S = Q K^T over the head dim.
         MAT_C s[BKT];
+        MAT_C16 s16[BKT];
         [[unroll]] for (uint j = 0; j < BKT; j++)
-            s[j] = MAT_C(0.0);
+        {
+            if (qkAccF16 == 0u) s[j] = MAT_C(0.0);
+            else                s16[j] = MAT_C16(0.0);
+        }
         [[unroll]] for (uint d = 0; d < DT; d++)
         {
             MAT_A q;
@@ -170,9 +187,13 @@ void main()
             {
                 MAT_B k;
                 coopMatLoad(k, bK, kHead + (kb + j * TN) * kvStep + d * TK, kvStep, gl_CooperativeMatrixLayoutColumnMajor);
-                s[j] = coopMatMulAdd(q, k, s[j]);
+                if (qkAccF16 == 0u) s[j] = coopMatMulAdd(q, k, s[j]);
+                else                s16[j] = coopMatMulAdd(q, k, s16[j]);
             }
         }
+        if (qkAccF16 != 0u)   // the softmax reads its columns of S in fp32
+            [[unroll]] for (uint j = 0; j < BKT; j++)
+                s[j] = MAT_C(s16[j]);
 
         // Online softmax per row against a reference m that trails the row's maximum: P = exp(v - m) may
         // pass 1 by e^SLACK, which fp16 holds. The rows of O are rescaled only when a maximum passes its
@@ -193,7 +214,7 @@ void main()
             mNew[r] = (bmax > mRun[r] + SLACK) ? bmax : mRun[r];
             move = move || mNew[r] != mRun[r];
         }
-        if (move)   // the same on every lane
+        if (move && oAccF16 == 0u)   // the same on every lane
             [[unroll]] for (uint r = 0; r < TM; r++)
             {
                 const float f = exp(mRun[r] - mNew[r]);
@@ -202,6 +223,23 @@ void main()
                     acc[t][r] = acc[t][r] * f;
                 mRun[r] = mNew[r];
             }
+        if (move && oAccF16 != 0u)   // an fp16 O tile is rescaled through fp32
+        {
+            float f[TM];
+            [[unroll]] for (uint r = 0; r < TM; r++)
+            {
+                f[r] = exp(mRun[r] - mNew[r]);
+                lRun[r] *= f[r];
+                mRun[r] = mNew[r];
+            }
+            [[unroll]] for (uint t = 0; t < DT; t++)
+            {
+                MAT_C a = MAT_C(acc16[t]);
+                [[unroll]] for (uint r = 0; r < TM; r++)
+                    a[r] = a[r] * f[r];
+                acc16[t] = MAT_C16(a);
+            }
+        }
 
         // p[j][r] is this lane's column of P.
         float p[BKT][TM];
@@ -232,10 +270,14 @@ void main()
             {
                 MAT_B vb;
                 coopMatLoad(vb, bV, vHead + (kb + j * TK) * kvStep + t * TN, kvStep, gl_CooperativeMatrixLayoutRowMajor);
-                acc[t] = coopMatMulAdd(pa, vb, acc[t]);
+                if (oAccF16 == 0u) acc[t] = coopMatMulAdd(pa, vb, acc[t]);
+                else               acc16[t] = coopMatMulAdd(pa, vb, acc16[t]);
             }
         }
     }
+    if (oAccF16 != 0u)   // the stores read their columns of O in fp32
+        [[unroll]] for (uint t = 0; t < DT; t++)
+            acc[t] = MAT_C(acc16[t]);
 
     if (kSpans > 1u)
     {
