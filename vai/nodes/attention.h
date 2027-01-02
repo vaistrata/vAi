@@ -181,27 +181,27 @@ public:
         bool oAccF16 = false;      // f16 O accumulator (oAccDtype())
         // Per-kernel flags
         bool shmemStaging = false;          // stage K / V tiles through shared memory (Q always is)
-        uint32_t limitShmem = 0;            // scalar (AMD): unused shared memory, in vec4s, capping occupancy (spec 9)
-        bool skipEmptySplits = false;       // cm / scalar: a split with no keys leaves at once (spec 17)
-        bool persistentOAcc = false;        // staged cm, f32 O: O stays in coopmat accumulators across tiles (spec 18)
-        bool kvWideLoads = false;           // staged cm: f16 K / V tiles load 16 bytes, not 8 (spec 19)
-        bool prefetchV = false;             // staged cm, kvWideLoads: V loads issued before GEMM1 (spec 21)
-        uint32_t pvDrainParts = 0;          // unstaged cm: P.V drains through s_s in this many head-dim parts (spec 24)
-        bool directLoadPaddedDh = false;    // unstaged cm, Dh % 16 != 0: K / V load direct, pad into next row (spec 25)
-        uint32_t smallKvVChunks = 0;        // unstaged cm: V chunks per GEMM2 pass; 0 = one per subgroup (spec 28)
-        uint32_t stagedPartDims = 0;        // staged cm: head dims per K / V part; 0 = 128 (spec 29)
+        uint32_t limitShmem = 0;            // scalar (AMD): unused shared memory, in vec4s, capping occupancy
+        bool skipEmptySplits = false;       // cm / scalar: a split with no keys leaves at once
+        bool persistentOAcc = false;        // staged cm, f32 O: O stays in coopmat accumulators across tiles
+        bool kvWideLoads = false;           // staged cm: f16 K / V tiles load 16 bytes, not 8
+        bool prefetchV = false;             // staged cm, kvWideLoads: V loads issued before GEMM1
+        uint32_t pvDrainParts = 0;          // unstaged cm: P.V drains through s_s in this many head-dim parts
+        bool directLoadPaddedDh = false;    // unstaged cm, Dh % 16 != 0: K / V load direct, pad into next row
+        uint32_t smallKvVChunks = 0;        // unstaged cm: V chunks per GEMM2 pass; 0 = one per subgroup
+        uint32_t stagedPartDims = 0;        // staged cm: head dims per K / V part; 0 = 128
         // Inputs
         vai::Dtype iDtype = vai::Dtype::None;    // Q
         vai::Dtype kvDtype = vai::Dtype::None;   // K / V
-        bool hasKeyCount = false;                // the keys are K / V's first keyCount rows (spec 10)
+        bool hasKeyCount = false;                // the keys are K / V's first keyCount rows
 
         bool valid() const { return wgSize != 0; }
         bool operator==(const PipeParamsFA&) const = default;
     };
 
     struct PipeParamsReduce {
-        uint32_t blockSize = 0;         // workgroup threads (spec 0): threadsPerRow, or the Intel reduce's blockSize
-        bool skipEmptySplits = false;   // the FA's skipEmptySplits: fold the busy prefix only (spec 2)
+        uint32_t blockSize = 0;         // workgroup threads: threadsPerRow, or the Intel reduce's blockSize
+        bool skipEmptySplits = false;   // the FA's skipEmptySplits: fold the busy prefix only
         bool intel = false;             // attention-fa-reduce-intel (Intel, or no subgroup arithmetic)
 
         bool operator==(const PipeParamsReduce&) const = default;
@@ -996,6 +996,7 @@ inline void Attention::prepare()
     VAI_ASSERT(Q.validShape() && K.validShape() && V.validShape());
     VAI_ASSERT(K.shape() == V.shape() && K.dtype() == V.dtype());
     VAI_ASSERT(!config_.ringKeys || keyCount_);
+    VAI_ASSERT(!isQuantized(qkAccDtype_) && !isQuantized(oAccDtype_));   // the accumulators are fp16 or fp32
     const auto& qShape = Q.shape();
     const auto& kvShape = K.shape();
     VAI_ASSERT(qShape.size() >= 3 && kvShape.size() >= 3);
@@ -1225,6 +1226,7 @@ inline void Attention::prepare()
             t.tileHeads = packed ? groupSize_ : 1u;
         }
         // The accumulators are the tuner's, or the node's setting where the tile still fits with it.
+        // Otherwise both go back to the tuner's, and nothing reports it.
         const PipeParamsFA tuned = t;
         if (qkAccDtype_ != Dtype::None)
             t.qkAccF16 = qkAccDtype_ == Dtype::Fp16;
@@ -1254,9 +1256,9 @@ inline void Attention::prepare()
             // clang-format off
             if (t.intel)
                 pipeFA = pipelinePool().request("attention-fa-intel", {
-                    eva::constant_id<0>(t.wgSize),
-                    eva::constant_id<1>(t.tileTokens),
-                    eva::constant_id<3>(Dh),
+                    eva::constant_id<0>(t.wgSize),                             // wgSize
+                    eva::constant_id<1>(t.tileTokens),                         // tileTokens
+                    eva::constant_id<3>(Dh),                                   // Dh
                     eva::constant_id<10>(uint32_t(t.hasKeyCount)),             // hasKeyCount
                     eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),       // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
@@ -1272,16 +1274,16 @@ inline void Attention::prepare()
                 }, { .requiredSubgroupSize = t.sgSize });
             else
                 pipeFA = pipelinePool().request(t.coopmat ? "attention-fa-cm" : "attention-fa", {
-                    eva::constant_id<0>(t.wgSize),
-                    eva::constant_id<1>(t.wgRows),
-                    eva::constant_id<2>(t.wgKv),
-                    eva::constant_id<3>(Dh),
-                    eva::constant_id<4>(t.dhSplit),
-                    eva::constant_id<5>(t.rowGroups),
-                    eva::constant_id<6>(t.sgSize),
-                    eva::constant_id<7>(uint32_t(t.shmemStaging)),
-                    eva::constant_id<8>(uint32_t(t.stagingF16)),               // scalar only
-                    eva::constant_id<9>(t.limitShmem),                         // scalar only
+                    eva::constant_id<0>(t.wgSize),                             // wgSize
+                    eva::constant_id<1>(t.wgRows),                             // wgRows
+                    eva::constant_id<2>(t.wgKv),                               // wgKv
+                    eva::constant_id<3>(Dh),                                   // Dh
+                    eva::constant_id<4>(t.dhSplit),                            // dhSplit (scalar only)
+                    eva::constant_id<5>(t.rowGroups),                          // rowGroups (scalar only)
+                    eva::constant_id<6>(t.sgSize),                             // sgSize
+                    eva::constant_id<7>(uint32_t(t.shmemStaging)),             // shmemStaging
+                    eva::constant_id<8>(uint32_t(t.stagingF16)),               // stagingF16 (scalar only)
+                    eva::constant_id<9>(t.limitShmem),                         // limitShmem (scalar only)
                     eva::constant_id<10>(uint32_t(t.hasKeyCount)),             // hasKeyCount
                     eva::constant_id<11>(uint32_t(config_.kvHeadFirst)),       // kvHeadFirst
                     eva::constant_id<12>(uint32_t(config_.ringKeys)),          // ringKeys
@@ -1342,17 +1344,17 @@ inline void Attention::prepare()
         }
     }
 
-    const PipeParamsNaive n = { .iDtype = iDtype, .kvDtype = K.dtype() };
+    const PipeParamsNaive n = { .iDtype = iDtype, .kvDtype = kvDtype };
     if (!useFa && !xe3_ && (!pipeNaive || n != pipeParamsNaive))
     {
         pipeParamsNaive = n;
         // clang-format off
         pipeNaive = pipelinePool().request("attention", {
-            eva::constant_id<0>(uint32_t(config_.ringKeys)),   // ringKeys
-            eva::constant_id<10>(uint32_t(bool(keyCount_))),    // hasKeyCount
+            eva::constant_id<0>(uint32_t(config_.ringKeys)),     // ringKeys
+            eva::constant_id<10>(uint32_t(bool(keyCount_))),     // hasKeyCount
             eva::constant_id<11>(uint32_t(config_.kvHeadFirst)), // kvHeadFirst
-            eva::constant_id<13>(iDtype),                      // dtypeI (Q)
-            eva::constant_id<14>(K.dtype()),                   // dtypeKV
+            eva::constant_id<13>(iDtype),                        // dtypeI (Q)
+            eva::constant_id<14>(kvDtype),                       // dtypeKV
             eva::constant_id<SPEC_ID_DTYPE_O>(oDtype)
         });
         // clang-format on
